@@ -4,6 +4,7 @@ import { AudioRecorder } from './audio-recorder.js';
 import { AudioPlayer } from './audio-player.js';
 import { AudioVisualizer } from './visualizer.js';
 import { buildStartSessionRequest } from '../shared/session-request.js';
+import { formatDurationHuman } from '../shared/duration.js';
 
 // ==========================================
 // Types & Interfaces
@@ -483,14 +484,40 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
       };
       appendTranscript('tool', `[Success] Started worktree '${branchName}' (session: ${result.sessionId})`);
     } else if (name === 'list_active_sessions') {
+      const now = Date.now();
       output = {
-        sessions: activeSessions.map((s) => ({
-          id: s.id,
-          title: s.title,
-          activity: s.activity,
-          worktree: s.worktree,
-        })),
+        sessions: activeSessions.map((s) => {
+          const runningMs = s.createdAt ? Math.max(0, now - s.createdAt) : null;
+          const idleMs = s.updatedAt ? Math.max(0, now - s.updatedAt) : null;
+          return {
+            id: s.id,
+            title: s.title,
+            activity: s.activity,
+            worktree: s.worktree,
+            runningDuration: formatDurationHuman(runningMs),
+            idleDuration: formatDurationHuman(idleMs),
+            outcome: s.outcome || null,
+          };
+        }),
       };
+    } else if (name === 'get_session_details') {
+      const { session_id } = args;
+      const res = await host.serviceRequest({
+        method: 'POST',
+        path: '/control',
+        body: JSON.stringify({
+          action: 'get_session_details',
+          payload: { sessionId: session_id },
+        }),
+      });
+      const parsed = typeof res.body === 'string' ? JSON.parse(res.body) : res.body;
+      if (parsed?.details) {
+        output = parsed.details;
+        const lastSnippet = output.lastMessage ? ` (Last msg: [${output.lastMessage.role}] ${output.lastMessage.text.slice(0, 80)}...)` : '';
+        appendTranscript('tool', `[Session Details] ${output.title} | Running: ${output.runningDuration} | Messages: ${output.messageCount}${lastSnippet}`);
+      } else {
+        output = { error: parsed?.error || `Failed to fetch details for session ${session_id}` };
+      }
     } else if (name === 'teleport_to_session') {
       const { session_id } = args;
       await host.openSession(session_id);

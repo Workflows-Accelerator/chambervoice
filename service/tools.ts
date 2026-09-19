@@ -89,6 +89,20 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
       required: ['session_id'],
     },
   },
+  {
+    name: 'get_session_details',
+    description: 'Retrieves full details for an agent session including total running duration, idle time, total message count, and the text content of the last message',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'The unique ID of the target session to inspect',
+        },
+      },
+      required: ['session_id'],
+    },
+  },
 ];
 
 export interface PendingToolExecution {

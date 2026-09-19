@@ -4,6 +4,7 @@ import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
 import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
 import { ChamberVoiceLiveServer } from './live-server.js';
 import { TOOL_DECLARATIONS } from './tools.js';
+import { SessionReader, formatDurationHuman } from './session-reader.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -27,9 +28,11 @@ export class ChamberVoiceServer {
   private pendingTelemetryUpdate = false;
   private pollResolvers: Array<() => void> = [];
   private liveServer: ChamberVoiceLiveServer | null = null;
+  private sessionReader: SessionReader;
 
   constructor(config: ServiceConfig) {
     this.config = config;
+    this.sessionReader = new SessionReader();
   }
 
   /**
@@ -534,6 +537,46 @@ export class ChamberVoiceServer {
                 this.pushSessionsToLive();
               }
               this.sendJson(res, 200, { status: 'ok', sessionCount: this.latestSessions.length });
+              return;
+            }
+
+            if (action === 'get_session_details') {
+              const sessionId = payload?.sessionId;
+              if (!sessionId) {
+                this.sendJson(res, 400, { error: 'sessionId is required' });
+                return;
+              }
+              const details = this.sessionReader.getSessionDetails(sessionId);
+              if (details) {
+                this.sendJson(res, 200, { status: 'ok', details });
+                return;
+              }
+              // Fallback to in-memory snapshot if DB row is not present
+              const memSession = this.latestSessions.find((s) => s.id === sessionId);
+              if (memSession) {
+                const now = Date.now();
+                const runningMs = memSession.createdAt ? Math.max(0, now - memSession.createdAt) : null;
+                const idleMs = memSession.updatedAt ? Math.max(0, now - memSession.updatedAt) : null;
+                this.sendJson(res, 200, {
+                  status: 'ok',
+                  details: {
+                    id: memSession.id,
+                    title: memSession.title || memSession.id,
+                    activity: memSession.activity,
+                    worktree: memSession.worktree,
+                    directory: memSession.directory,
+                    runningDuration: formatDurationHuman(runningMs),
+                    idleDuration: formatDurationHuman(idleMs),
+                    runningDurationMs: runningMs ?? 0,
+                    idleDurationMs: idleMs ?? 0,
+                    messageCount: 0,
+                    outcome: memSession.outcome || null,
+                    lastMessage: null,
+                  },
+                });
+                return;
+              }
+              this.sendJson(res, 404, { error: `Session not found: ${sessionId}` });
               return;
             }
 

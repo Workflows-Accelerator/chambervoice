@@ -1545,6 +1545,24 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     return request;
   }
 
+  // shared/duration.js
+  function formatDurationHuman(ms) {
+    if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+    if (ms < 5e3) return "just now";
+    const totalSeconds = Math.floor(ms / 1e3);
+    if (totalSeconds < 60) return `${totalSeconds}s`;
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    if (totalMinutes < 60) return `${totalMinutes}m`;
+    const hours = Math.floor(totalMinutes / 60);
+    const remMinutes = totalMinutes % 60;
+    if (hours < 24) {
+      return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
+    }
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+  }
+
   // panel/main.ts
   function normalizeModel(m) {
     if (!m || typeof m !== "string") return "models/gemini-3.8-live";
@@ -1899,14 +1917,40 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         };
         appendTranscript("tool", `[Success] Started worktree '${branchName}' (session: ${result.sessionId})`);
       } else if (name === "list_active_sessions") {
+        const now = Date.now();
         output = {
-          sessions: activeSessions.map((s) => ({
-            id: s.id,
-            title: s.title,
-            activity: s.activity,
-            worktree: s.worktree
-          }))
+          sessions: activeSessions.map((s) => {
+            const runningMs = s.createdAt ? Math.max(0, now - s.createdAt) : null;
+            const idleMs = s.updatedAt ? Math.max(0, now - s.updatedAt) : null;
+            return {
+              id: s.id,
+              title: s.title,
+              activity: s.activity,
+              worktree: s.worktree,
+              runningDuration: formatDurationHuman(runningMs),
+              idleDuration: formatDurationHuman(idleMs),
+              outcome: s.outcome || null
+            };
+          })
         };
+      } else if (name === "get_session_details") {
+        const { session_id } = args;
+        const res = await host.serviceRequest({
+          method: "POST",
+          path: "/control",
+          body: JSON.stringify({
+            action: "get_session_details",
+            payload: { sessionId: session_id }
+          })
+        });
+        const parsed = typeof res.body === "string" ? JSON.parse(res.body) : res.body;
+        if (parsed?.details) {
+          output = parsed.details;
+          const lastSnippet = output.lastMessage ? ` (Last msg: [${output.lastMessage.role}] ${output.lastMessage.text.slice(0, 80)}...)` : "";
+          appendTranscript("tool", `[Session Details] ${output.title} | Running: ${output.runningDuration} | Messages: ${output.messageCount}${lastSnippet}`);
+        } else {
+          output = { error: parsed?.error || `Failed to fetch details for session ${session_id}` };
+        }
       } else if (name === "teleport_to_session") {
         const { session_id } = args;
         await host.openSession(session_id);

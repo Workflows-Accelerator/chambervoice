@@ -122,4 +122,53 @@ describe('ChamberVoice Companion Service', () => {
     assert.ok('usage' in eventsBody);
     assert.ok('cost' in eventsBody);
   });
+
+  test('POST /control action: get_session_details returns session details', async () => {
+    // First push an in-memory session snapshot
+    await fetch(`http://127.0.0.1:${testPort}/control`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${testToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'session_snapshot',
+        payload: {
+          sessions: [
+            {
+              id: 'ses_test_snap',
+              title: 'Build feature X',
+              activity: 'idle',
+              worktree: 'feat-x',
+              createdAt: Date.now() - 300_000,
+              updatedAt: Date.now() - 60_000,
+            },
+          ],
+        },
+      }),
+    });
+
+    const res = await fetch(`http://127.0.0.1:${testPort}/control`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${testToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'get_session_details',
+        payload: {
+          sessionId: 'ses_test_snap',
+        },
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.status, 'ok');
+    assert.ok(body.details);
+    assert.equal(body.details.id, 'ses_test_snap');
+    assert.equal(body.details.title, 'Build feature X');
+    assert.ok(body.details.runningDuration);
+    assert.ok(body.details.idleDuration);
+  });
 });

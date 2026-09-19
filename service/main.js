@@ -223,6 +223,20 @@ var TOOL_DECLARATIONS = [
       },
       required: ["session_id"]
     }
+  },
+  {
+    name: "get_session_details",
+    description: "Retrieves full details for an agent session including total running duration, idle time, total message count, and the text content of the last message",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "The unique ID of the target session to inspect"
+        }
+      },
+      required: ["session_id"]
+    }
   }
 ];
 
@@ -585,7 +599,8 @@ var GeminiLiveSession = class extends EventEmitter {
 You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
 You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
 You have tool access to:
-- list_active_sessions(): to inspect running agents, branches, statuses, idle durations, and when sessions were created.
+- list_active_sessions(): to inspect running agents, branches, statuses, idle durations, running durations, message counts, and when sessions were created.
+- get_session_details(session_id): to read the last message of a chat, see how long it has been running, and view total message count.
 - start_task_worktree(branch_name, prompt, base_branch): to launch an agent in an isolated worktree.
 - teleport_to_session(session_id): to jump the user's UI directly to that session.
 - send_session_message(session_id, text): to give instructions or answers to an agent.
@@ -834,6 +849,136 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
 // service/server.ts
 import http from "node:http";
 import { WebSocketServer, WebSocket as WebSocket2 } from "ws";
+
+// service/session-reader.js
+import fs2 from "node:fs";
+import path2 from "node:path";
+import os2 from "node:os";
+import { DatabaseSync } from "node:sqlite";
+function formatDurationHuman(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  if (ms < 5e3) return "just now";
+  const totalSeconds = Math.floor(ms / 1e3);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (hours < 24) {
+    return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+var SessionReader = class {
+  dbPath;
+  db = null;
+  constructor(options) {
+    this.dbPath = options?.dbPath || this.resolveDefaultDbPath();
+  }
+  resolveDefaultDbPath() {
+    if (process.env.OPENCODE_DB_PATH && fs2.existsSync(process.env.OPENCODE_DB_PATH)) {
+      return process.env.OPENCODE_DB_PATH;
+    }
+    const candidates = [
+      "/workspace/.local/share/opencode/opencode.db",
+      path2.join(os2.homedir(), ".local", "share", "opencode", "opencode.db")
+    ];
+    for (const candidate of candidates) {
+      if (fs2.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  getDb() {
+    if (this.db) return this.db;
+    if (!this.dbPath || !fs2.existsSync(this.dbPath)) return null;
+    try {
+      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
+      return this.db;
+    } catch {
+      return null;
+    }
+  }
+  getSessionDetails(sessionId) {
+    const db = this.getDb();
+    if (!db) return null;
+    try {
+      const sessionRow = db.prepare("SELECT id, title, time_created, time_updated, directory FROM session WHERE id = ?").get(sessionId);
+      if (!sessionRow) return null;
+      const now = Date.now();
+      const created = typeof sessionRow.time_created === "number" ? sessionRow.time_created : now;
+      const updated = typeof sessionRow.time_updated === "number" ? sessionRow.time_updated : created;
+      const runningDurationMs = Math.max(0, now - created);
+      const idleDurationMs = Math.max(0, now - updated);
+      const countRow = db.prepare("SELECT COUNT(*) as count FROM message WHERE session_id = ?").get(sessionId);
+      const messageCount = countRow && typeof countRow.count === "number" ? countRow.count : 0;
+      let lastMessage = null;
+      const messageRows = db.prepare("SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created DESC LIMIT 10").all(sessionId);
+      if (Array.isArray(messageRows)) {
+        for (const m of messageRows) {
+          let role = "assistant";
+          try {
+            const parsedData = JSON.parse(m.data);
+            if (parsedData.role === "user" || parsedData.role === "assistant") {
+              role = parsedData.role;
+            }
+          } catch {
+          }
+          const partRows = db.prepare("SELECT data FROM part WHERE message_id = ? ORDER BY id ASC").all(m.id);
+          if (Array.isArray(partRows)) {
+            const textParts = [];
+            for (const p of partRows) {
+              try {
+                const parsedPart = JSON.parse(p.data);
+                if (parsedPart.type === "text" && typeof parsedPart.text === "string" && parsedPart.text.trim()) {
+                  textParts.push(parsedPart.text);
+                }
+              } catch {
+              }
+            }
+            if (textParts.length > 0) {
+              const fullText = textParts.join("\n").trim();
+              lastMessage = {
+                messageId: m.id,
+                role,
+                text: fullText.length > 600 ? fullText.slice(0, 600) + "..." : fullText,
+                createdAt: typeof m.time_created === "number" ? m.time_created : void 0
+              };
+              break;
+            }
+          }
+        }
+      }
+      return {
+        id: sessionRow.id,
+        title: sessionRow.title || sessionRow.id,
+        directory: sessionRow.directory || null,
+        runningDuration: formatDurationHuman(runningDurationMs),
+        idleDuration: formatDurationHuman(idleDurationMs),
+        runningDurationMs,
+        idleDurationMs,
+        messageCount,
+        lastMessage
+      };
+    } catch {
+      return null;
+    }
+  }
+  close() {
+    if (this.db) {
+      try {
+        this.db.close();
+      } catch {
+      }
+      this.db = null;
+    }
+  }
+};
+
+// service/server.ts
 var ChamberVoiceServer = class {
   config;
   geminiSession = null;
@@ -848,8 +993,10 @@ var ChamberVoiceServer = class {
   pendingTelemetryUpdate = false;
   pollResolvers = [];
   liveServer = null;
+  sessionReader;
   constructor(config) {
     this.config = config;
+    this.sessionReader = new SessionReader();
   }
   /**
    * Attach the public-origin voice listener. Audio captured by the voice window
@@ -1273,6 +1420,44 @@ var ChamberVoiceServer = class {
                 this.pushSessionsToLive();
               }
               this.sendJson(res, 200, { status: "ok", sessionCount: this.latestSessions.length });
+              return;
+            }
+            if (action === "get_session_details") {
+              const sessionId = payload?.sessionId;
+              if (!sessionId) {
+                this.sendJson(res, 400, { error: "sessionId is required" });
+                return;
+              }
+              const details = this.sessionReader.getSessionDetails(sessionId);
+              if (details) {
+                this.sendJson(res, 200, { status: "ok", details });
+                return;
+              }
+              const memSession = this.latestSessions.find((s) => s.id === sessionId);
+              if (memSession) {
+                const now = Date.now();
+                const runningMs = memSession.createdAt ? Math.max(0, now - memSession.createdAt) : null;
+                const idleMs = memSession.updatedAt ? Math.max(0, now - memSession.updatedAt) : null;
+                this.sendJson(res, 200, {
+                  status: "ok",
+                  details: {
+                    id: memSession.id,
+                    title: memSession.title || memSession.id,
+                    activity: memSession.activity,
+                    worktree: memSession.worktree,
+                    directory: memSession.directory,
+                    runningDuration: formatDurationHuman(runningMs),
+                    idleDuration: formatDurationHuman(idleMs),
+                    runningDurationMs: runningMs ?? 0,
+                    idleDurationMs: idleMs ?? 0,
+                    messageCount: 0,
+                    outcome: memSession.outcome || null,
+                    lastMessage: null
+                  }
+                });
+                return;
+              }
+              this.sendJson(res, 404, { error: `Session not found: ${sessionId}` });
               return;
             }
             if (action === "prompt" || action === "proactive_alert") {

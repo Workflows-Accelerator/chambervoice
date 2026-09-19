@@ -73,6 +73,7 @@ describe('Gemini Live Protocol & Framing', () => {
     assert.ok(toolNames.includes('teleport_to_session'));
     assert.ok(toolNames.includes('send_session_message'));
     assert.ok(toolNames.includes('approve_permission'));
+    assert.ok(toolNames.includes('get_session_details'));
 
     session.disconnect();
   });
