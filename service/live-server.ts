@@ -27,6 +27,10 @@ export interface LiveServerOptions {
   onAudioChunk: (pcmBase64: string) => void;
   /** Notified when the voice window connects or disconnects. */
   onLinkChange?: (linked: boolean) => void;
+  /** Control messages sent by the voice window (mute, stop, interrupt). */
+  onControl?: (action: string, payload: Record<string, unknown>) => void;
+  /** Snapshot sent to a voice window as soon as it connects. */
+  buildHello?: () => Record<string, unknown>;
   tokens?: LiveSessionTokens;
 }
 
@@ -57,6 +61,57 @@ export class ChamberVoiceLiveServer {
 
   public isLinked(): boolean {
     return this.linked;
+  }
+
+  /**
+   * Push an event to every connected voice window.
+   *
+   * Playback belongs on the surface that owns the microphone: the browser's
+   * echo canceller can only subtract audio played by the same page, so routing
+   * Gemini's voice anywhere else feeds the speakers straight back into the mic.
+   */
+  public broadcast(message: Record<string, unknown>): void {
+    if (!this.wss) return;
+    const text = JSON.stringify(message);
+    for (const client of this.wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.send(text);
+        } catch {
+          // a failing socket is cleaned up by its own close handler
+        }
+      }
+    }
+  }
+
+  /**
+   * End the call: tell the windows to close themselves, then revoke.
+   * The notice goes first so the page can shut down cleanly rather than
+   * treating the drop as a connection failure.
+   */
+  /**
+   * End the call: tell the windows to close themselves, then drop the links.
+   *
+   * Tokens are revoked at once rather than on a timer, because a deferred
+   * revoke would also invalidate a token minted for the next call if the user
+   * reconnects quickly. Only the sockets open at this moment are closed, and
+   * they are given a beat to deliver the notice so the page shuts down
+   * cleanly instead of reporting a dropped connection.
+   */
+  public endCall(): void {
+    this.broadcast({ type: 'callEnded' });
+    this.tokens.revokeAll();
+
+    const openNow = this.wss ? Array.from(this.wss.clients) : [];
+    setTimeout(() => {
+      for (const client of openNow) {
+        try {
+          client.close(1000, 'session ended');
+        } catch {
+          // closing a dead socket is not an error worth surfacing
+        }
+      }
+    }, 150);
   }
 
   public revokeSessions(): void {
@@ -132,7 +187,10 @@ export class ChamberVoiceLiveServer {
       this.wss.on('connection', (socket: WebSocket) => {
         this.setLinked(true);
         try {
-          socket.send(JSON.stringify({ type: 'ready' }));
+          socket.send(JSON.stringify({
+            type: 'ready',
+            ...(this.options.buildHello?.() ?? {}),
+          }));
         } catch {
           // the close handler performs cleanup
         }
@@ -146,8 +204,16 @@ export class ChamberVoiceLiveServer {
             return;
           }
           if (!message || typeof message !== 'object') return;
+
           if (message.type === 'audioInput' && typeof message.pcmBase64 === 'string') {
             this.options.onAudioChunk(message.pcmBase64);
+            return;
+          }
+
+          if (message.type === 'control' && typeof message.action === 'string') {
+            const payload =
+              message.payload && typeof message.payload === 'object' ? message.payload : {};
+            this.options.onControl?.(message.action, payload);
           }
         });
 

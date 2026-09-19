@@ -1576,7 +1576,22 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       elVoiceActivityLabel.textContent = text;
     }
   }
-  function appendTranscript(role, text) {
+  var openTurnBubbles = /* @__PURE__ */ new Map();
+  function appendTranscript(role, text, turnId, isFinal) {
+    if (turnId) {
+      const existing = openTurnBubbles.get(turnId);
+      if (existing) {
+        if (text) existing.textContent = (existing.textContent || "") + text;
+        if (isFinal) {
+          existing.classList.remove("streaming");
+          openTurnBubbles.delete(turnId);
+        }
+        elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
+        return;
+      }
+      if (!text) return;
+    }
+    if (!text) return;
     const emptyState = elTranscriptBox.querySelector(".empty-state");
     if (emptyState) {
       emptyState.remove();
@@ -1600,6 +1615,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     row.appendChild(bubble);
     row.appendChild(time);
     elTranscriptBox.appendChild(row);
+    if (turnId && !isFinal) {
+      bubble.classList.add("streaming");
+      openTurnBubbles.set(turnId, bubble);
+    }
     elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
   }
   function setupAudioPipeline() {
@@ -1649,14 +1668,17 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   function setVoiceLinkState(linked) {
     if (voiceLinked === linked) return;
     voiceLinked = linked;
+    if (linked) {
+      audioPlayer?.stopPlayback();
+    }
     if (!isConnected) return;
     if (linked) {
       visualizer?.setMode("listening");
-      elVoiceStatusText.textContent = "Listening for speech...";
-      updateActivity("Microphone live via voice window");
+      elVoiceStatusText.textContent = "Listening in the voice window";
+      updateActivity("Microphone and audio live in the voice window");
     } else {
       visualizer?.setMode("idle");
-      elVoiceStatusText.textContent = "Voice window closed (output active)";
+      elVoiceStatusText.textContent = "Voice window closed";
       updateActivity("Microphone offline");
     }
   }
@@ -1738,14 +1760,14 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   }
   function handleServicePayload(data) {
     if (!data) return;
-    if (Array.isArray(data.audioChunks)) {
+    if (Array.isArray(data.audioChunks) && !voiceLinked) {
       for (const chunk of data.audioChunks) {
         audioPlayer?.playPcmChunk(chunk);
       }
     }
     if (Array.isArray(data.transcripts)) {
       for (const t of data.transcripts) {
-        appendTranscript(t.role === "user" ? "user" : "model", t.text);
+        appendTranscript(t.role === "user" ? "user" : "model", t.text, t.turnId, t.final === true);
       }
     }
     if (Array.isArray(data.toolCalls)) {
@@ -1982,6 +2004,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       audioRecorder?.stop();
       audioPlayer?.stopPlayback();
       voiceLinked = false;
+      for (const bubble of openTurnBubbles.values()) bubble.classList.remove("streaming");
+      openTurnBubbles.clear();
       if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
       updateStatus("disconnected", "Disconnected");
       elConnectLabel.textContent = "Connect";

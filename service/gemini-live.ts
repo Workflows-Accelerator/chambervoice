@@ -16,6 +16,14 @@ export interface TranscriptEvent {
   role: 'user' | 'model';
   text: string;
   timestamp: number;
+  /**
+   * Identifies one spoken turn. Gemini streams transcription in fragments
+   * ("One... two... ", "three...", " four..."), so surfaces must append to the
+   * turn with this id rather than adding a message per fragment.
+   */
+  turnId?: string;
+  /** True once the turn is finished and its text will not grow further. */
+  final?: boolean;
 }
 
 export class GeminiLiveSession extends EventEmitter {
@@ -248,6 +256,49 @@ Always execute actions immediately when requested by voice.`;
     return true;
   }
 
+  /**
+   * Turn identity for streamed transcription. A turn stays open while its
+   * fragments arrive and is sealed on turnComplete, so the next utterance
+   * starts a new message rather than extending the previous one.
+   */
+  private modelTurnId: string | null = null;
+  private userTurnId: string | null = null;
+  private turnCounter = 0;
+
+  private currentModelTurnId(): string {
+    if (!this.modelTurnId) {
+      this.turnCounter += 1;
+      this.modelTurnId = `model-${this.turnCounter}`;
+    }
+    return this.modelTurnId;
+  }
+
+  private currentUserTurnId(): string {
+    if (!this.userTurnId) {
+      this.turnCounter += 1;
+      this.userTurnId = `user-${this.turnCounter}`;
+    }
+    return this.userTurnId;
+  }
+
+  private sealTurns(): void {
+    for (const [role, id] of [
+      ['model', this.modelTurnId],
+      ['user', this.userTurnId],
+    ] as const) {
+      if (!id) continue;
+      this.emit('transcript', {
+        role,
+        text: '',
+        timestamp: Date.now(),
+        turnId: id,
+        final: true,
+      } as TranscriptEvent);
+    }
+    this.modelTurnId = null;
+    this.userTurnId = null;
+  }
+
   private handleServerMessage(msg: any): void {
     if (msg.serverContent) {
       const { modelTurn, outputTranscription, inputTranscription, interrupted, turnComplete } = msg.serverContent;
@@ -272,12 +323,15 @@ Always execute actions immediately when requested by voice.`;
         }
       }
 
-      // Streamed output transcription for Gemini 3.8 Live
+      // Streamed output transcription for Gemini 3.8 Live. Fragments carry the
+      // turn id so a surface can grow one message instead of stacking bubbles.
       if (outputTranscription?.text) {
         this.emit('transcript', {
           role: 'model',
           text: outputTranscription.text,
           timestamp: Date.now(),
+          turnId: this.currentModelTurnId(),
+          final: false,
         } as TranscriptEvent);
       }
 
@@ -287,10 +341,13 @@ Always execute actions immediately when requested by voice.`;
           role: 'user',
           text: inputTranscription.text,
           timestamp: Date.now(),
+          turnId: this.currentUserTurnId(),
+          final: false,
         } as TranscriptEvent);
       }
 
       if (turnComplete) {
+        this.sealTurns();
         this.emit('turnComplete');
       }
     }

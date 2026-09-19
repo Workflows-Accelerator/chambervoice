@@ -24,6 +24,8 @@ async function main() {
     port: config.livePort,
     onAudioChunk: (chunk) => server.handleLiveAudioChunk(chunk),
     onLinkChange: (linked) => server.handleLiveLinkChange(linked),
+    onControl: (action, payload) => server.handleLiveControl(action, payload),
+    buildHello: () => server.buildLiveHello(),
   });
   server.setLiveServer(liveServer);
 
@@ -45,9 +47,12 @@ async function main() {
       console.error('[ChamberVoice Service] Voice listener failed to start:', liveErr);
     }
 
+    // Gemini is dialled when the user presses Connect, never at boot. Opening
+    // the panel starts this service, so connecting here would report a live
+    // call before the user asked for one, and would hold an open session
+    // against their quota for as long as the panel stayed open.
     if (config.geminiApiKey) {
-      console.log(`[ChamberVoice Service] Discovered Gemini API key. Connecting to Gemini Multimodal Live API (${config.model})...`);
-      geminiSession.connect();
+      console.log(`[ChamberVoice Service] Gemini API key found. Idle until the panel requests a connection (${config.model}).`);
     } else {
       console.log('[ChamberVoice Service] Waiting for Gemini API key configuration from panel...');
     }

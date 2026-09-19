@@ -92,7 +92,37 @@ function updateActivity(text: string) {
   }
 }
 
-function appendTranscript(role: 'user' | 'model' | 'tool', text: string) {
+/**
+ * Open streaming turns, keyed by turn id.
+ *
+ * Gemini streams transcription in fragments, so a turn already on screen is
+ * extended in place. Appending a message per fragment shreds one sentence
+ * into a column of partial bubbles.
+ */
+const openTurnBubbles = new Map<string, HTMLDivElement>();
+
+function appendTranscript(
+  role: 'user' | 'model' | 'tool',
+  text: string,
+  turnId?: string,
+  isFinal?: boolean,
+) {
+  if (turnId) {
+    const existing = openTurnBubbles.get(turnId);
+    if (existing) {
+      if (text) existing.textContent = (existing.textContent || '') + text;
+      if (isFinal) {
+        existing.classList.remove('streaming');
+        openTurnBubbles.delete(turnId);
+      }
+      elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
+      return;
+    }
+    if (!text) return;
+  }
+
+  if (!text) return;
+
   const emptyState = elTranscriptBox.querySelector('.empty-state');
   if (emptyState) {
     emptyState.remove();
@@ -122,6 +152,11 @@ function appendTranscript(role: 'user' | 'model' | 'tool', text: string) {
   row.appendChild(bubble);
   row.appendChild(time);
   elTranscriptBox.appendChild(row);
+
+  if (turnId && !isFinal) {
+    bubble.classList.add('streaming');
+    openTurnBubbles.set(turnId, bubble);
+  }
 
   elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
 }
@@ -185,15 +220,21 @@ function setVoiceLinkState(linked: boolean): void {
   if (voiceLinked === linked) return;
   voiceLinked = linked;
 
+  // While the voice window holds the microphone it also owns playback, so any
+  // audio still queued here is stale and would double up with it.
+  if (linked) {
+    audioPlayer?.stopPlayback();
+  }
+
   if (!isConnected) return;
 
   if (linked) {
     visualizer?.setMode('listening');
-    elVoiceStatusText.textContent = 'Listening for speech...';
-    updateActivity('Microphone live via voice window');
+    elVoiceStatusText.textContent = 'Listening in the voice window';
+    updateActivity('Microphone and audio live in the voice window');
   } else {
     visualizer?.setMode('idle');
-    elVoiceStatusText.textContent = 'Voice window closed (output active)';
+    elVoiceStatusText.textContent = 'Voice window closed';
     updateActivity('Microphone offline');
   }
 }
@@ -297,8 +338,11 @@ async function startEventPolling() {
 function handleServicePayload(data: any) {
   if (!data) return;
 
-  // 1. Play output audio chunks
-  if (Array.isArray(data.audioChunks)) {
+  // 1. Play output audio chunks.
+  // The surface holding the microphone also plays the reply, so the browser's
+  // echo canceller can subtract it. When a voice window is live, it plays and
+  // the panel stays silent rather than doubling the audio.
+  if (Array.isArray(data.audioChunks) && !voiceLinked) {
     for (const chunk of data.audioChunks) {
       audioPlayer?.playPcmChunk(chunk);
     }
@@ -307,7 +351,7 @@ function handleServicePayload(data: any) {
   // 2. Append new transcripts
   if (Array.isArray(data.transcripts)) {
     for (const t of data.transcripts) {
-      appendTranscript(t.role === 'user' ? 'user' : 'model', t.text);
+      appendTranscript(t.role === 'user' ? 'user' : 'model', t.text, t.turnId, t.final === true);
     }
   }
 
@@ -595,6 +639,10 @@ async function toggleConnection() {
     audioRecorder?.stop();
     audioPlayer?.stopPlayback();
     voiceLinked = false;
+    // Close any turn still streaming, so a half-finished sentence is not left
+    // waiting for fragments that will never arrive.
+    for (const bubble of openTurnBubbles.values()) bubble.classList.remove('streaming');
+    openTurnBubbles.clear();
     if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
     updateStatus('disconnected', 'Disconnected');
     elConnectLabel.textContent = 'Connect';

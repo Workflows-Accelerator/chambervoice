@@ -41,6 +41,53 @@ export class ChamberVoiceServer {
     this.geminiSession?.sendRealtimeAudio(pcmBase64);
   }
 
+  /** Snapshot a voice window receives the moment it connects. */
+  public buildLiveHello(): Record<string, unknown> {
+    return {
+      connected: this.geminiSession?.getConnected() || false,
+      model: this.config.model,
+      voice: this.config.voice,
+      sessions: this.latestSessions.map((s) => ({
+        id: s.id,
+        title: s.title || s.id,
+        activity: s.activity || 'unknown',
+        worktree: s.worktree || null,
+      })),
+    };
+  }
+
+  /** Controls issued from the voice window: mute, interrupt, hang up. */
+  public handleLiveControl(action: string, payload: Record<string, unknown>): void {
+    if (action === 'interrupt') {
+      this.pendingAudioChunks = [];
+      this.liveServer?.broadcast({ type: 'interrupted' });
+      this.broadcastWs({ type: 'interrupted' });
+      this.notifyPollers();
+      return;
+    }
+
+    if (action === 'disconnect') {
+      this.geminiSession?.disconnect();
+      this.pendingAudioChunks = [];
+      this.pendingToolCalls = [];
+      this.broadcastWs({ type: 'interrupted' });
+      this.liveServer?.endCall();
+      this.notifyPollers();
+      return;
+    }
+
+    if (action === 'mute') {
+      const muted = payload.muted === true;
+      this.broadcastWs({ type: 'micMuted', muted });
+      this.pendingTranscripts.push({
+        role: 'model',
+        text: muted ? '[Notice] Microphone muted.' : '[Notice] Microphone unmuted.',
+        timestamp: Date.now(),
+      });
+      this.notifyPollers();
+    }
+  }
+
   public handleLiveLinkChange(linked: boolean): void {
     this.pendingTranscripts.push({
       role: 'model',
@@ -57,19 +104,28 @@ export class ChamberVoiceServer {
     this.geminiSession = session;
 
     this.geminiSession.on('audioChunk', (chunk: string) => {
-      this.pendingAudioChunks.push(chunk);
+      // Playback follows the microphone. When a voice window owns the mic, the
+      // audio must play there so the browser's echo canceller can subtract it;
+      // playing it in the panel instead feeds the speakers back into the mic.
+      if (this.liveServer?.isLinked()) {
+        this.liveServer.broadcast({ type: 'audioChunk', data: chunk });
+      } else {
+        this.pendingAudioChunks.push(chunk);
+      }
       this.broadcastWs({ type: 'audioChunk', data: chunk });
       this.notifyPollers();
     });
 
     this.geminiSession.on('transcript', (evt: TranscriptEvent) => {
       this.pendingTranscripts.push(evt);
+      this.liveServer?.broadcast({ type: 'transcript', data: evt });
       this.broadcastWs({ type: 'transcript', data: evt });
       this.notifyPollers();
     });
 
     this.geminiSession.on('interrupted', () => {
       this.pendingAudioChunks = [];
+      this.liveServer?.broadcast({ type: 'interrupted' });
       this.broadcastWs({ type: 'interrupted' });
       this.notifyPollers();
     });
@@ -107,6 +163,7 @@ export class ChamberVoiceServer {
         text: `[Connected] Gemini Live session active (${this.config.model})`,
         timestamp: Date.now(),
       });
+      this.liveServer?.broadcast({ type: 'status', connected: true, model: this.config.model });
       this.broadcastWs({ type: 'status', connected: true });
       this.notifyPollers();
     });
@@ -129,6 +186,7 @@ export class ChamberVoiceServer {
           timestamp: Date.now(),
         });
       }
+      this.liveServer?.broadcast({ type: 'status', connected: false, reason: info.reason });
       this.broadcastWs({ type: 'status', connected: false, reason: info.reason });
       this.notifyPollers();
     });
@@ -343,7 +401,13 @@ export class ChamberVoiceServer {
 
             if (action === 'disconnect') {
               this.geminiSession?.disconnect();
-              this.liveServer?.revokeSessions();
+              // Drop audio Gemini already produced. Without this the queue
+              // keeps draining to the surfaces after the user pressed
+              // Disconnect, so the assistant carries on speaking.
+              this.pendingAudioChunks = [];
+              this.pendingToolCalls = [];
+              this.broadcastWs({ type: 'interrupted' });
+              this.liveServer?.endCall();
               this.notifyPollers();
               this.sendJson(res, 200, { status: 'disconnected' });
               return;

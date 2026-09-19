@@ -470,6 +470,24 @@
       color: #86efac;
     }
 
+    /* A turn still receiving streamed fragments carries a caret, so a partial
+       sentence reads as in progress rather than as a finished message. */
+    .message-bubble.streaming::after {
+      content: '';
+      display: inline-block;
+      width: 6px;
+      height: 12px;
+      margin-left: 3px;
+      vertical-align: -2px;
+      background: currentColor;
+      opacity: 0.5;
+      animation: oc-caret-blink 1s steps(2, start) infinite;
+    }
+
+    @keyframes oc-caret-blink {
+      to { visibility: hidden; }
+    }
+
     .message-time {
       font-size: 10px;
       color: var(--txt-faint);
