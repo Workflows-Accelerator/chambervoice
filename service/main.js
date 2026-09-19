@@ -176,7 +176,8 @@ var GeminiLiveSession = class extends EventEmitter {
     this.isConnecting = true;
     this.shouldReconnect = true;
     const host = this.options.apiHost || "generativelanguage.googleapis.com";
-    const url = `wss://${host}/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
+    const protocol = this.options.apiProtocol || (host.startsWith("127.0.0.1") || host.startsWith("localhost") ? "ws" : "wss");
+    const url = `${protocol}://${host}/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
     try {
       this.ws = new WebSocket(url);
     } catch (err) {
