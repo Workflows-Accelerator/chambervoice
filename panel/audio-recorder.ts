@@ -11,6 +11,8 @@ export class AudioRecorder {
   private isRecording = false;
   private isMuted = false;
   private options: AudioRecorderOptions;
+  private parentBridgeActive = false;
+  private messageListener: ((e: MessageEvent) => void) | null = null;
 
   constructor(options: AudioRecorderOptions) {
     this.options = options;
@@ -31,6 +33,7 @@ export class AudioRecorder {
     let stream: MediaStream | null = null;
     let localErr: Error | null = null;
 
+    // 1. Direct Local navigator.mediaDevices.getUserMedia (Works with Blob URL & allow="microphone")
     try {
       if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -39,20 +42,30 @@ export class AudioRecorder {
       localErr = err;
     }
 
+    // 2. Direct window.parent mediaDevices
     if (!stream && window.parent && window.parent !== window) {
       try {
         if (window.parent.navigator?.mediaDevices?.getUserMedia) {
           stream = await window.parent.navigator.mediaDevices.getUserMedia(constraints);
         }
-      } catch {}
+      } catch (parentErr: any) {
+        if (!localErr) localErr = parentErr;
+      }
+    }
+
+    // 3. Parent postMessage bridge
+    if (!stream) {
+      const bridgeOk = await this.tryHostParentBridge();
+      if (bridgeOk) {
+        this.isRecording = true;
+        this.parentBridgeActive = true;
+        return;
+      }
     }
 
     if (!stream) {
-      const msg = localErr?.message || '';
-      if (msg.includes('Invalid security origin')) {
-        throw new Error('Desktop relay frame has an opaque origin (about:srcdoc). Running in audio-output supervisor mode. Use the Command Bar below or composer /voice to speak commands.');
-      }
-      throw new Error(`Microphone access unavailable: ${msg || 'Permission denied'}. Running in audio-output supervisor mode.`);
+      const msg = localErr?.message || 'Permission denied';
+      throw new Error(`Microphone access unavailable: ${msg}`);
     }
 
     this.mediaStream = stream;
@@ -110,9 +123,72 @@ export class AudioRecorder {
     this.isRecording = true;
   }
 
+  private tryHostParentBridge(): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!window.parent || window.parent === window) {
+        resolve(false);
+        return;
+      }
+
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve(false);
+        }
+      }, 2500);
+
+      const onMsg = (e: MessageEvent) => {
+        if (!e.data || typeof e.data !== 'object') return;
+        if (e.data.type === 'chambervoice.mic_started') {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(true);
+          }
+        } else if (e.data.type === 'chambervoice.mic_chunk') {
+          if (this.isRecording && !this.isMuted) {
+            if (e.data.pcmBase64) this.options.onPcmChunk(e.data.pcmBase64);
+            if (typeof e.data.volume === 'number') this.options.onVolumeChange?.(e.data.volume);
+          }
+        } else if (e.data.type === 'chambervoice.mic_error') {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            cleanup();
+            resolve(false);
+          }
+        }
+      };
+
+      const cleanup = () => {
+        if (this.messageListener) {
+          window.removeEventListener('message', this.messageListener);
+          this.messageListener = null;
+        }
+      };
+
+      this.messageListener = onMsg;
+      window.addEventListener('message', onMsg);
+      window.parent.postMessage({ type: 'chambervoice.start_mic' }, '*');
+    });
+  }
+
   public stop(): void {
     if (!this.isRecording) return;
     this.isRecording = false;
+
+    if (this.parentBridgeActive) {
+      this.parentBridgeActive = false;
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'chambervoice.stop_mic' }, '*');
+      }
+      if (this.messageListener) {
+        window.removeEventListener('message', this.messageListener);
+        this.messageListener = null;
+      }
+    }
 
     if (this.processor) {
       this.processor.disconnect();

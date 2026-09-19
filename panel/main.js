@@ -1166,6 +1166,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     isRecording = false;
     isMuted = false;
     options;
+    parentBridgeActive = false;
+    messageListener = null;
     constructor(options) {
       this.options = options;
     }
@@ -1193,15 +1195,21 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           if (window.parent.navigator?.mediaDevices?.getUserMedia) {
             stream = await window.parent.navigator.mediaDevices.getUserMedia(constraints);
           }
-        } catch {
+        } catch (parentErr) {
+          if (!localErr) localErr = parentErr;
         }
       }
       if (!stream) {
-        const msg = localErr?.message || "";
-        if (msg.includes("Invalid security origin")) {
-          throw new Error("Desktop relay frame has an opaque origin (about:srcdoc). Running in audio-output supervisor mode. Use the Command Bar below or composer /voice to speak commands.");
+        const bridgeOk = await this.tryHostParentBridge();
+        if (bridgeOk) {
+          this.isRecording = true;
+          this.parentBridgeActive = true;
+          return;
         }
-        throw new Error(`Microphone access unavailable: ${msg || "Permission denied"}. Running in audio-output supervisor mode.`);
+      }
+      if (!stream) {
+        const msg = localErr?.message || "Permission denied";
+        throw new Error(`Microphone access unavailable: ${msg}`);
       }
       this.mediaStream = stream;
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -1243,9 +1251,66 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       };
       this.isRecording = true;
     }
+    tryHostParentBridge() {
+      return new Promise((resolve) => {
+        if (!window.parent || window.parent === window) {
+          resolve(false);
+          return;
+        }
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve(false);
+          }
+        }, 2500);
+        const onMsg = (e) => {
+          if (!e.data || typeof e.data !== "object") return;
+          if (e.data.type === "chambervoice.mic_started") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(true);
+            }
+          } else if (e.data.type === "chambervoice.mic_chunk") {
+            if (this.isRecording && !this.isMuted) {
+              if (e.data.pcmBase64) this.options.onPcmChunk(e.data.pcmBase64);
+              if (typeof e.data.volume === "number") this.options.onVolumeChange?.(e.data.volume);
+            }
+          } else if (e.data.type === "chambervoice.mic_error") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              cleanup();
+              resolve(false);
+            }
+          }
+        };
+        const cleanup = () => {
+          if (this.messageListener) {
+            window.removeEventListener("message", this.messageListener);
+            this.messageListener = null;
+          }
+        };
+        this.messageListener = onMsg;
+        window.addEventListener("message", onMsg);
+        window.parent.postMessage({ type: "chambervoice.start_mic" }, "*");
+      });
+    }
     stop() {
       if (!this.isRecording) return;
       this.isRecording = false;
+      if (this.parentBridgeActive) {
+        this.parentBridgeActive = false;
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "chambervoice.stop_mic" }, "*");
+        }
+        if (this.messageListener) {
+          window.removeEventListener("message", this.messageListener);
+          this.messageListener = null;
+        }
+      }
       if (this.processor) {
         this.processor.disconnect();
         this.processor = null;
