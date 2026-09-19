@@ -51,7 +51,6 @@ const elMuteLabel = document.getElementById('muteLabel') as HTMLSpanElement;
 const elBtnConnect = document.getElementById('btnConnect') as HTMLButtonElement;
 const elConnectLabel = document.getElementById('connectLabel') as HTMLSpanElement;
 const elBtnSettings = document.getElementById('btnSettings') as HTMLButtonElement;
-const elBtnPopout = document.getElementById('btnPopout') as HTMLButtonElement | null;
 const elSettingsDrawer = document.getElementById('settingsDrawer') as HTMLDivElement;
 const elSettingApiKey = document.getElementById('settingApiKey') as HTMLInputElement;
 const elSettingModel = document.getElementById('settingModel') as HTMLInputElement;
@@ -513,77 +512,81 @@ async function saveSettings() {
 
 async function toggleConnection() {
   if (isConnected) {
+    // 1. Instant local shutdown and state update (zero lag)
+    isConnected = false;
+    isPolling = false;
     audioRecorder?.stop();
     audioPlayer?.stopPlayback();
     if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
-    try {
-      await host.serviceRequest({
-        method: 'POST',
-        path: '/control',
-        body: JSON.stringify({ action: 'disconnect' }),
-      });
-    } catch {}
-    isConnected = false;
     updateStatus('disconnected', 'Disconnected');
     elConnectLabel.textContent = 'Connect';
     elBtnConnect.className = 'btn btn-primary';
     elVoiceStatusText.textContent = 'Disconnected';
     updateActivity('Disconnected');
-  } else {
-    updateStatus('connecting', 'Connecting...');
-    elConnectLabel.textContent = 'Connecting...';
-    appendTranscript('tool', '[Notice] Connecting to Gemini 3.8 Live service...');
-    updateActivity('Connecting to Gemini 3.8 Live...');
 
-    let micReady = false;
-    try {
-      await audioRecorder?.start();
-      micReady = true;
-    } catch (micErr: any) {
-      appendTranscript('tool', `[Notice] Microphone not available (${micErr.name || 'Permission denied'}). Operating in audio-output supervisor mode.`);
+    // 2. Fire disconnect request in background
+    host.serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({ action: 'disconnect' }),
+    }).catch(() => {});
+    return;
+  }
+
+  updateStatus('connecting', 'Connecting...');
+  elConnectLabel.textContent = 'Connecting...';
+  appendTranscript('tool', '[Notice] Connecting to Gemini 3.8 Live...');
+  updateActivity('Connecting to Gemini 3.8 Live...');
+
+  let micReady = false;
+  try {
+    await audioRecorder?.start();
+    micReady = true;
+  } catch (micErr: any) {
+    const detail = micErr.message || micErr.name || 'Permission denied';
+    appendTranscript('tool', `[Notice] Microphone unavailable: ${detail}. Supervisor is active in audio-output mode.`);
+  }
+
+  try {
+    const apiKey = elSettingApiKey.value.trim() || undefined;
+    const model = normalizeModel(elSettingModel.value.trim() || 'models/gemini-3.8-live');
+    const voice = elSettingVoice.value || undefined;
+
+    const res = await host.serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({
+        action: 'connect',
+        payload: { apiKey, model, voice },
+      }),
+    });
+
+    if (res.status !== 200) {
+      let errDetail = `HTTP ${res.status}`;
+      try {
+        if (res.body) {
+          const bodyParsed = JSON.parse(res.body);
+          if (bodyParsed.error) errDetail = bodyParsed.error;
+        }
+      } catch {}
+      throw new Error(errDetail);
     }
 
-    try {
-      const apiKey = elSettingApiKey.value.trim() || undefined;
-      const model = normalizeModel(elSettingModel.value.trim() || 'models/gemini-3.8-live');
-      const voice = elSettingVoice.value || undefined;
-
-      const res = await host.serviceRequest({
-        method: 'POST',
-        path: '/control',
-        body: JSON.stringify({
-          action: 'connect',
-          payload: { apiKey, model, voice },
-        }),
-      });
-
-      if (res.status !== 200) {
-        let errDetail = `HTTP ${res.status}`;
-        try {
-          if (res.body) {
-            const bodyParsed = JSON.parse(res.body);
-            if (bodyParsed.error) errDetail = bodyParsed.error;
-          }
-        } catch {}
-        throw new Error(errDetail);
-      }
-
-      isConnected = true;
-      updateStatus('live', 'Connected');
-      elConnectLabel.textContent = 'Disconnect';
-      elBtnConnect.className = 'btn btn-danger';
-      elVoiceStatusText.textContent = micReady ? 'Listening for speech...' : 'Connected (output only)';
-      updateActivity(`Model: ${model} | Standby`);
-    } catch (err: any) {
-      audioRecorder?.stop();
-      updateStatus('error', 'Connection failed');
-      elConnectLabel.textContent = 'Connect';
-      elBtnConnect.className = 'btn btn-primary';
-      const errMsg = err.message || 'Check API key and service status.';
-      elVoiceStatusText.textContent = `Connection failed: ${errMsg}`;
-      appendTranscript('tool', `[Error] Connection failed: ${errMsg}`);
-      updateActivity('Connection failed');
-    }
+    isConnected = true;
+    updateStatus('live', 'Connected');
+    elConnectLabel.textContent = 'Disconnect';
+    elBtnConnect.className = 'btn btn-danger';
+    elVoiceStatusText.textContent = micReady ? 'Listening for speech...' : 'Connected (output active)';
+    updateActivity(`Model: ${model} | Standby`);
+  } catch (err: any) {
+    audioRecorder?.stop();
+    updateStatus('error', 'Connection failed');
+    elConnectLabel.textContent = 'Connect';
+    elBtnConnect.className = 'btn btn-primary';
+    const errMsg = err.message || 'Check API key and service status.';
+    elVoiceStatusText.textContent = `Connection failed: ${errMsg}`;
+    appendTranscript('tool', `[Error] Connection failed: ${errMsg}`);
+    updateActivity('Connection failed');
   }
 }
 
@@ -604,12 +607,6 @@ if (elBtnStopAudio) {
       path: '/control',
       body: JSON.stringify({ action: 'interrupt' }),
     }).catch(() => {});
-  };
-}
-
-if (elBtnPopout) {
-  elBtnPopout.onclick = () => {
-    window.open(window.location.href, 'chambervoice_live_window', 'width=460,height=720,menubar=no,toolbar=no,location=no');
   };
 }
 

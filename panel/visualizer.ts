@@ -8,6 +8,7 @@ export class AudioVisualizer {
   private targetVolume = 0;
   private mode: VisualizerMode = 'idle';
   private phase = 0;
+  private barHeights: number[] = new Array(32).fill(6);
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -16,7 +17,20 @@ export class AudioVisualizer {
       throw new Error('Canvas 2D context not available');
     }
     this.ctx = context;
+    this.resizeCanvas();
+    window.addEventListener('resize', () => this.resizeCanvas());
     this.startAnimation();
+  }
+
+  private resizeCanvas(): void {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = this.canvas.getBoundingClientRect();
+    const displayWidth = rect.width > 0 ? rect.width : 500;
+    const displayHeight = rect.height > 0 ? rect.height : 48;
+
+    this.canvas.width = Math.round(displayWidth * dpr);
+    this.canvas.height = Math.round(displayHeight * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   public setVolume(vol: number): void {
@@ -43,68 +57,76 @@ export class AudioVisualizer {
   }
 
   private draw(): void {
-    const width = this.canvas.width;
-    const height = this.canvas.height;
+    const rect = this.canvas.getBoundingClientRect();
+    const width = rect.width || 500;
+    const height = rect.height || 48;
     const ctx = this.ctx;
 
     // Smooth volume transition
-    this.volume += (this.targetVolume - this.volume) * 0.25;
-    this.phase += 0.08;
+    this.volume += (this.targetVolume - this.volume) * 0.35;
+    this.phase += 0.07;
 
     ctx.clearRect(0, 0, width, height);
 
-    const barCount = 28;
-    const gap = 4;
-    const totalBarWidth = (width - (barCount - 1) * gap);
+    const barCount = 32;
+    const gap = 3.5;
+    const totalBarWidth = width - (barCount - 1) * gap;
     const barWidth = Math.max(2, totalBarWidth / barCount);
     const centerY = height / 2;
 
-    // Pick colors based on mode
-    let barColor = '#3b82f6'; // Blue
-    let glowColor = 'rgba(59, 130, 246, 0.4)';
+    let barColor = 'rgba(59, 130, 246, 0.7)'; // Steel blue
+    let glowColor = 'rgba(59, 130, 246, 0.3)';
 
     if (this.mode === 'listening') {
-      barColor = '#10b981'; // Green
-      glowColor = 'rgba(16, 185, 129, 0.5)';
+      barColor = this.volume > 0.05 ? '#10b981' : 'rgba(16, 185, 129, 0.6)';
+      glowColor = 'rgba(16, 185, 129, 0.4)';
     } else if (this.mode === 'speaking') {
-      barColor = '#8b5cf6'; // Purple / Violet
-      glowColor = 'rgba(139, 92, 246, 0.6)';
+      barColor = '#8b5cf6';
+      glowColor = 'rgba(139, 92, 246, 0.5)';
     } else if (this.mode === 'muted') {
-      barColor = '#ef4444'; // Red
-      glowColor = 'rgba(239, 68, 68, 0.3)';
+      barColor = 'rgba(239, 68, 68, 0.6)';
+      glowColor = 'rgba(239, 68, 68, 0.2)';
     } else if (this.mode === 'disconnected') {
-      barColor = '#6b7280'; // Gray
-      glowColor = 'rgba(107, 114, 128, 0.2)';
+      barColor = 'rgba(100, 116, 139, 0.4)';
+      glowColor = 'rgba(100, 116, 139, 0.1)';
     }
 
     ctx.save();
-    ctx.shadowBlur = 3;
+    ctx.shadowBlur = 4;
     ctx.shadowColor = glowColor;
 
     for (let i = 0; i < barCount; i++) {
       const normalizedIndex = (i - barCount / 2) / (barCount / 2);
-      const envelope = 1 - Math.pow(normalizedIndex, 2); // Parabolic center peak
+      const envelope = Math.max(0.2, 1 - Math.pow(normalizedIndex, 2));
 
-      let wave = 0.15;
+      let targetH = 6;
       if (this.mode === 'listening' || this.mode === 'speaking') {
-        const freq = 1.8;
-        const wave1 = Math.sin(this.phase + i * 0.4 * freq);
-        const wave2 = Math.cos(this.phase * 0.7 + i * 0.2);
-        wave = (Math.abs(wave1) * 0.6 + Math.abs(wave2) * 0.4) * (0.2 + this.volume * 0.8);
+        const freq = 1.4;
+        const wave1 = Math.sin(this.phase + i * 0.35 * freq);
+        const wave2 = Math.cos(this.phase * 0.8 + i * 0.25);
+        const activity = Math.abs(wave1) * 0.5 + Math.abs(wave2) * 0.5;
+        const dynamicVol = this.volume * 3.5;
+        targetH = 6 + (height - 10) * envelope * (0.15 + dynamicVol * 0.85) * activity;
       } else if (this.mode === 'idle') {
-        wave = 0.08 + Math.sin(this.phase * 0.5 + i * 0.3) * 0.04;
+        const ambientWave = Math.sin(this.phase * 0.6 + i * 0.25) * 0.5 + 0.5;
+        targetH = 6 + 10 * envelope * ambientWave;
       } else if (this.mode === 'muted') {
-        wave = 0.05;
+        targetH = 4;
+      } else {
+        targetH = 4;
       }
 
-      const barHeight = Math.max(4, height * envelope * wave * 0.85);
+      // Smooth decay
+      this.barHeights[i] = (this.barHeights[i] || 6) * 0.65 + targetH * 0.35;
+      const barHeight = Math.max(4, Math.min(height - 4, this.barHeights[i]));
+
       const x = i * (barWidth + gap);
       const y = centerY - barHeight / 2;
 
       ctx.fillStyle = barColor;
       ctx.beginPath();
       if (typeof (ctx as any).roundRect === 'function') {
-        (ctx as any).roundRect(x, y, barWidth, barHeight, barWidth / 2);
+        (ctx as any).roundRect(x, y, barWidth, barHeight, Math.min(barWidth / 2, 3));
       } else {
         ctx.rect(x, y, barWidth, barHeight);
       }
