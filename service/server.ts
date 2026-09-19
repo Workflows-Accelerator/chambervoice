@@ -1,0 +1,429 @@
+import http from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
+import { ServiceConfig, resolveGeminiApiKey } from './config.js';
+
+export interface PendingToolCall {
+  callId: string;
+  name: string;
+  args: Record<string, any>;
+  timestamp: number;
+}
+
+export class ChamberVoiceServer {
+  private config: ServiceConfig;
+  private geminiSession: GeminiLiveSession | null = null;
+  private httpServer: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+
+  private pendingAudioChunks: string[] = [];
+  private pendingTranscripts: TranscriptEvent[] = [];
+  private pendingToolCalls: PendingToolCall[] = [];
+  private latestSessions: any[] = [];
+  private pollResolvers: Array<() => void> = [];
+
+  constructor(config: ServiceConfig) {
+    this.config = config;
+  }
+
+  public setGeminiSession(session: GeminiLiveSession): void {
+    this.geminiSession = session;
+
+    this.geminiSession.on('audioChunk', (chunk: string) => {
+      this.pendingAudioChunks.push(chunk);
+      this.broadcastWs({ type: 'audioChunk', data: chunk });
+      this.notifyPollers();
+    });
+
+    this.geminiSession.on('transcript', (evt: TranscriptEvent) => {
+      this.pendingTranscripts.push(evt);
+      this.broadcastWs({ type: 'transcript', data: evt });
+      this.notifyPollers();
+    });
+
+    this.geminiSession.on('interrupted', () => {
+      this.pendingAudioChunks = [];
+      this.broadcastWs({ type: 'interrupted' });
+      this.notifyPollers();
+    });
+
+    this.geminiSession.on('toolCall', (call: { callId: string; name: string; args: any }) => {
+      // If list_active_sessions can be answered directly from cached session snapshot:
+      if (call.name === 'list_active_sessions') {
+        const result = {
+          sessions: this.latestSessions.map((s) => ({
+            id: s.id,
+            title: s.title || s.id,
+            activity: s.activity || 'unknown',
+            worktree: s.worktree || null,
+            directory: s.directory || null,
+          })),
+        };
+        this.geminiSession?.sendToolResponse(call.callId, result);
+        return;
+      }
+
+      // Otherwise queue for panel execution:
+      this.pendingToolCalls.push({
+        callId: call.callId,
+        name: call.name,
+        args: call.args,
+        timestamp: Date.now(),
+      });
+      this.broadcastWs({ type: 'toolCall', data: call });
+      this.notifyPollers();
+    });
+
+    this.geminiSession.on('connected', () => {
+      this.broadcastWs({ type: 'status', connected: true });
+      this.notifyPollers();
+    });
+
+    this.geminiSession.on('disconnected', (info) => {
+      this.broadcastWs({ type: 'status', connected: false, reason: info.reason });
+      this.notifyPollers();
+    });
+  }
+
+  private notifyPollers(): void {
+    while (this.pollResolvers.length > 0) {
+      const resolve = this.pollResolvers.shift();
+      if (resolve) resolve();
+    }
+  }
+
+  private authenticate(req: http.IncomingMessage): boolean {
+    if (!this.config.token) {
+      // In dev or standalone test without a token, allow loopback
+      return true;
+    }
+    const authHeader = req.headers['authorization'];
+    if (!authHeader) return false;
+    const expected = `Bearer ${this.config.token}`;
+    return authHeader === expected;
+  }
+
+  private parseBody(req: http.IncomingMessage): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let data = '';
+      req.on('data', (chunk) => {
+        data += chunk;
+        if (data.length > 256 * 1024) {
+          req.destroy(new Error('Body too large'));
+          reject(new Error('Body too large'));
+        }
+      });
+      req.on('end', () => resolve(data));
+      req.on('error', reject);
+    });
+  }
+
+  private sendJson(res: http.ServerResponse, status: number, body: any): void {
+    const text = JSON.stringify(body);
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(text),
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    });
+    res.end(text);
+  }
+
+  public start(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.httpServer = http.createServer(async (req, res) => {
+        // CORS preflight
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204, {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+            'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+          });
+          res.end();
+          return;
+        }
+
+        const url = new URL(req.url || '/', `http://127.0.0.1:${this.config.port}`);
+        const pathname = url.pathname;
+
+        // Health check endpoint (mandatory for OpenChamber service readiness)
+        if (pathname === '/health' && req.method === 'GET') {
+          if (!this.authenticate(req)) {
+            this.sendJson(res, 401, { error: 'Unauthorized' });
+            return;
+          }
+          this.sendJson(res, 200, {
+            status: 'ok',
+            service: 'chambervoice-live',
+            version: '1.0.0',
+            geminiConnected: this.geminiSession?.getConnected() || false,
+            apiKeyConfigured: Boolean(this.config.geminiApiKey),
+          });
+          return;
+        }
+
+        // Authenticate all other endpoints
+        if (!this.authenticate(req)) {
+          this.sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+
+        // Audio Input: stream raw PCM 16kHz from panel
+        if (pathname === '/audio/input' && req.method === 'POST') {
+          try {
+            const bodyStr = await this.parseBody(req);
+            const payload = JSON.parse(bodyStr);
+            if (payload.pcmBase64 && this.geminiSession) {
+              this.geminiSession.sendRealtimeAudio(payload.pcmBase64);
+            }
+            // Piggyback: return any available audio chunks to minimize latency
+            const audioChunks = this.pendingAudioChunks.splice(0, this.pendingAudioChunks.length);
+            const transcripts = this.pendingTranscripts.splice(0, this.pendingTranscripts.length);
+            const toolCalls = this.pendingToolCalls.splice(0, this.pendingToolCalls.length);
+
+            this.sendJson(res, 200, {
+              status: 'ok',
+              audioChunks,
+              transcripts,
+              toolCalls,
+              connected: this.geminiSession?.getConnected() || false,
+            });
+          } catch (err: any) {
+            this.sendJson(res, 400, { error: err.message || 'Invalid audio payload' });
+          }
+          return;
+        }
+
+        // Audio Events: poll for output chunks, transcripts, tool calls
+        if (pathname === '/audio/events' && req.method === 'GET') {
+          const waitParam = url.searchParams.get('wait');
+          const timeout = parseInt(url.searchParams.get('timeout') || '1500', 10);
+
+          const hasPending =
+            this.pendingAudioChunks.length > 0 ||
+            this.pendingTranscripts.length > 0 ||
+            this.pendingToolCalls.length > 0;
+
+          if (!hasPending && waitParam === 'true') {
+            await new Promise<void>((resolveWait) => {
+              const timer = setTimeout(() => {
+                const idx = this.pollResolvers.indexOf(onEvent);
+                if (idx !== -1) this.pollResolvers.splice(idx, 1);
+                resolveWait();
+              }, Math.min(timeout, 5000));
+
+              const onEvent = () => {
+                clearTimeout(timer);
+                resolveWait();
+              };
+
+              this.pollResolvers.push(onEvent);
+            });
+          }
+
+          const audioChunks = this.pendingAudioChunks.splice(0, this.pendingAudioChunks.length);
+          const transcripts = this.pendingTranscripts.splice(0, this.pendingTranscripts.length);
+          const toolCalls = this.pendingToolCalls.splice(0, this.pendingToolCalls.length);
+
+          this.sendJson(res, 200, {
+            status: 'ok',
+            audioChunks,
+            transcripts,
+            toolCalls,
+            connected: this.geminiSession?.getConnected() || false,
+          });
+          return;
+        }
+
+        // Control: connect, disconnect, update config, submit tool results
+        if (pathname === '/control' && req.method === 'POST') {
+          try {
+            const bodyStr = await this.parseBody(req);
+            const body = JSON.parse(bodyStr);
+            const { action, payload } = body;
+
+            if (action === 'config') {
+              if (payload.apiKey) {
+                this.config.geminiApiKey = payload.apiKey.trim();
+              }
+              if (payload.model) {
+                this.config.model = payload.model.trim();
+              }
+              if (payload.voice) {
+                this.config.voice = payload.voice.trim();
+              }
+              if (payload.systemPromptContext) {
+                this.config.systemPromptContext = payload.systemPromptContext;
+              }
+
+              this.geminiSession?.updateOptions({
+                apiKey: this.config.geminiApiKey || undefined,
+                model: this.config.model,
+                voice: this.config.voice,
+                systemPrompt: this.config.systemPromptContext,
+              });
+
+              this.sendJson(res, 200, { status: 'ok', config: { model: this.config.model, voice: this.config.voice, hasKey: Boolean(this.config.geminiApiKey) } });
+              return;
+            }
+
+            if (action === 'connect') {
+              const apiKey = payload?.apiKey || this.config.geminiApiKey || resolveGeminiApiKey();
+              if (!apiKey) {
+                this.sendJson(res, 400, { error: 'No Gemini API key available.' });
+                return;
+              }
+              this.config.geminiApiKey = apiKey;
+              this.geminiSession?.updateOptions({
+                apiKey,
+                model: payload?.model || this.config.model,
+                voice: payload?.voice || this.config.voice,
+                systemPrompt: payload?.systemPrompt || this.config.systemPromptContext,
+              });
+              this.geminiSession?.connect();
+              this.sendJson(res, 200, { status: 'connecting' });
+              return;
+            }
+
+            if (action === 'disconnect') {
+              this.geminiSession?.disconnect();
+              this.sendJson(res, 200, { status: 'disconnected' });
+              return;
+            }
+
+            if (action === 'tool_result') {
+              const { callId, output } = payload;
+              if (callId && this.geminiSession) {
+                this.geminiSession.sendToolResponse(callId, output || {});
+              }
+              this.sendJson(res, 200, { status: 'ok' });
+              return;
+            }
+
+            if (action === 'session_snapshot') {
+              if (Array.isArray(payload?.sessions)) {
+                this.latestSessions = payload.sessions;
+              }
+              this.sendJson(res, 200, { status: 'ok', sessionCount: this.latestSessions.length });
+              return;
+            }
+
+            if (action === 'proactive_alert') {
+              const alertText = payload?.text;
+              if (alertText && this.geminiSession) {
+                this.geminiSession.sendProactivePrompt(alertText);
+              }
+              this.sendJson(res, 200, { status: 'ok', sent: Boolean(alertText) });
+              return;
+            }
+
+            this.sendJson(res, 400, { error: `Unknown control action: ${action}` });
+          } catch (err: any) {
+            this.sendJson(res, 400, { error: err.message || 'Invalid control payload' });
+          }
+          return;
+        }
+
+        // Status
+        if (pathname === '/status' && req.method === 'GET') {
+          this.sendJson(res, 200, {
+            connected: this.geminiSession?.getConnected() || false,
+            model: this.config.model,
+            voice: this.config.voice,
+            hasApiKey: Boolean(this.config.geminiApiKey || resolveGeminiApiKey()),
+            activeSessions: this.latestSessions.length,
+            servicePort: this.config.port,
+          });
+          return;
+        }
+
+        this.sendJson(res, 404, { error: 'Not found' });
+      });
+
+      // Attach optional loopback WebSocket server
+      this.wss = new WebSocketServer({ noServer: true });
+
+      this.httpServer.on('upgrade', (request, socket, head) => {
+        // Authenticate WebSocket upgrade
+        const url = new URL(request.url || '/', `http://127.0.0.1:${this.config.port}`);
+        const tokenQuery = url.searchParams.get('token');
+        const authHeader = request.headers['authorization'];
+        const isAuthed =
+          !this.config.token ||
+          tokenQuery === this.config.token ||
+          authHeader === `Bearer ${this.config.token}`;
+
+        if (!isAuthed) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+
+        this.wss?.handleUpgrade(request, socket, head, (ws) => {
+          this.wss?.emit('connection', ws, request);
+        });
+      });
+
+      this.wss.on('connection', (ws: WebSocket) => {
+        ws.send(JSON.stringify({
+          type: 'init',
+          connected: this.geminiSession?.getConnected() || false,
+          model: this.config.model,
+          voice: this.config.voice,
+        }));
+
+        ws.on('message', (message) => {
+          try {
+            const data = JSON.parse(message.toString());
+            if (data.type === 'audioInput' && data.pcmBase64 && this.geminiSession) {
+              this.geminiSession.sendRealtimeAudio(data.pcmBase64);
+            } else if (data.type === 'toolResult' && data.callId) {
+              this.geminiSession?.sendToolResponse(data.callId, data.output || {});
+            } else if (data.type === 'proactiveAlert' && data.text) {
+              this.geminiSession?.sendProactivePrompt(data.text);
+            }
+          } catch {}
+        });
+      });
+
+      this.httpServer.listen(this.config.port, '127.0.0.1', () => {
+        const address = this.httpServer?.address();
+        const actualPort = typeof address === 'object' && address ? address.port : this.config.port;
+        this.config.port = actualPort;
+        resolve(actualPort);
+      });
+
+      this.httpServer.on('error', reject);
+    });
+  }
+
+  private broadcastWs(msg: any): void {
+    if (!this.wss) return;
+    const text = JSON.stringify(msg);
+    for (const client of this.wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(text);
+      }
+    }
+  }
+
+  public stop(): Promise<void> {
+    return new Promise((resolve) => {
+      this.geminiSession?.disconnect();
+      if (this.wss) {
+        for (const client of this.wss.clients) {
+          client.terminate();
+        }
+        this.wss.close();
+        this.wss = null;
+      }
+      if (this.httpServer) {
+        this.httpServer.close(() => resolve());
+        this.httpServer = null;
+      } else {
+        resolve();
+      }
+    });
+  }
+}

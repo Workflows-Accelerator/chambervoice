@@ -1,0 +1,310 @@
+import { WebSocket } from 'ws';
+import { EventEmitter } from 'node:events';
+import { TOOL_DECLARATIONS } from './tools.js';
+
+export interface GeminiLiveOptions {
+  apiKey: string;
+  model?: string;
+  voice?: string;
+  systemPrompt?: string;
+  apiHost?: string;
+}
+
+export interface TranscriptEvent {
+  role: 'user' | 'model';
+  text: string;
+  timestamp: number;
+}
+
+export class GeminiLiveSession extends EventEmitter {
+  private ws: WebSocket | null = null;
+  private isConnected = false;
+  private isConnecting = false;
+  private pingTimer: NodeJS.Timeout | null = null;
+  private options: GeminiLiveOptions;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private shouldReconnect = true;
+
+  constructor(options: GeminiLiveOptions) {
+    super();
+    this.options = options;
+  }
+
+  public updateOptions(newOptions: Partial<GeminiLiveOptions>): void {
+    this.options = { ...this.options, ...newOptions };
+  }
+
+  public connect(): void {
+    if (this.isConnected || this.isConnecting) return;
+    if (!this.options.apiKey) {
+      this.emit('error', new Error('Gemini API key is required to connect.'));
+      return;
+    }
+
+    this.isConnecting = true;
+    this.shouldReconnect = true;
+
+    const host = this.options.apiHost || 'generativelanguage.googleapis.com';
+    const url = `wss://${host}/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
+
+    try {
+      this.ws = new WebSocket(url);
+    } catch (err) {
+      this.isConnecting = false;
+      this.emit('error', err);
+      this.scheduleReconnect();
+      return;
+    }
+
+    this.ws.on('open', () => {
+      this.isConnecting = false;
+      this.isConnected = true;
+      this.emit('connected');
+      this.sendSetupMessage();
+
+      this.pingTimer = setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.ping();
+        }
+      }, 30000);
+    });
+
+    this.ws.on('message', (data: any, isBinary: boolean) => {
+      try {
+        const text = isBinary ? data.toString('utf8') : (typeof data === 'string' ? data : data.toString());
+        const msg = JSON.parse(text);
+        this.handleServerMessage(msg);
+      } catch (err) {
+        this.emit('error', new Error(`Failed to parse Gemini message: ${err}`));
+      }
+    });
+
+    this.ws.on('close', (code: number, reason: Buffer) => {
+      const reasonStr = reason ? reason.toString('utf8') : 'Unknown';
+      this.cleanup();
+      this.emit('disconnected', { code, reason: reasonStr });
+      if (this.shouldReconnect) {
+        this.scheduleReconnect();
+      }
+    });
+
+    this.ws.on('error', (err: Error) => {
+      this.emit('error', err);
+    });
+  }
+
+  public disconnect(): void {
+    this.shouldReconnect = false;
+    this.cleanup();
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'Client disconnected');
+      } catch {}
+      this.ws = null;
+    }
+    this.emit('disconnected', { code: 1000, reason: 'Client requested disconnect' });
+  }
+
+  private cleanup(): void {
+    this.isConnected = false;
+    this.isConnecting = false;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || !this.shouldReconnect) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.shouldReconnect && !this.isConnected) {
+        this.connect();
+      }
+    }, 5000);
+  }
+
+  private sendSetupMessage(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+    let modelName = this.options.model || 'models/gemini-3.8-flash-live';
+    if (!modelName.startsWith('models/')) {
+      modelName = `models/${modelName}`;
+    }
+
+    const voiceName = this.options.voice || 'Puck';
+    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber.
+You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
+You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
+You have tool access to:
+- list_active_sessions(): to inspect running agents, branches, and statuses.
+- start_task_worktree(branch_name, prompt, base_branch): to launch an agent in an isolated worktree.
+- teleport_to_session(session_id): to jump the user's UI directly to that session.
+- send_session_message(session_id, text): to give instructions or answers to an agent.
+- approve_permission(session_id): to approve pending permission/question requests hands-free.
+
+When an agent needs permission or asks a question, notify the developer promptly and ask how they want to proceed.
+Always execute actions immediately when requested by voice.`;
+
+    const systemPrompt = this.options.systemPrompt
+      ? `${defaultSystemPrompt}\n\n[Project & Environment Context]:\n${this.options.systemPrompt}`
+      : defaultSystemPrompt;
+
+    const setupPayload = {
+      setup: {
+        model: modelName,
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName,
+              },
+            },
+          },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        systemInstruction: {
+          parts: [
+            {
+              text: systemPrompt,
+            },
+          ],
+        },
+        tools: [
+          {
+            functionDeclarations: TOOL_DECLARATIONS,
+          },
+        ],
+      },
+    };
+
+    this.ws.send(JSON.stringify(setupPayload));
+  }
+
+  public sendRealtimeAudio(base64Pcm16k: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+
+    const payload = {
+      realtimeInput: {
+        mediaChunks: [
+          {
+            mimeType: 'audio/pcm;rate=16000',
+            data: base64Pcm16k,
+          },
+        ],
+      },
+    };
+
+    this.ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  public sendToolResponse(callId: string, output: Record<string, any>): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+
+    const payload = {
+      toolResponse: {
+        functionResponses: [
+          {
+            id: callId,
+            response: {
+              output,
+            },
+          },
+        ],
+      },
+    };
+
+    this.ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  public sendProactivePrompt(alertText: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+
+    const payload = {
+      clientContent: {
+        turns: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: alertText,
+              },
+            ],
+          },
+        ],
+        turnComplete: true,
+      },
+    };
+
+    this.ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  private handleServerMessage(msg: any): void {
+    // 1. Check for audio output chunks or transcripts
+    if (msg.serverContent) {
+      const { modelTurn, interrupted, turnComplete } = msg.serverContent;
+
+      if (interrupted) {
+        this.emit('interrupted');
+      }
+
+      if (modelTurn?.parts) {
+        for (const part of modelTurn.parts) {
+          // Audio chunk (24kHz PCM)
+          if (part.inlineData && part.inlineData.data) {
+            this.emit('audioChunk', part.inlineData.data);
+          }
+          // Assistant text transcript
+          if (part.text) {
+            this.emit('transcript', {
+              role: 'model',
+              text: part.text,
+              timestamp: Date.now(),
+            } as TranscriptEvent);
+          }
+        }
+      }
+
+      if (turnComplete) {
+        this.emit('turnComplete');
+      }
+    }
+
+    // 2. User turn transcription (from inputAudioTranscription)
+    if (msg.serverContent?.userTurn?.parts) {
+      for (const part of msg.serverContent.userTurn.parts) {
+        if (part.text) {
+          this.emit('transcript', {
+            role: 'user',
+            text: part.text,
+            timestamp: Date.now(),
+          } as TranscriptEvent);
+        }
+      }
+    }
+
+    // 3. Tool call requested by model
+    if (msg.toolCall?.functionCalls) {
+      for (const call of msg.toolCall.functionCalls) {
+        this.emit('toolCall', {
+          callId: call.id,
+          name: call.name,
+          args: call.args || {},
+        });
+      }
+    }
+  }
+
+  public getConnected(): boolean {
+    return this.isConnected;
+  }
+}
