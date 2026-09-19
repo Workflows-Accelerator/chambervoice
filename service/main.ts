@@ -33,19 +33,25 @@ async function main() {
     const boundPort = await server.start();
     console.log(`[ChamberVoice Service] Ready and listening on 127.0.0.1:${boundPort}`);
 
-    try {
-      const livePort = await liveServer.start();
-      console.log(`[ChamberVoice Service] Voice window listener on 0.0.0.0:${livePort}`);
-      if (config.livePublicOrigin) {
-        console.log(`[ChamberVoice Service] Voice window origin: ${config.livePublicOrigin}/live`);
-      } else {
-        console.log('[ChamberVoice Service] No public voice origin configured. Set CHAMBERVOICE_LIVE_ORIGIN to enable the microphone window.');
-      }
-    } catch (liveErr) {
-      // A busy voice port must not take the whole service down; the panel
-      // still works for audio output and reports the microphone as offline.
-      console.error('[ChamberVoice Service] Voice listener failed to start:', liveErr);
-    }
+    // Taking the port is retried in the background. A restart can leave the
+    // previous process holding it for a moment, and a listener that lost that
+    // race used to stay down until the next restart, sending the user to a
+    // proxy error with no way back.
+    void liveServer
+      .startWithRetry()
+      .then((livePort) => {
+        console.log(`[ChamberVoice Service] Voice window listener on 0.0.0.0:${livePort}`);
+        if (config.livePublicOrigin) {
+          console.log(`[ChamberVoice Service] Voice window origin: ${config.livePublicOrigin}/live`);
+        } else {
+          console.log('[ChamberVoice Service] No public voice origin configured. Set live_origin in extension storage to enable the microphone window.');
+        }
+      })
+      .catch((liveErr) => {
+        // A voice port that never frees must not take the whole service down;
+        // the panel still works and reports the microphone as unavailable.
+        console.error('[ChamberVoice Service] Voice listener gave up on the port:', liveErr?.message || liveErr);
+      });
 
     // Gemini is dialled when the user presses Connect, never at boot. Opening
     // the panel starts this service, so connecting here would report a live

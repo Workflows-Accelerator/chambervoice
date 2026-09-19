@@ -877,8 +877,12 @@ var ChamberVoiceServer = class {
               return;
             }
             if (action === "live_session") {
-              if (!this.liveServer) {
-                this.sendJson(res, 503, { error: "Live voice listener is not running." });
+              if (!this.liveServer || !this.liveServer.isListening()) {
+                this.sendJson(res, 503, {
+                  error: `The voice listener is not holding port ${this.config.livePort}.`,
+                  reason: "listener-down",
+                  livePort: this.config.livePort
+                });
                 return;
               }
               if (!this.config.livePublicOrigin) {
@@ -940,6 +944,7 @@ var ChamberVoiceServer = class {
             activeSessions: this.latestSessions.length,
             servicePort: this.config.port,
             liveLinked: this.liveServer?.isLinked() || false,
+            liveListening: this.liveServer?.isListening() || false,
             livePort: this.config.livePort,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin)
           });
@@ -1811,6 +1816,21 @@ var ChamberVoiceLiveServer = class {
   wss = null;
   tokens;
   linked = false;
+  listening = false;
+  boundPort = null;
+  /**
+   * True only when the listener actually holds its port.
+   *
+   * The object exists whether or not the bind succeeded, so callers must ask
+   * this before handing out a link. Minting a URL for a port nothing is
+   * listening on sends the user to a proxy error instead of the voice window.
+   */
+  isListening() {
+    return this.listening;
+  }
+  getBoundPort() {
+    return this.boundPort;
+  }
   constructor(options) {
     this.options = options;
     this.tokens = options.tokens ?? new LiveSessionTokens();
@@ -1978,12 +1998,77 @@ var ChamberVoiceLiveServer = class {
           this.wss?.emit("connection", ws, req);
         });
       });
-      this.server.on("error", reject);
+      const onStartupError = (err) => {
+        this.listening = false;
+        reject(err);
+      };
+      this.server.on("error", onStartupError);
       this.server.listen(this.options.port, this.options.host ?? "0.0.0.0", () => {
         const address = this.server?.address();
         const actual = typeof address === "object" && address ? address.port : this.options.port;
+        this.listening = true;
+        this.boundPort = actual;
+        this.server?.off("error", onStartupError);
+        this.server?.on("error", () => {
+          this.listening = false;
+        });
+        this.server?.on("close", () => {
+          this.listening = false;
+        });
         resolve(actual);
       });
+    });
+  }
+  /**
+   * Keep trying to take the port.
+   *
+   * A previous process can still hold it for a moment during a restart, and a
+   * listener that lost that race stayed down until the next restart, sending
+   * the user to a proxy error with no way back. Retrying recovers on its own.
+   */
+  async startWithRetry(options = {}) {
+    const attempts = options.attempts ?? 12;
+    const delayMs = options.delayMs ?? 5e3;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        return await this.start();
+      } catch (err) {
+        const code = err?.code;
+        await this.discardServer();
+        if (attempt === attempts) {
+          throw err;
+        }
+        console.error(
+          `[ChamberVoice Service] Voice listener could not take port ${this.options.port} (${code || "error"}). Retry ${attempt} of ${attempts - 1} in ${Math.round(delayMs / 1e3)}s.`
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    return null;
+  }
+  /** Drop a half-built server so the next attempt starts clean. */
+  discardServer() {
+    return new Promise((resolve) => {
+      this.listening = false;
+      if (this.wss) {
+        try {
+          this.wss.close();
+        } catch {
+        }
+        this.wss = null;
+      }
+      if (this.server) {
+        const server = this.server;
+        this.server = null;
+        server.removeAllListeners();
+        try {
+          server.close(() => resolve());
+        } catch {
+          resolve();
+        }
+        return;
+      }
+      resolve();
     });
   }
   stop() {
@@ -2810,17 +2895,16 @@ async function main() {
   try {
     const boundPort = await server.start();
     console.log(`[ChamberVoice Service] Ready and listening on 127.0.0.1:${boundPort}`);
-    try {
-      const livePort = await liveServer.start();
+    void liveServer.startWithRetry().then((livePort) => {
       console.log(`[ChamberVoice Service] Voice window listener on 0.0.0.0:${livePort}`);
       if (config.livePublicOrigin) {
         console.log(`[ChamberVoice Service] Voice window origin: ${config.livePublicOrigin}/live`);
       } else {
-        console.log("[ChamberVoice Service] No public voice origin configured. Set CHAMBERVOICE_LIVE_ORIGIN to enable the microphone window.");
+        console.log("[ChamberVoice Service] No public voice origin configured. Set live_origin in extension storage to enable the microphone window.");
       }
-    } catch (liveErr) {
-      console.error("[ChamberVoice Service] Voice listener failed to start:", liveErr);
-    }
+    }).catch((liveErr) => {
+      console.error("[ChamberVoice Service] Voice listener gave up on the port:", liveErr?.message || liveErr);
+    });
     if (config.geminiApiKey) {
       console.log(`[ChamberVoice Service] Gemini API key found. Idle until the panel requests a connection (${config.model}).`);
     } else {

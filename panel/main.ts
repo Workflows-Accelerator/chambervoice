@@ -268,7 +268,14 @@ async function openVoiceWindow(): Promise<boolean> {
         if (parsed.reason === 'no-origin') {
           appendTranscript(
             'tool',
-            '[Notice] No public voice origin is configured, so the microphone window cannot open. Set CHAMBERVOICE_LIVE_ORIGIN to the address that maps to the voice port. Supervisor is active in audio-output mode.',
+            '[Notice] No public voice origin is configured, so the microphone window cannot open. Set live_origin in the extension storage file. Supervisor is active in audio-output mode.',
+          );
+          return false;
+        }
+        if (parsed.reason === 'listener-down') {
+          appendTranscript(
+            'tool',
+            `[Notice] The voice listener is not holding port ${parsed.livePort}, so the window would not load. It retries every few seconds; try Connect again shortly. Supervisor is active in audio-output mode.`,
           );
           return false;
         }

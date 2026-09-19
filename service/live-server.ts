@@ -43,6 +43,23 @@ export class ChamberVoiceLiveServer {
   private wss: WebSocketServer | null = null;
   private tokens: LiveSessionTokens;
   private linked = false;
+  private listening = false;
+  private boundPort: number | null = null;
+
+  /**
+   * True only when the listener actually holds its port.
+   *
+   * The object exists whether or not the bind succeeded, so callers must ask
+   * this before handing out a link. Minting a URL for a port nothing is
+   * listening on sends the user to a proxy error instead of the voice window.
+   */
+  public isListening(): boolean {
+    return this.listening;
+  }
+
+  public getBoundPort(): number | null {
+    return this.boundPort;
+  }
 
   constructor(options: LiveServerOptions) {
     this.options = options;
@@ -248,12 +265,84 @@ export class ChamberVoiceLiveServer {
         });
       });
 
-      this.server.on('error', reject);
+      const onStartupError = (err: NodeJS.ErrnoException) => {
+        this.listening = false;
+        reject(err);
+      };
+
+      this.server.on('error', onStartupError);
       this.server.listen(this.options.port, this.options.host ?? '0.0.0.0', () => {
         const address = this.server?.address();
         const actual = typeof address === 'object' && address ? address.port : this.options.port;
+        this.listening = true;
+        this.boundPort = actual;
+        // Past startup a socket error must not reject a settled promise, and
+        // must not leave the listener marked live once it has gone away.
+        this.server?.off('error', onStartupError);
+        this.server?.on('error', () => {
+          this.listening = false;
+        });
+        this.server?.on('close', () => {
+          this.listening = false;
+        });
         resolve(actual);
       });
+    });
+  }
+
+  /**
+   * Keep trying to take the port.
+   *
+   * A previous process can still hold it for a moment during a restart, and a
+   * listener that lost that race stayed down until the next restart, sending
+   * the user to a proxy error with no way back. Retrying recovers on its own.
+   */
+  public async startWithRetry(options: { attempts?: number; delayMs?: number } = {}): Promise<number | null> {
+    const attempts = options.attempts ?? 12;
+    const delayMs = options.delayMs ?? 5000;
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        return await this.start();
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        await this.discardServer();
+        if (attempt === attempts) {
+          throw err;
+        }
+        console.error(
+          `[ChamberVoice Service] Voice listener could not take port ${this.options.port} (${code || 'error'}). Retry ${attempt} of ${attempts - 1} in ${Math.round(delayMs / 1000)}s.`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    return null;
+  }
+
+  /** Drop a half-built server so the next attempt starts clean. */
+  private discardServer(): Promise<void> {
+    return new Promise((resolve) => {
+      this.listening = false;
+      if (this.wss) {
+        try {
+          this.wss.close();
+        } catch {
+          // a server that never listened has nothing to close
+        }
+        this.wss = null;
+      }
+      if (this.server) {
+        const server = this.server;
+        this.server = null;
+        server.removeAllListeners();
+        try {
+          server.close(() => resolve());
+        } catch {
+          resolve();
+        }
+        return;
+      }
+      resolve();
     });
   }
 

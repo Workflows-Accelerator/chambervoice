@@ -417,8 +417,16 @@ export class ChamberVoiceServer {
             // the microphone itself: its iframe origin is opaque, so the
             // browser refuses getUserMedia there.
             if (action === 'live_session') {
-              if (!this.liveServer) {
-                this.sendJson(res, 503, { error: 'Live voice listener is not running.' });
+              // The listener object exists even when its bind failed, so the
+              // port must be confirmed held. Otherwise the panel hands the
+              // user a link to a port nothing answers on, and the browser
+              // shows a proxy error instead of the voice window.
+              if (!this.liveServer || !this.liveServer.isListening()) {
+                this.sendJson(res, 503, {
+                  error: `The voice listener is not holding port ${this.config.livePort}.`,
+                  reason: 'listener-down',
+                  livePort: this.config.livePort,
+                });
                 return;
               }
               if (!this.config.livePublicOrigin) {
@@ -487,6 +495,7 @@ export class ChamberVoiceServer {
             activeSessions: this.latestSessions.length,
             servicePort: this.config.port,
             liveLinked: this.liveServer?.isLinked() || false,
+            liveListening: this.liveServer?.isListening() || false,
             livePort: this.config.livePort,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
           });
