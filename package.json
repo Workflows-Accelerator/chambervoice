@@ -1,0 +1,69 @@
+{
+  "name": "openchamber-gemini-live",
+  "version": "1.0.0",
+  "description": "Ambient, real-time voice supervisor for OpenChamber powered by Gemini Multimodal Live API",
+  "type": "module",
+  "scripts": {
+    "build:panel": "esbuild panel/main.ts --bundle --format=iife --target=chrome100 --outfile=panel/main.js",
+    "build:service": "esbuild service/main.ts --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=service/main.js",
+    "build": "npm run build:panel && npm run build:service",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.js"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=1.22.0"
+    },
+    "capabilities": [
+      "sessions",
+      "prompt",
+      "files"
+    ],
+    "contributes": {
+      "panel": {
+        "id": "gemini-live",
+        "name": "ChamberVoice",
+        "icon": "mic-line",
+        "entry": "panel/index.html"
+      },
+      "page": true,
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host"
+      },
+      "integration": {
+        "name": "Google Gemini",
+        "description": "Gemini Live API key",
+        "token": {
+          "apiOrigin": "https://generativelanguage.googleapis.com",
+          "scheme": "raw"
+        },
+        "settings": [
+          {
+            "id": "model",
+            "label": "Model (default: models/gemini-3.8-flash-live)"
+          },
+          {
+            "id": "voice",
+            "label": "Voice Name (Puck, Charon, Aoede, Fenrir, Kore)"
+          },
+          {
+            "id": "api-key",
+            "label": "Gemini API Key (optional override)"
+          }
+        ]
+      }
+    }
+  },
+  "dependencies": {
+    "@openchamber/sdk": "1.24.2",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.1",
+    "@types/ws": "^8.5.14",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3"
+  }
+}
