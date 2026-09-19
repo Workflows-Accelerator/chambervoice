@@ -2,7 +2,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 
-import { LiveSessionTokens } from '../service/live-session.js';
+import { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from '../service/live-session.js';
 import { renderLivePage } from '../service/live-page.js';
 import { ChamberVoiceLiveServer } from '../service/live-server.js';
 
@@ -35,6 +35,23 @@ describe('LiveSessionTokens', () => {
     const tokens = new LiveSessionTokens();
     tokens.mint();
     assert.equal(tokens.redeem('').ok, false);
+  });
+
+  test('stays valid for two hours, so a long call can reconnect', () => {
+    assert.equal(LIVE_TOKEN_TTL_MS, 2 * 60 * 60 * 1000);
+
+    let now = 1_000_000;
+    const tokens = new LiveSessionTokens({ now: () => now });
+    const { token } = tokens.mint();
+    assert.equal(tokens.redeem(token).ok, true);
+
+    // Ninety minutes into a call, a dropped socket must be able to reconnect.
+    now += 90 * 60 * 1000;
+    assert.equal(tokens.verify(token).ok, true);
+
+    // Past two hours the unused link stops working.
+    now += 31 * 60 * 1000;
+    assert.equal(tokens.verify(token).ok, false);
   });
 
   test('rejects a token past its expiry', () => {

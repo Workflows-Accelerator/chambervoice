@@ -12,7 +12,14 @@ import crypto from 'node:crypto';
  *   - expires on its own if the window never opens.
  */
 
-export const LIVE_TOKEN_TTL_MS = 5 * 60 * 1000;
+/**
+ * Voice sessions are conversations, not one-shot page loads. The token is
+ * checked again on every WebSocket upgrade, so it has to outlive the call
+ * itself: a short window would refuse a reconnect after a dropped socket
+ * partway through. Ending the session revokes the token immediately, so this
+ * bound only governs a link that was never closed properly.
+ */
+export const LIVE_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
 
 export interface LiveToken {
   token: string;

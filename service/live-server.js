@@ -4,7 +4,7 @@ import { WebSocketServer, WebSocket } from "ws";
 
 // service/live-session.js
 import crypto from "node:crypto";
-var LIVE_TOKEN_TTL_MS = 5 * 60 * 1e3;
+var LIVE_TOKEN_TTL_MS = 2 * 60 * 60 * 1e3;
 var safeEqual = (a, b) => {
   const aBuf = Buffer.from(a, "utf8");
   const bBuf = Buffer.from(b, "utf8");

@@ -927,7 +927,7 @@ var ChamberVoiceServer = class {
 import http2 from "node:http";
 import { WebSocketServer as WebSocketServer2, WebSocket as WebSocket3 } from "ws";
 import crypto from "node:crypto";
-var LIVE_TOKEN_TTL_MS = 5 * 60 * 1e3;
+var LIVE_TOKEN_TTL_MS = 2 * 60 * 60 * 1e3;
 var safeEqual = (a, b) => {
   const aBuf = Buffer.from(a, "utf8");
   const bBuf = Buffer.from(b, "utf8");
@@ -1439,7 +1439,7 @@ var ChamberVoiceLiveServer = class {
 
 // service/live-session.js
 import crypto2 from "node:crypto";
-var LIVE_TOKEN_TTL_MS2 = 5 * 60 * 1e3;
+var LIVE_TOKEN_TTL_MS2 = 2 * 60 * 60 * 1e3;
 var safeEqual2 = (a, b) => {
   const aBuf = Buffer.from(a, "utf8");
   const bBuf = Buffer.from(b, "utf8");
