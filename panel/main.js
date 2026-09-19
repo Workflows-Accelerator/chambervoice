@@ -1619,6 +1619,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var elBtnConnect = document.getElementById("btnConnect");
   var elConnectLabel = document.getElementById("connectLabel");
   var elBtnSettings = document.getElementById("btnSettings");
+  var elInputCommand = document.getElementById("inputCommand");
+  var elBtnSendCommand = document.getElementById("btnSendCommand");
   var elSettingsDrawer = document.getElementById("settingsDrawer");
   var elSettingApiKey = document.getElementById("settingApiKey");
   var elSettingModel = document.getElementById("settingModel");
@@ -2080,6 +2082,60 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }).catch(() => {
       });
     };
+  }
+  async function sendUserPrompt(text) {
+    if (!text || !text.trim()) return;
+    const prompt = text.trim();
+    appendTranscript("user", prompt);
+    updateActivity("Gemini 3.8 Live thinking...");
+    visualizer?.setMode("speaking");
+    try {
+      const res = await host.serviceRequest({
+        method: "POST",
+        path: "/control",
+        body: JSON.stringify({
+          action: "prompt",
+          payload: { text: prompt }
+        })
+      });
+      if (res.status !== 200) {
+        throw new Error(`Server returned HTTP ${res.status}`);
+      }
+    } catch (err) {
+      appendTranscript("tool", `[Error] Failed to send prompt: ${err.message}`);
+      updateActivity("Model: gemini-3.8-live | Standby");
+      visualizer?.setMode("idle");
+    }
+  }
+  if (elBtnSendCommand && elInputCommand) {
+    elBtnSendCommand.onclick = () => {
+      const val = elInputCommand.value;
+      elInputCommand.value = "";
+      void sendUserPrompt(val);
+    };
+    elInputCommand.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        const val = elInputCommand.value;
+        elInputCommand.value = "";
+        void sendUserPrompt(val);
+      }
+    };
+  }
+  document.querySelectorAll(".quick-btn").forEach((btn) => {
+    const el2 = btn;
+    el2.onclick = () => {
+      const prompt = el2.getAttribute("data-prompt");
+      if (prompt) void sendUserPrompt(prompt);
+    };
+  });
+  try {
+    host.onResolve?.(async ({ command, args }) => {
+      if (command === "voice" && args) {
+        void sendUserPrompt(args);
+      }
+      return null;
+    });
+  } catch {
   }
   elBtnMute.onclick = () => {
     if (!audioRecorder) return;

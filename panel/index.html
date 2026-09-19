@@ -359,6 +359,53 @@
       user-select: text;
     }
 
+    .command-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .command-input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border-col);
+      color: var(--txt);
+      padding: 6px 10px;
+      border-radius: var(--rad);
+      font-size: 12px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .command-input:focus {
+      border-color: var(--prim);
+    }
+
+    .quick-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 2px;
+    }
+
+    .quick-btn {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-subtle);
+      color: var(--txt-muted);
+      padding: 3px 8px;
+      border-radius: var(--rad);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .quick-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--txt);
+      border-color: var(--border-col);
+    }
+
     .message-row {
       display: flex;
       flex-direction: column;
@@ -564,6 +611,17 @@
       </div>
       <div id="transcriptBox" class="transcript-box">
         <div class="empty-state">Voice and agent logs will appear here...</div>
+      </div>
+      <!-- Prompt & Command Bar -->
+      <div class="command-bar">
+        <input type="text" id="inputCommand" class="command-input" placeholder="Ask or command Gemini 3.8 Live..." />
+        <button id="btnSendCommand" class="btn btn-primary" style="height: 30px; padding: 0 12px;">Send</button>
+      </div>
+      <!-- Quick Action Buttons -->
+      <div class="quick-actions">
+        <button class="quick-btn" data-prompt="List all active agent sessions, worktrees, and their statuses">List Sessions</button>
+        <button class="quick-btn" data-prompt="Check if any agent is currently waiting for permission or input">Check Permissions</button>
+        <button class="quick-btn" data-prompt="Summarize the current state of my worktrees">Worktree Summary</button>
       </div>
     </section>
 

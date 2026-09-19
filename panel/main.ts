@@ -51,6 +51,8 @@ const elMuteLabel = document.getElementById('muteLabel') as HTMLSpanElement;
 const elBtnConnect = document.getElementById('btnConnect') as HTMLButtonElement;
 const elConnectLabel = document.getElementById('connectLabel') as HTMLSpanElement;
 const elBtnSettings = document.getElementById('btnSettings') as HTMLButtonElement;
+const elInputCommand = document.getElementById('inputCommand') as HTMLInputElement | null;
+const elBtnSendCommand = document.getElementById('btnSendCommand') as HTMLButtonElement | null;
 const elSettingsDrawer = document.getElementById('settingsDrawer') as HTMLDivElement;
 const elSettingApiKey = document.getElementById('settingApiKey') as HTMLInputElement;
 const elSettingModel = document.getElementById('settingModel') as HTMLInputElement;
@@ -609,6 +611,64 @@ if (elBtnStopAudio) {
     }).catch(() => {});
   };
 }
+
+async function sendUserPrompt(text: string) {
+  if (!text || !text.trim()) return;
+  const prompt = text.trim();
+  appendTranscript('user', prompt);
+  updateActivity('Gemini 3.8 Live thinking...');
+  visualizer?.setMode('speaking');
+
+  try {
+    const res = await host.serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({
+        action: 'prompt',
+        payload: { text: prompt },
+      }),
+    });
+    if (res.status !== 200) {
+      throw new Error(`Server returned HTTP ${res.status}`);
+    }
+  } catch (err: any) {
+    appendTranscript('tool', `[Error] Failed to send prompt: ${err.message}`);
+    updateActivity('Model: gemini-3.8-live | Standby');
+    visualizer?.setMode('idle');
+  }
+}
+
+if (elBtnSendCommand && elInputCommand) {
+  elBtnSendCommand.onclick = () => {
+    const val = elInputCommand.value;
+    elInputCommand.value = '';
+    void sendUserPrompt(val);
+  };
+  elInputCommand.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      const val = elInputCommand.value;
+      elInputCommand.value = '';
+      void sendUserPrompt(val);
+    }
+  };
+}
+
+document.querySelectorAll('.quick-btn').forEach((btn) => {
+  const el = btn as HTMLButtonElement;
+  el.onclick = () => {
+    const prompt = el.getAttribute('data-prompt');
+    if (prompt) void sendUserPrompt(prompt);
+  };
+});
+
+try {
+  host.onResolve?.(async ({ command, args }) => {
+    if (command === 'voice' && args) {
+      void sendUserPrompt(args);
+    }
+    return null;
+  });
+} catch {}
 
 elBtnMute.onclick = () => {
   if (!audioRecorder) return;

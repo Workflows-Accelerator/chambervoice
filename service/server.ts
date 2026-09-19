@@ -316,6 +316,7 @@ export class ChamberVoiceServer {
 
             if (action === 'disconnect') {
               this.geminiSession?.disconnect();
+              this.notifyPollers();
               this.sendJson(res, 200, { status: 'disconnected' });
               return;
             }
@@ -337,7 +338,7 @@ export class ChamberVoiceServer {
               return;
             }
 
-            if (action === 'proactive_alert') {
+            if (action === 'prompt' || action === 'proactive_alert') {
               const alertText = payload?.text;
               if (alertText && this.geminiSession) {
                 this.geminiSession.sendProactivePrompt(alertText);

@@ -716,6 +716,7 @@ var ChamberVoiceServer = class {
             }
             if (action === "disconnect") {
               this.geminiSession?.disconnect();
+              this.notifyPollers();
               this.sendJson(res, 200, { status: "disconnected" });
               return;
             }
@@ -734,7 +735,7 @@ var ChamberVoiceServer = class {
               this.sendJson(res, 200, { status: "ok", sessionCount: this.latestSessions.length });
               return;
             }
-            if (action === "proactive_alert") {
+            if (action === "prompt" || action === "proactive_alert") {
               const alertText = payload?.text;
               if (alertText && this.geminiSession) {
                 this.geminiSession.sendProactivePrompt(alertText);

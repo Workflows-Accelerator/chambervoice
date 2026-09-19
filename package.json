@@ -28,6 +28,12 @@
         "entry": "panel/index.html"
       },
       "page": true,
+      "commands": [
+        {
+          "name": "voice",
+          "description": "Ask ChamberVoice Live"
+        }
+      ],
       "service": {
         "entry": "service/main.js",
         "runtime": "host"
