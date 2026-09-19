@@ -67,7 +67,16 @@ async function main() {
     process.exit(1);
   }
 
+  // Idle durations age, so the session cards in the voice window need a
+  // periodic refresh rather than relying on panel pushes alone.
+  const liveSessionTicker = setInterval(() => {
+    if (liveServer.isLinked()) {
+      server.pushSessionsToLive();
+    }
+  }, 30000);
+
   const shutdown = async (signal: string) => {
+    clearInterval(liveSessionTicker);
     console.log(`[ChamberVoice Service] Received ${signal}, shutting down gracefully...`);
     await liveServer.stop();
     await server.stop();

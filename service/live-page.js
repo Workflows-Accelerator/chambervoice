@@ -80,17 +80,18 @@ function renderLivePage(options) {
   .status-badge.muted .status-dot { background: var(--warn); }
   .status-badge.muted { color: var(--warn); }
 
-  .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .toolbar-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
   .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    padding: 6px 12px; font-family: inherit; font-size: 12px; font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 9px 18px; font-family: inherit; font-size: 13.5px; font-weight: 600;
     color: var(--txt); background: var(--surf-muted);
     border: 1px solid var(--border-col); border-radius: var(--rad);
     cursor: pointer; white-space: nowrap;
-    transition: background 120ms ease, border-color 120ms ease;
+    transition: background 120ms ease, border-color 120ms ease, filter 120ms ease;
   }
   .btn:hover:not(:disabled) { background: var(--surf-subtle); }
   .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
   .btn-primary { background: var(--prim); border-color: var(--prim); color: var(--prim-fg); }
   .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--prim); }
   .btn-danger { background: var(--err); border-color: var(--err); color: #fff; }
@@ -174,18 +175,50 @@ function renderLivePage(options) {
     font-size: 12px; padding: 20px;
   }
 
-  .session-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .session-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 7px; }
   .session-item {
-    padding: 7px 9px; border-radius: var(--rad);
+    padding: 9px 10px; border-radius: var(--rad);
     background: var(--surf-muted); border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--txt-faint);
   }
+  .session-item.a-running { border-left-color: var(--succ); }
+  .session-item.a-idle { border-left-color: var(--prim); }
+  .session-item.a-waiting-permission,
+  .session-item.a-waiting-question { border-left-color: var(--warn); background: rgba(245,158,11,0.06); }
+  .session-item.a-retrying { border-left-color: var(--err); }
+  .session-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .session-title {
-    font-size: 12px; font-weight: 500; margin-bottom: 3px;
+    font-size: 12.5px; font-weight: 600; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .session-meta { font-size: 10.5px; color: var(--txt-faint); font-family: var(--mono-family); }
-  .session-meta.busy { color: var(--warn); }
-  .session-meta.idle { color: var(--succ); }
+  .session-duration {
+    font-size: 11px; font-weight: 600; color: var(--txt-muted);
+    font-family: var(--mono-family); flex-shrink: 0;
+  }
+  .session-duration.busy { color: var(--succ); }
+  .session-duration.waiting { color: var(--warn); }
+  .session-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 5px; }
+  .session-field { display: flex; gap: 6px; font-size: 10.5px; line-height: 1.45; min-width: 0; }
+  .session-field-label {
+    color: var(--txt-faint); flex-shrink: 0; width: 58px;
+    text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; padding-top: 1px;
+  }
+  .session-field-value {
+    color: var(--txt-muted); font-family: var(--mono-family);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .session-field-value.outcome-completed { color: var(--succ); }
+  .session-field-value.outcome-failed { color: var(--err); }
+  .session-field-value.waiting-permission,
+  .session-field-value.waiting-question { color: var(--warn); }
+
+  .tool-list { display: flex; flex-wrap: wrap; gap: 5px; padding: 9px; }
+  .tool-chip {
+    font-size: 10px; font-family: var(--mono-family);
+    color: var(--txt-muted); background: var(--surf-muted);
+    border: 1px solid var(--border-subtle); border-radius: 999px;
+    padding: 3px 9px;
+  }
 
   .hint {
     padding: 9px 12px; font-size: 11px; color: var(--txt-faint);
@@ -245,6 +278,12 @@ function renderLivePage(options) {
       <div class="session-list" id="sessionList">
         <div class="empty-state">No active sessions.</div>
       </div>
+    </div>
+    <div class="section-card">
+      <div class="section-header">
+        <span class="section-title">Voice tools</span>
+      </div>
+      <div class="tool-list" id="toolList"></div>
     </div>
     <div class="section-card">
       <p class="hint" style="border-top:none;margin:0;">
@@ -366,6 +405,49 @@ function renderLivePage(options) {
     }
   }
 
+  function formatDuration(ms) {
+    if (ms === null || ms === undefined || isNaN(ms)) return null;
+    var totalSeconds = Math.floor(ms / 1000);
+    if (totalSeconds < 60) return 'just now';
+    var minutes = Math.floor(totalSeconds / 60);
+    if (minutes < 60) return minutes + ' min';
+    var hours = Math.floor(minutes / 60);
+    var remMinutes = minutes % 60;
+    if (hours < 24) return remMinutes > 0 ? hours + 'h ' + remMinutes + 'm' : hours + 'h';
+    var days = Math.floor(hours / 24);
+    return days + 'd' + (hours % 24 > 0 ? ' ' + (hours % 24) + 'h' : '');
+  }
+
+  function fieldRow(label, value, valueClass) {
+    var row = document.createElement('div');
+    row.className = 'session-field';
+    var labelEl = document.createElement('span');
+    labelEl.className = 'session-field-label';
+    labelEl.textContent = label;
+    var valueEl = document.createElement('span');
+    valueEl.className = 'session-field-value' + (valueClass ? ' ' + valueClass : '');
+    valueEl.textContent = value;
+    valueEl.title = value;
+    row.appendChild(labelEl);
+    row.appendChild(valueEl);
+    return row;
+  }
+
+  function summaryFor(s) {
+    // The wording mirrors what the voice agent is taught to interpret:
+    // busy means working now, idle means finished and quiet.
+    if (s.activity === 'busy' || s.activity === 'running') {
+      return { label: 'working', detail: 'active now', cls: 'busy' };
+    }
+    if (s.activity === 'waiting-permission' || s.activity === 'waiting-question') {
+      return { label: 'needs you', detail: '', cls: 'waiting' };
+    }
+    if (s.idleMs !== null && s.idleMs !== undefined) {
+      return { label: formatDuration(s.idleMs), detail: 'idle', cls: '' };
+    }
+    return { label: s.activity || 'unknown', detail: '', cls: '' };
+  }
+
   function renderSessions(list) {
     sessionList.innerHTML = '';
     sessionCount.textContent = String(list.length);
@@ -379,16 +461,54 @@ function renderLivePage(options) {
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
       var item = document.createElement('div');
-      item.className = 'session-item';
+      var activity = s.activity || 'unknown';
+      item.className = 'session-item a-' + String(activity).replace(/[^a-z-]/gi, '');
+
+      var top = document.createElement('div');
+      top.className = 'session-top';
       var title = document.createElement('div');
       title.className = 'session-title';
       title.textContent = s.title || s.id;
-      var meta = document.createElement('div');
-      meta.className = 'session-meta ' + (s.activity === 'busy' ? 'busy' : s.activity === 'idle' ? 'idle' : '');
-      meta.textContent = (s.activity || 'unknown') + (s.worktree ? ' | ' + s.worktree : '');
-      item.appendChild(title);
-      item.appendChild(meta);
+      title.title = s.title || s.id;
+      var duration = document.createElement('span');
+      var sum = summaryFor(s);
+      duration.className = 'session-duration ' + sum.cls;
+      duration.textContent = sum.label;
+      top.appendChild(title);
+      top.appendChild(duration);
+      item.appendChild(top);
+
+      var rows = document.createElement('div');
+      rows.className = 'session-rows';
+      rows.appendChild(fieldRow('State', activity + (sum.detail ? ' (' + sum.detail + ')' : ''),
+        String(activity).indexOf('waiting') === 0 ? 'waiting-' + activity : ''));
+      if (s.idleMs !== null && s.idleMs !== undefined && sum.cls !== 'busy') {
+        rows.appendChild(fieldRow('Idle', formatDuration(s.idleMs)));
+      }
+      if (s.createdAgoMs !== null && s.createdAgoMs !== undefined) {
+        rows.appendChild(fieldRow('Created', formatDuration(s.createdAgoMs) + ' ago'));
+      }
+      if (s.worktree) {
+        rows.appendChild(fieldRow('Worktree', s.worktree));
+      }
+      if (s.outcome) {
+        rows.appendChild(fieldRow('Last run', s.outcome, 'outcome-' + s.outcome));
+      }
+      item.appendChild(rows);
       sessionList.appendChild(item);
+    }
+  }
+
+  function renderTools(names) {
+    var list = document.getElementById('toolList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!names || !names.length) return;
+    for (var i = 0; i < names.length; i++) {
+      var chip = document.createElement('span');
+      chip.className = 'tool-chip';
+      chip.textContent = names[i];
+      list.appendChild(chip);
     }
   }
 
@@ -530,6 +650,7 @@ function renderLivePage(options) {
 
       if (msg.type === 'ready') {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
+        if (Array.isArray(msg.tools)) renderTools(msg.tools);
         return;
       }
       if (msg.type === 'audioChunk' && msg.data) { playPcmChunk(msg.data); return; }

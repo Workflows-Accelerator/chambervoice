@@ -99,7 +99,7 @@ describe('Live call behaviour', () => {
   test('the voice window receives a snapshot on connect', async () => {
     await fetch(`http://127.0.0.1:${config.port}/control`, {
       method: 'POST',
-      body: JSON.stringify({ action: 'session_snapshot', payload: { sessions: [{ id: 's1', title: 'Fix login', activity: 'busy' }] } }),
+      body: JSON.stringify({ action: 'session_snapshot', payload: { sessions: [{ id: 's1', title: 'Fix login', activity: 'idle', createdAt: Date.now() - 7200000, updatedAt: Date.now() - 300000, outcome: 'completed', worktree: 'fix-login' }] } }),
     });
 
     const { socket, messages } = await openVoiceWindow();
@@ -109,6 +109,36 @@ describe('Live call behaviour', () => {
     assert.ok(ready, 'no ready frame');
     assert.ok(Array.isArray(ready.sessions), 'snapshot must carry sessions');
     assert.equal(ready.sessions[0].title, 'Fix login');
+
+    // The card data voice users ask about: how long idle, when created, and
+    // what the last run did. Computed server-side so the page needs no clock.
+    assert.equal(ready.sessions[0].idleMs !== null, true, 'idleMs must be present');
+    assert.ok(ready.sessions[0].idleMs > 240000, 'idle duration should reflect updatedAt');
+    assert.ok(ready.sessions[0].createdAgoMs > 7100000, 'creation age should be computed');
+    assert.equal(ready.sessions[0].outcome, 'completed');
+
+    // The tools the agent can act with, for display.
+    assert.ok(Array.isArray(ready.tools), 'snapshot must carry the tool list');
+    assert.ok(ready.tools.length > 0);
+
+    socket.close();
+    await new Promise((r) => socket.on('close', r));
+  });
+
+  test('session updates are pushed to a connected voice window', async () => {
+    const { socket, messages } = await openVoiceWindow();
+    await waitFor(() => messages.some((m) => m.type === 'ready'));
+
+    await fetch(`http://127.0.0.1:${config.port}/control`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'session_snapshot', payload: { sessions: [{ id: 'sNew', title: 'Fresh work', activity: 'running' }] } }),
+    });
+
+    const pushed = await waitFor(() => messages.some((m) => m.type === 'sessions'));
+    assert.ok(pushed, 'session updates must reach the voice window');
+
+    const update = messages.filter((m) => m.type === 'sessions').pop();
+    assert.equal(update.sessions[0].title, 'Fresh work');
 
     socket.close();
     await new Promise((r) => socket.on('close', r));
@@ -267,5 +297,40 @@ describe('Voice window contents', () => {
 
   test('contains no emoji', () => {
     assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html));
+  });
+});
+
+describe('Voice window session display', () => {
+  const page = renderLivePage({ token: 'x' });
+  const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+  test('renders idle duration, creation age and last outcome', () => {
+    assert.match(page, /idleMs/);
+    assert.match(page, /createdAgoMs/);
+    assert.match(page, /outcome-completed/);
+    assert.match(page, /session-field-label/);
+  });
+
+  test('shows the voice tool list', () => {
+    assert.match(page, /tool-chip/);
+    assert.match(page, /function renderTools/);
+  });
+
+  test('formats long idle as days without a zero-hour suffix', () => {
+    assert.ok(!/days \+ 'd ' \+ \(hours % 24\) \+ 'h'/.test(page), 'bad format must not return');
+    assert.match(page, /hours % 24 > 0/);
+  });
+
+  test('user speech renders as a user bubble', () => {
+    assert.match(script, /message-row ' \+ role/);
+    assert.match(script, /role === 'user'/);
+  });
+
+  test('mutes with a prominent primary-coloured button', () => {
+    assert.match(script, /btnMute.className = muted \? 'btn btn-primary' : 'btn'/);
+  });
+
+  test('mute and hang up are large enough to hit mid conversation', () => {
+    assert.match(page, /padding: 9px 18px/);
   });
 });

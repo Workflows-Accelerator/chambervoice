@@ -1936,7 +1936,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       title: s.title || s.id,
       activity: s.activity || "unknown",
       worktree: s.worktree || null,
-      directory: s.directory || null
+      directory: s.directory || null,
+      createdAt: typeof s.createdAt === "number" ? s.createdAt : null,
+      updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : null,
+      outcome: typeof s.outcome === "string" ? s.outcome : null
     }));
     updateSessionsUI(sessions);
     void host.serviceRequest({

@@ -14,6 +14,12 @@ interface SessionSummary {
   activity: string;
   worktree?: string | null;
   directory?: string | null;
+  /** Epoch ms when the session was created. */
+  createdAt?: number | null;
+  /** Epoch ms of the last observed activity. */
+  updatedAt?: number | null;
+  /** Last observed turn outcome: completed, failed, or null while working. */
+  outcome?: string | null;
 }
 
 function normalizeModel(m?: string | null): string {
@@ -553,6 +559,9 @@ function handleSessionsUpdate(snapshot: any) {
     activity: s.activity || 'unknown',
     worktree: s.worktree || null,
     directory: s.directory || null,
+    createdAt: typeof s.createdAt === 'number' ? s.createdAt : null,
+    updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : null,
+    outcome: typeof s.outcome === 'string' ? s.outcome : null,
   }));
 
   updateSessionsUI(sessions);

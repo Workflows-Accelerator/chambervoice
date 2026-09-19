@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
 import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
 import { ChamberVoiceLiveServer } from './live-server.js';
+import { TOOL_DECLARATIONS } from './tools.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -47,13 +48,40 @@ export class ChamberVoiceServer {
       connected: this.geminiSession?.getConnected() || false,
       model: this.config.model,
       voice: this.config.voice,
-      sessions: this.latestSessions.map((s) => ({
-        id: s.id,
-        title: s.title || s.id,
-        activity: s.activity || 'unknown',
-        worktree: s.worktree || null,
-      })),
+      sessions: this.enrichedSessions(),
+      tools: this.voiceToolNames(),
     };
+  }
+
+  /** Names of the tools the voice agent can act on, for display. */
+  private voiceToolNames(): string[] {
+    return TOOL_DECLARATIONS.map((t: any) => t?.name).filter((n: any) => typeof n === 'string');
+  }
+
+  /**
+   * Push the session list to connected voice windows.
+   *
+   * Idle durations are computed on the way out so every surface renders the
+   * same clock without each one needing its own ticker against raw timestamps.
+   */
+  public pushSessionsToLive(): void {
+    this.liveServer?.broadcast({ type: 'sessions', sessions: this.enrichedSessions() });
+  }
+
+  public enrichedSessions(): any[] {
+    const now = Date.now();
+    return this.latestSessions.map((s) => {
+      const createdAt = typeof s.createdAt === 'number' ? s.createdAt : null;
+      const updatedAt = typeof s.updatedAt === 'number' ? s.updatedAt : null;
+      return {
+        ...s,
+        // A busy session's idle time is zero; an idle one shows how long it
+        // has been quiet. Creation and last-activity are computed server-side
+        // so the voice window needs no clocks of its own.
+        createdAgoMs: createdAt ? Math.max(0, now - createdAt) : null,
+        idleMs: s.activity === 'busy' || s.activity === 'running' ? 0 : updatedAt ? Math.max(0, now - updatedAt) : null,
+      };
+    });
   }
 
   /** Controls issued from the voice window: mute, interrupt, hang up. */
@@ -464,6 +492,9 @@ export class ChamberVoiceServer {
             if (action === 'session_snapshot') {
               if (Array.isArray(payload?.sessions)) {
                 this.latestSessions = payload.sessions;
+                // The voice window has no subscription of its own, so session
+                // changes reach it through this push.
+                this.pushSessionsToLive();
               }
               this.sendJson(res, 200, { status: 'ok', sessionCount: this.latestSessions.length });
               return;
