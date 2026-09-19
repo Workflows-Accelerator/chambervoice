@@ -12,7 +12,7 @@ describe('ChamberVoice Extension Manifest', () => {
     assert.equal(result.version, '1.0.0');
     assert.equal(result.manifest.contributes.panel.id, 'gemini-live');
     assert.equal(result.manifest.contributes.panel.name, 'ChamberVoice');
-    assert.equal(result.manifest.contributes.panel.icon, 'mic-line');
+    assert.equal(result.manifest.contributes.panel.icon, 'icon.svg');
     assert.equal(result.manifest.contributes.service?.entry, 'service/main.js');
     assert.equal(result.manifest.contributes.service?.runtime, 'host');
     assert.deepEqual(result.manifest.contributes.capabilities, ['sessions', 'prompt', 'files']);

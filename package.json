@@ -24,7 +24,7 @@
       "panel": {
         "id": "gemini-live",
         "name": "ChamberVoice",
-        "icon": "mic-line",
+        "icon": "icon.svg",
         "entry": "panel/index.html"
       },
       "page": true,
