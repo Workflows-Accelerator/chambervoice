@@ -1515,6 +1515,36 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
   };
 
+  // shared/session-request.js
+  function sanitizeBranchName(name) {
+    if (!name || typeof name !== "string") return "task";
+    const clean = name.trim().replace(/[^a-zA-Z0-9._-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+    return (clean || "task").slice(0, 80);
+  }
+  function buildStartSessionRequest(args, options) {
+    const branch = sanitizeBranchName(args?.branch_name);
+    const prompt = typeof args?.prompt === "string" ? args.prompt.trim() : "";
+    const providerId = options?.providerId || "gemini-live";
+    const id = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const title = `Voice: ${branch}`.slice(0, 150);
+    const request = {
+      providerId,
+      id,
+      title,
+      url: "about:blank",
+      text: prompt,
+      worktree: {
+        kind: "new",
+        name: branch,
+        baseBranch: args?.base_branch || void 0
+      }
+    };
+    if (options?.projectId) {
+      request.projectId = options.projectId;
+    }
+    return request;
+  }
+
   // panel/main.ts
   function normalizeModel(m) {
     if (!m || typeof m !== "string") return "models/gemini-3.8-live";
@@ -1533,6 +1563,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var directWs = null;
   var previousSessionsState = /* @__PURE__ */ new Map();
   var activeSessions = [];
+  var activeProjectId = null;
   var elStatusBadge = document.getElementById("statusBadge");
   var elStatusText = document.getElementById("statusText");
   var elCostBadge = document.getElementById("costBadge");
@@ -1857,23 +1888,16 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     let output = {};
     try {
       if (name === "start_task_worktree") {
-        const { branch_name, prompt, base_branch } = args;
-        const startReq = {
-          text: prompt,
-          worktree: {
-            kind: "new",
-            name: branch_name,
-            baseBranch: base_branch || void 0
-          }
-        };
+        const startReq = buildStartSessionRequest(args, { projectId: activeProjectId });
         const result = await host.startSession(startReq);
+        const branchName = startReq.worktree?.name || args.branch_name;
         output = {
           status: "success",
           sessionId: result.sessionId,
-          branch: branch_name,
-          message: `Created worktree '${branch_name}' and started agent session.`
+          branch: branchName,
+          message: `Created worktree '${branchName}' and started agent session.`
         };
-        appendTranscript("tool", `[Success] Started worktree '${branch_name}' (session: ${result.sessionId})`);
+        appendTranscript("tool", `[Success] Started worktree '${branchName}' (session: ${result.sessionId})`);
       } else if (name === "list_active_sessions") {
         output = {
           sessions: activeSessions.map((s) => ({
@@ -2245,6 +2269,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       if (projectsSnapshot.projects && projectsSnapshot.projects.length > 0) {
         const activeProject = projectsSnapshot.projects.find((p) => p.directory === targetDirectory) || projectsSnapshot.projects[0];
         if (activeProject) {
+          activeProjectId = activeProject.id;
           await host.onSessions(activeProject.id, (sessSnap) => {
             handleSessionsUpdate(sessSnap);
           });

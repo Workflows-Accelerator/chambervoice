@@ -3,6 +3,7 @@ import { applyHostReady } from '@openchamber/sdk/ui';
 import { AudioRecorder } from './audio-recorder.js';
 import { AudioPlayer } from './audio-player.js';
 import { AudioVisualizer } from './visualizer.js';
+import { buildStartSessionRequest } from '../shared/session-request.js';
 
 // ==========================================
 // Types & Interfaces
@@ -46,6 +47,7 @@ let voiceLinked = false;
 let directWs: WebSocket | null = null;
 let previousSessionsState = new Map<string, string>(); // sessionId -> activity
 let activeSessions: SessionSummary[] = [];
+let activeProjectId: string | null = null;
 
 // DOM References
 const elStatusBadge = document.getElementById('statusBadge') as HTMLDivElement;
@@ -470,23 +472,16 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
 
   try {
     if (name === 'start_task_worktree') {
-      const { branch_name, prompt, base_branch } = args;
-      const startReq: any = {
-        text: prompt,
-        worktree: {
-          kind: 'new',
-          name: branch_name,
-          baseBranch: base_branch || undefined,
-        },
-      };
+      const startReq = buildStartSessionRequest(args, { projectId: activeProjectId });
       const result = await host.startSession(startReq);
+      const branchName = startReq.worktree?.name || args.branch_name;
       output = {
         status: 'success',
         sessionId: result.sessionId,
-        branch: branch_name,
-        message: `Created worktree '${branch_name}' and started agent session.`,
+        branch: branchName,
+        message: `Created worktree '${branchName}' and started agent session.`,
       };
-      appendTranscript('tool', `[Success] Started worktree '${branch_name}' (session: ${result.sessionId})`);
+      appendTranscript('tool', `[Success] Started worktree '${branchName}' (session: ${result.sessionId})`);
     } else if (name === 'list_active_sessions') {
       output = {
         sessions: activeSessions.map((s) => ({
@@ -928,6 +923,7 @@ async function initSessionTracking(targetDirectory?: string | null) {
         projectsSnapshot.projects[0];
 
       if (activeProject) {
+        activeProjectId = activeProject.id;
         await host.onSessions(activeProject.id, (sessSnap) => {
           handleSessionsUpdate(sessSnap);
         });
