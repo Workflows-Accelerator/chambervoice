@@ -1158,7 +1158,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
 `;
 
   // panel/audio-recorder.ts
-  var AudioRecorder = class {
+  var AudioRecorder = class _AudioRecorder {
     audioCtx = null;
     mediaStream = null;
     processor = null;
@@ -1166,13 +1166,20 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     isRecording = false;
     isMuted = false;
     options;
-    parentBridgeActive = false;
-    messageListener = null;
     constructor(options) {
       this.options = options;
     }
+    /** True when this document can legally hold a microphone permission. */
+    static canCaptureHere() {
+      return typeof window !== "undefined" && window.isSecureContext === true && window.location.origin !== "null" && Boolean(navigator.mediaDevices?.getUserMedia);
+    }
     async start() {
       if (this.isRecording) return;
+      if (!_AudioRecorder.canCaptureHere()) {
+        throw new Error(
+          "This document has no secure origin, so the browser will not grant microphone access. Use the voice window."
+        );
+      }
       const constraints = {
         audio: {
           channelCount: 1,
@@ -1181,36 +1188,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           autoGainControl: true
         }
       };
-      let stream = null;
-      let localErr = null;
-      try {
-        if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") {
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
-        }
-      } catch (err) {
-        localErr = err;
-      }
-      if (!stream && window.parent && window.parent !== window) {
-        try {
-          if (window.parent.navigator?.mediaDevices?.getUserMedia) {
-            stream = await window.parent.navigator.mediaDevices.getUserMedia(constraints);
-          }
-        } catch (parentErr) {
-          if (!localErr) localErr = parentErr;
-        }
-      }
-      if (!stream) {
-        const bridgeOk = await this.tryHostParentBridge();
-        if (bridgeOk) {
-          this.isRecording = true;
-          this.parentBridgeActive = true;
-          return;
-        }
-      }
-      if (!stream) {
-        const msg = localErr?.message || "Permission denied";
-        throw new Error(`Microphone access unavailable: ${msg}`);
-      }
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
       this.mediaStream = stream;
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       this.audioCtx = new AudioContextClass();
@@ -1251,66 +1229,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       };
       this.isRecording = true;
     }
-    tryHostParentBridge() {
-      return new Promise((resolve) => {
-        if (!window.parent || window.parent === window) {
-          resolve(false);
-          return;
-        }
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            cleanup();
-            resolve(false);
-          }
-        }, 2500);
-        const onMsg = (e) => {
-          if (!e.data || typeof e.data !== "object") return;
-          if (e.data.type === "chambervoice.mic_started") {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              resolve(true);
-            }
-          } else if (e.data.type === "chambervoice.mic_chunk") {
-            if (this.isRecording && !this.isMuted) {
-              if (e.data.pcmBase64) this.options.onPcmChunk(e.data.pcmBase64);
-              if (typeof e.data.volume === "number") this.options.onVolumeChange?.(e.data.volume);
-            }
-          } else if (e.data.type === "chambervoice.mic_error") {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              cleanup();
-              resolve(false);
-            }
-          }
-        };
-        const cleanup = () => {
-          if (this.messageListener) {
-            window.removeEventListener("message", this.messageListener);
-            this.messageListener = null;
-          }
-        };
-        this.messageListener = onMsg;
-        window.addEventListener("message", onMsg);
-        window.parent.postMessage({ type: "chambervoice.start_mic" }, "*");
-      });
-    }
     stop() {
       if (!this.isRecording) return;
       this.isRecording = false;
-      if (this.parentBridgeActive) {
-        this.parentBridgeActive = false;
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage({ type: "chambervoice.stop_mic" }, "*");
-        }
-        if (this.messageListener) {
-          window.removeEventListener("message", this.messageListener);
-          this.messageListener = null;
-        }
-      }
       if (this.processor) {
         this.processor.disconnect();
         this.processor = null;
@@ -1608,6 +1529,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var visualizer = null;
   var isConnected = false;
   var isPolling = false;
+  var voiceLinked = false;
   var directWs = null;
   var previousSessionsState = /* @__PURE__ */ new Map();
   var activeSessions = [];
@@ -1724,6 +1646,59 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }
     });
   }
+  function setVoiceLinkState(linked) {
+    if (voiceLinked === linked) return;
+    voiceLinked = linked;
+    if (!isConnected) return;
+    if (linked) {
+      visualizer?.setMode("listening");
+      elVoiceStatusText.textContent = "Listening for speech...";
+      updateActivity("Microphone live via voice window");
+    } else {
+      visualizer?.setMode("idle");
+      elVoiceStatusText.textContent = "Voice window closed (output active)";
+      updateActivity("Microphone offline");
+    }
+  }
+  async function openVoiceWindow() {
+    try {
+      const res = await host.serviceRequest({
+        method: "POST",
+        path: "/control",
+        body: JSON.stringify({ action: "live_session" })
+      });
+      if (res.status === 200 && res.body) {
+        const data = JSON.parse(res.body);
+        if (data.url) {
+          await host.openUrl(data.url);
+          appendTranscript("tool", "[Notice] Voice window opened. Allow microphone access there, then speak.");
+          updateActivity("Waiting for voice window to connect");
+          return true;
+        }
+      }
+      let reason = `HTTP ${res.status}`;
+      try {
+        if (res.body) {
+          const parsed = JSON.parse(res.body);
+          if (parsed.reason === "no-origin") {
+            appendTranscript(
+              "tool",
+              "[Notice] No public voice origin is configured, so the microphone window cannot open. Set CHAMBERVOICE_LIVE_ORIGIN to the address that maps to the voice port. Supervisor is active in audio-output mode."
+            );
+            return false;
+          }
+          if (parsed.error) reason = parsed.error;
+        }
+      } catch {
+      }
+      appendTranscript("tool", `[Notice] Voice window unavailable: ${reason}. Supervisor is active in audio-output mode.`);
+      return false;
+    } catch (err) {
+      const detail = err?.message || "Service unreachable";
+      appendTranscript("tool", `[Notice] Voice window unavailable: ${detail}. Supervisor is active in audio-output mode.`);
+      return false;
+    }
+  }
   async function sendAudioChunk(base64Pcm) {
     if (directWs && directWs.readyState === WebSocket.OPEN) {
       directWs.send(JSON.stringify({ type: "audioInput", pcmBase64: base64Pcm }));
@@ -1777,6 +1752,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       for (const call of data.toolCalls) {
         executeToolCall(call);
       }
+    }
+    if (typeof data.liveLinked === "boolean") {
+      setVoiceLinkState(data.liveLinked);
     }
     if (typeof data.connected === "boolean") {
       if (data.connected && !isConnected) {
@@ -2003,6 +1981,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       isPolling = false;
       audioRecorder?.stop();
       audioPlayer?.stopPlayback();
+      voiceLinked = false;
       if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
       updateStatus("disconnected", "Disconnected");
       elConnectLabel.textContent = "Connect";
@@ -2021,14 +2000,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     elConnectLabel.textContent = "Connecting...";
     appendTranscript("tool", "[Notice] Connecting to Gemini 3.8 Live...");
     updateActivity("Connecting to Gemini 3.8 Live...");
-    let micReady = false;
-    try {
-      await audioRecorder?.start();
-      micReady = true;
-    } catch (micErr) {
-      const detail = micErr.message || micErr.name || "Permission denied";
-      appendTranscript("tool", `[Notice] Microphone unavailable: ${detail}. Supervisor is active in audio-output mode.`);
-    }
+    const micReady = await openVoiceWindow();
     try {
       const apiKey = elSettingApiKey.value.trim() || void 0;
       const model = normalizeModel(elSettingModel.value.trim() || "models/gemini-3.8-live");
@@ -2056,7 +2028,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       updateStatus("live", "Connected");
       elConnectLabel.textContent = "Disconnect";
       elBtnConnect.className = "btn btn-danger";
-      elVoiceStatusText.textContent = micReady ? "Listening for speech..." : "Connected (output active)";
+      elVoiceStatusText.textContent = micReady ? "Waiting for voice window to connect..." : "Connected (output active)";
       updateActivity(`Model: ${model} | Standby`);
     } catch (err) {
       audioRecorder?.stop();

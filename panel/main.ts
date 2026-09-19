@@ -36,6 +36,7 @@ let visualizer: AudioVisualizer | null = null;
 
 let isConnected = false;
 let isPolling = false;
+let voiceLinked = false;
 let directWs: WebSocket | null = null;
 let previousSessionsState = new Map<string, string>(); // sessionId -> activity
 let activeSessions: SessionSummary[] = [];
@@ -176,6 +177,75 @@ function setupAudioPipeline() {
   });
 }
 
+/**
+ * Track whether the voice window is streaming, so the panel shows the true
+ * microphone state rather than assuming it once the window was opened.
+ */
+function setVoiceLinkState(linked: boolean): void {
+  if (voiceLinked === linked) return;
+  voiceLinked = linked;
+
+  if (!isConnected) return;
+
+  if (linked) {
+    visualizer?.setMode('listening');
+    elVoiceStatusText.textContent = 'Listening for speech...';
+    updateActivity('Microphone live via voice window');
+  } else {
+    visualizer?.setMode('idle');
+    elVoiceStatusText.textContent = 'Voice window closed (output active)';
+    updateActivity('Microphone offline');
+  }
+}
+
+/**
+ * Ask the service for a one-time voice link and open it in a real browser
+ * window. Returns whether the microphone window was launched.
+ */
+async function openVoiceWindow(): Promise<boolean> {
+  try {
+    const res = await host.serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({ action: 'live_session' }),
+    });
+
+    if (res.status === 200 && res.body) {
+      const data = JSON.parse(res.body);
+      if (data.url) {
+        await host.openUrl(data.url);
+        appendTranscript('tool', '[Notice] Voice window opened. Allow microphone access there, then speak.');
+        updateActivity('Waiting for voice window to connect');
+        return true;
+      }
+    }
+
+    let reason = `HTTP ${res.status}`;
+    try {
+      if (res.body) {
+        const parsed = JSON.parse(res.body);
+        if (parsed.reason === 'no-origin') {
+          appendTranscript(
+            'tool',
+            '[Notice] No public voice origin is configured, so the microphone window cannot open. Set CHAMBERVOICE_LIVE_ORIGIN to the address that maps to the voice port. Supervisor is active in audio-output mode.',
+          );
+          return false;
+        }
+        if (parsed.error) reason = parsed.error;
+      }
+    } catch {
+      // fall through to the generic notice below
+    }
+
+    appendTranscript('tool', `[Notice] Voice window unavailable: ${reason}. Supervisor is active in audio-output mode.`);
+    return false;
+  } catch (err: any) {
+    const detail = err?.message || 'Service unreachable';
+    appendTranscript('tool', `[Notice] Voice window unavailable: ${detail}. Supervisor is active in audio-output mode.`);
+    return false;
+  }
+}
+
 async function sendAudioChunk(base64Pcm: string) {
   if (directWs && directWs.readyState === WebSocket.OPEN) {
     directWs.send(JSON.stringify({ type: 'audioInput', pcmBase64: base64Pcm }));
@@ -246,6 +316,11 @@ function handleServicePayload(data: any) {
     for (const call of data.toolCalls) {
       executeToolCall(call);
     }
+  }
+
+  // 3b. Reflect whether the voice window is currently streaming audio
+  if (typeof data.liveLinked === 'boolean') {
+    setVoiceLinkState(data.liveLinked);
   }
 
   // 4. Check connection status
@@ -519,6 +594,7 @@ async function toggleConnection() {
     isPolling = false;
     audioRecorder?.stop();
     audioPlayer?.stopPlayback();
+    voiceLinked = false;
     if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
     updateStatus('disconnected', 'Disconnected');
     elConnectLabel.textContent = 'Connect';
@@ -540,14 +616,11 @@ async function toggleConnection() {
   appendTranscript('tool', '[Notice] Connecting to Gemini 3.8 Live...');
   updateActivity('Connecting to Gemini 3.8 Live...');
 
-  let micReady = false;
-  try {
-    await audioRecorder?.start();
-    micReady = true;
-  } catch (micErr: any) {
-    const detail = micErr.message || micErr.name || 'Permission denied';
-    appendTranscript('tool', `[Notice] Microphone unavailable: ${detail}. Supervisor is active in audio-output mode.`);
-  }
+  // The panel cannot open the microphone: this iframe is sandboxed without
+  // allow-same-origin, so its origin is opaque and the browser refuses
+  // getUserMedia here. Audio is captured by the voice window instead, which
+  // runs on a routable origin and streams straight to the service.
+  const micReady = await openVoiceWindow();
 
   try {
     const apiKey = elSettingApiKey.value.trim() || undefined;
@@ -578,7 +651,9 @@ async function toggleConnection() {
     updateStatus('live', 'Connected');
     elConnectLabel.textContent = 'Disconnect';
     elBtnConnect.className = 'btn btn-danger';
-    elVoiceStatusText.textContent = micReady ? 'Listening for speech...' : 'Connected (output active)';
+    elVoiceStatusText.textContent = micReady
+      ? 'Waiting for voice window to connect...'
+      : 'Connected (output active)';
     updateActivity(`Model: ${model} | Standby`);
   } catch (err: any) {
     audioRecorder?.stop();
