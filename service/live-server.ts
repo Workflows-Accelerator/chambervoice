@@ -1,0 +1,210 @@
+import http from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+
+import { LiveSessionTokens } from './live-session.js';
+import { renderLivePage } from './live-page.js';
+
+/**
+ * The public-origin voice listener.
+ *
+ * The extension panel cannot capture audio: its iframe is sandboxed without
+ * allow-same-origin, so its origin is opaque and the browser refuses
+ * getUserMedia outright ("Invalid security origin"). This listener serves a
+ * standalone voice page on a routable port, so the browser gives that page a
+ * real secure origin and grants the microphone normally.
+ *
+ * It is deliberately separate from the loopback control server: the host
+ * assigns that one a random 127.0.0.1 port on every start, which cannot be
+ * mapped by a reverse proxy.
+ */
+
+export interface LiveServerOptions {
+  /** Fixed port the reverse proxy maps to. */
+  port: number;
+  /** Interface to bind. Defaults to all interfaces so the proxy can reach it. */
+  host?: string;
+  /** Receives each base64 PCM16 16kHz chunk from the voice window. */
+  onAudioChunk: (pcmBase64: string) => void;
+  /** Notified when the voice window connects or disconnects. */
+  onLinkChange?: (linked: boolean) => void;
+  tokens?: LiveSessionTokens;
+}
+
+const PAGE_PATH = '/live';
+const WS_PATH = '/live/ws';
+
+export class ChamberVoiceLiveServer {
+  private options: LiveServerOptions;
+  private server: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private tokens: LiveSessionTokens;
+  private linked = false;
+
+  constructor(options: LiveServerOptions) {
+    this.options = options;
+    this.tokens = options.tokens ?? new LiveSessionTokens();
+  }
+
+  /** Mint a one-time token and return the path the panel should open. */
+  public mintSessionPath(): { token: string; path: string; expiresAt: number } {
+    const entry = this.tokens.mint();
+    return {
+      token: entry.token,
+      path: `${PAGE_PATH}?token=${encodeURIComponent(entry.token)}`,
+      expiresAt: entry.expiresAt,
+    };
+  }
+
+  public isLinked(): boolean {
+    return this.linked;
+  }
+
+  public revokeSessions(): void {
+    this.tokens.revokeAll();
+    if (this.wss) {
+      for (const client of this.wss.clients) {
+        try {
+          client.close(1000, 'session ended');
+        } catch {
+          // closing a dead socket is not an error worth surfacing
+        }
+      }
+    }
+  }
+
+  private setLinked(next: boolean): void {
+    if (this.linked === next) return;
+    this.linked = next;
+    this.options.onLinkChange?.(next);
+  }
+
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const url = new URL(req.url || '/', 'http://localhost');
+
+    if (url.pathname === '/health' && req.method === 'GET') {
+      const body = JSON.stringify({ status: 'ok', surface: 'live', linked: this.linked });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+      res.end(body);
+      return;
+    }
+
+    if (url.pathname !== PAGE_PATH || req.method !== 'GET') {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+
+    const result = this.tokens.redeem(url.searchParams.get('token') || '');
+    if (!result.ok) {
+      const message =
+        result.reason === 'already-redeemed'
+          ? 'This voice link was already opened. Start a new voice session from the panel.'
+          : result.reason === 'expired'
+            ? 'This voice link expired. Start a new voice session from the panel.'
+            : 'Invalid voice link.';
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(message);
+      return;
+    }
+
+    const html = renderLivePage({
+      token: url.searchParams.get('token') || '',
+      wsPath: WS_PATH,
+    });
+
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      // This page must keep a real origin to hold the microphone permission,
+      // so it carries no sandbox directive. It loads no third-party code.
+      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:",
+    });
+    res.end(html);
+  }
+
+  public start(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.server = http.createServer((req, res) => this.handleRequest(req, res));
+      this.wss = new WebSocketServer({ noServer: true });
+
+      this.wss.on('connection', (socket: WebSocket) => {
+        this.setLinked(true);
+        try {
+          socket.send(JSON.stringify({ type: 'ready' }));
+        } catch {
+          // the close handler performs cleanup
+        }
+
+        socket.on('message', (raw, isBinary) => {
+          if (isBinary) return;
+          let message: any;
+          try {
+            message = JSON.parse(raw.toString('utf8'));
+          } catch {
+            return;
+          }
+          if (!message || typeof message !== 'object') return;
+          if (message.type === 'audioInput' && typeof message.pcmBase64 === 'string') {
+            this.options.onAudioChunk(message.pcmBase64);
+          }
+        });
+
+        socket.on('close', () => {
+          const stillOpen = this.wss
+            ? Array.from(this.wss.clients).some((client) => client.readyState === WebSocket.OPEN)
+            : false;
+          if (!stillOpen) this.setLinked(false);
+        });
+
+        socket.on('error', () => {
+          // 'close' follows and performs cleanup
+        });
+      });
+
+      this.server.on('upgrade', (req, socket, head) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        if (url.pathname !== WS_PATH) {
+          socket.destroy();
+          return;
+        }
+        // Verify without consuming: the page already redeemed this token when
+        // it was fetched, and it may reconnect if the socket drops.
+        const result = this.tokens.verify(url.searchParams.get('token') || '');
+        if (!result.ok) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        this.wss?.handleUpgrade(req, socket, head, (ws) => {
+          this.wss?.emit('connection', ws, req);
+        });
+      });
+
+      this.server.on('error', reject);
+      this.server.listen(this.options.port, this.options.host ?? '0.0.0.0', () => {
+        const address = this.server?.address();
+        const actual = typeof address === 'object' && address ? address.port : this.options.port;
+        resolve(actual);
+      });
+    });
+  }
+
+  public stop(): Promise<void> {
+    return new Promise((resolve) => {
+      this.tokens.revokeAll();
+      if (this.wss) {
+        for (const client of this.wss.clients) client.terminate();
+        this.wss.close();
+        this.wss = null;
+      }
+      if (this.server) {
+        this.server.close(() => resolve());
+        this.server = null;
+      } else {
+        resolve();
+      }
+    });
+  }
+}

@@ -9,6 +9,57 @@ export interface ServiceConfig {
   model: string;
   voice: string;
   systemPromptContext: string;
+  /** Fixed port for the public voice window listener. */
+  livePort: number;
+  /** Public origin the reverse proxy maps to livePort, e.g. https://live.example.com */
+  livePublicOrigin: string | null;
+}
+
+export const DEFAULT_LIVE_PORT = 3009;
+
+/**
+ * The voice window must be reached on a routable origin, because a page with an
+ * opaque origin is refused the microphone by the browser. The origin is read
+ * from configuration rather than guessed: the service cannot know how the
+ * reverse proxy maps it.
+ */
+export function resolveLivePublicOrigin(): string | null {
+  const candidates = [
+    process.env.CHAMBERVOICE_LIVE_ORIGIN,
+    process.env.OPENCHAMBER_LIVE_ORIGIN,
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate && candidate.trim().length > 0) {
+      return candidate.trim().replace(/\/+$/, '');
+    }
+  }
+
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    if (fs.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
+      if (typeof parsed.live_origin === 'string' && parsed.live_origin.trim()) {
+        return parsed.live_origin.trim().replace(/\/+$/, '');
+      }
+    }
+  } catch {
+    // Ignore read errors; the panel reports the missing origin instead.
+  }
+
+  return null;
+}
+
+export function resolveLivePort(): number {
+  const raw = process.env.CHAMBERVOICE_LIVE_PORT;
+  if (raw) {
+    const parsed = parseInt(raw, 10);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
+      return parsed;
+    }
+  }
+  return DEFAULT_LIVE_PORT;
 }
 
 export function resolveDataDir(): string {
@@ -128,5 +179,7 @@ export function loadInitialConfig(): ServiceConfig {
     model,
     voice,
     systemPromptContext: '',
+    livePort: resolveLivePort(),
+    livePublicOrigin: resolveLivePublicOrigin(),
   };
 }

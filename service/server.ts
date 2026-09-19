@@ -2,6 +2,7 @@ import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
 import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
+import { ChamberVoiceLiveServer } from './live-server.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -21,9 +22,35 @@ export class ChamberVoiceServer {
   private pendingToolCalls: PendingToolCall[] = [];
   private latestSessions: any[] = [];
   private pollResolvers: Array<() => void> = [];
+  private liveServer: ChamberVoiceLiveServer | null = null;
 
   constructor(config: ServiceConfig) {
     this.config = config;
+  }
+
+  /**
+   * Attach the public-origin voice listener. Audio captured by the voice window
+   * is fed into the same Gemini realtime path the panel would have used, so
+   * everything downstream (tool calls, playback, transcripts) is unchanged.
+   */
+  public setLiveServer(liveServer: ChamberVoiceLiveServer): void {
+    this.liveServer = liveServer;
+  }
+
+  public handleLiveAudioChunk(pcmBase64: string): void {
+    this.geminiSession?.sendRealtimeAudio(pcmBase64);
+  }
+
+  public handleLiveLinkChange(linked: boolean): void {
+    this.pendingTranscripts.push({
+      role: 'model',
+      text: linked
+        ? '[Notice] Voice window connected. Microphone is live.'
+        : '[Notice] Voice window disconnected. Microphone stopped.',
+      timestamp: Date.now(),
+    });
+    this.broadcastWs({ type: 'liveLink', linked });
+    this.notifyPollers();
   }
 
   public setGeminiSession(session: GeminiLiveSession): void {
@@ -316,8 +343,40 @@ export class ChamberVoiceServer {
 
             if (action === 'disconnect') {
               this.geminiSession?.disconnect();
+              this.liveServer?.revokeSessions();
               this.notifyPollers();
               this.sendJson(res, 200, { status: 'disconnected' });
+              return;
+            }
+
+            // Mint a one-time link to the voice window. The panel cannot open
+            // the microphone itself: its iframe origin is opaque, so the
+            // browser refuses getUserMedia there.
+            if (action === 'live_session') {
+              if (!this.liveServer) {
+                this.sendJson(res, 503, { error: 'Live voice listener is not running.' });
+                return;
+              }
+              if (!this.config.livePublicOrigin) {
+                this.sendJson(res, 409, {
+                  error: 'No public voice origin is configured.',
+                  reason: 'no-origin',
+                  livePort: this.config.livePort,
+                });
+                return;
+              }
+              const minted = this.liveServer.mintSessionPath();
+              this.sendJson(res, 200, {
+                status: 'ok',
+                url: `${this.config.livePublicOrigin}${minted.path}`,
+                expiresAt: minted.expiresAt,
+              });
+              return;
+            }
+
+            if (action === 'live_end') {
+              this.liveServer?.revokeSessions();
+              this.sendJson(res, 200, { status: 'ok' });
               return;
             }
 
@@ -363,6 +422,9 @@ export class ChamberVoiceServer {
             hasApiKey: Boolean(this.config.geminiApiKey || resolveGeminiApiKey()),
             activeSessions: this.latestSessions.length,
             servicePort: this.config.port,
+            liveLinked: this.liveServer?.isLinked() || false,
+            livePort: this.config.livePort,
+            liveOriginConfigured: Boolean(this.config.livePublicOrigin),
           });
           return;
         }
