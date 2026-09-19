@@ -1171,14 +1171,47 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
     async start() {
       if (this.isRecording) return;
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+      const constraints = {
         audio: {
           channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true
         }
-      });
+      };
+      let stream = null;
+      let firstError = null;
+      try {
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+        }
+      } catch (err) {
+        firstError = err;
+        console.warn("[AudioRecorder] Iframe getUserMedia failed:", err.name, err.message);
+      }
+      if (!stream) {
+        try {
+          if (window.parent && window.parent !== window && window.parent.navigator?.mediaDevices?.getUserMedia) {
+            stream = await window.parent.navigator.mediaDevices.getUserMedia(constraints);
+          }
+        } catch (parentErr) {
+          console.warn("[AudioRecorder] Parent window getUserMedia failed:", parentErr.name, parentErr.message);
+        }
+      }
+      if (!stream) {
+        try {
+          if (window.top && window.top !== window && window.top !== window.parent && window.top.navigator?.mediaDevices?.getUserMedia) {
+            stream = await window.top.navigator.mediaDevices.getUserMedia(constraints);
+          }
+        } catch {
+        }
+      }
+      if (!stream) {
+        const errName = firstError?.name || "SecurityError";
+        const errMsg = firstError?.message || "Access denied in sandboxed frame";
+        throw new Error(`${errName}: ${errMsg}. Use the popout button in the toolbar to run in a dedicated window with direct microphone access.`);
+      }
+      this.mediaStream = stream;
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       this.audioCtx = new AudioContextClass();
       if (this.audioCtx.state === "suspended") {
@@ -1486,6 +1519,13 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   };
 
   // panel/main.ts
+  function normalizeModel(m) {
+    if (!m || typeof m !== "string") return "models/gemini-3.8-live";
+    const trimmed = m.trim();
+    if (trimmed.includes("3.8")) return "models/gemini-3.8-live";
+    if (!trimmed.startsWith("models/")) return `models/${trimmed}`;
+    return trimmed;
+  }
   var host = connectHost();
   var audioRecorder = null;
   var audioPlayer = null;
@@ -1498,11 +1538,14 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var elStatusBadge = document.getElementById("statusBadge");
   var elStatusText = document.getElementById("statusText");
   var elVoiceStatusText = document.getElementById("voiceStatusText");
+  var elVoiceActivityLabel = document.getElementById("voiceActivityLabel");
+  var elBtnStopAudio = document.getElementById("btnStopAudio");
   var elBtnMute = document.getElementById("btnMute");
   var elMuteLabel = document.getElementById("muteLabel");
   var elBtnConnect = document.getElementById("btnConnect");
   var elConnectLabel = document.getElementById("connectLabel");
   var elBtnSettings = document.getElementById("btnSettings");
+  var elBtnPopout = document.getElementById("btnPopout");
   var elSettingsDrawer = document.getElementById("settingsDrawer");
   var elSettingApiKey = document.getElementById("settingApiKey");
   var elSettingModel = document.getElementById("settingModel");
@@ -1518,6 +1561,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     if (status === "live") {
       elStatusBadge.classList.add("live");
       visualizer?.setMode(audioRecorder?.getIsMuted() ? "muted" : "listening");
+    } else if (status === "speaking") {
+      elStatusBadge.classList.add("speaking");
+      visualizer?.setMode("speaking");
     } else if (status === "error") {
       elStatusBadge.classList.add("error");
       visualizer?.setMode("disconnected");
@@ -1525,6 +1571,11 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       visualizer?.setMode("disconnected");
     }
     elStatusText.textContent = text;
+  }
+  function updateActivity(text) {
+    if (elVoiceActivityLabel) {
+      elVoiceActivityLabel.textContent = text;
+    }
   }
   function appendTranscript(role, text) {
     const emptyState = elTranscriptBox.querySelector(".empty-state");
@@ -1559,13 +1610,20 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         if (audioPlayer?.getIsPlaying()) {
           visualizer?.setVolume(vol);
           visualizer?.setMode("speaking");
-          elVoiceStatusText.textContent = "Gemini speaking...";
         }
       },
       onPlaybackStateChange: (isPlaying) => {
-        if (!isPlaying) {
+        if (isPlaying) {
+          if (elBtnStopAudio) elBtnStopAudio.style.display = "inline-flex";
+          updateActivity("Assistant speaking (click Stop to interrupt)");
+          updateStatus("speaking", "Speaking");
+          elVoiceStatusText.textContent = "Gemini 3.8 speaking...";
+        } else {
+          if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
+          updateActivity("Model: gemini-3.8-live | Standby");
           visualizer?.setMode(audioRecorder?.getIsMuted() ? "muted" : "listening");
           elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? "Microphone muted" : "Listening for speech...";
+          if (isConnected) updateStatus("live", "Connected");
         }
       }
     });
@@ -1579,9 +1637,11 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           if (vol > 0.05) {
             visualizer?.setMode("listening");
             elVoiceStatusText.textContent = "Hearing your voice...";
+            updateActivity("Listening: Voice detected");
           } else {
             visualizer?.setMode("listening");
             elVoiceStatusText.textContent = "Listening for speech...";
+            updateActivity("Model: gemini-3.8-live | Standby");
           }
         }
       }
@@ -1647,17 +1707,20 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         updateStatus("live", "Connected");
         elConnectLabel.textContent = "Disconnect";
         elBtnConnect.className = "btn btn-danger";
+        updateActivity("Model: gemini-3.8-live | Connected");
       } else if (!data.connected && isConnected) {
         isConnected = false;
         updateStatus("disconnected", "Disconnected");
         elConnectLabel.textContent = "Connect";
         elBtnConnect.className = "btn btn-primary";
+        updateActivity("Model: gemini-3.8-live | Disconnected");
       }
     }
   }
   async function executeToolCall(call) {
     const { callId, name, args } = call;
-    appendTranscript("tool", `[Tool] Call: ${name}(${JSON.stringify(args)})`);
+    appendTranscript("tool", `[Tool] Executing: ${name}(${JSON.stringify(args)})`);
+    updateActivity(`Tool in progress: ${name}`);
     let output = {};
     try {
       if (name === "start_task_worktree") {
@@ -1722,6 +1785,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       output = { error: err.message || "Tool execution failed" };
       appendTranscript("tool", `[Error] Tool failure: ${output.error}`);
     }
+    updateActivity("Model: gemini-3.8-live | Standby");
     try {
       await host.serviceRequest({
         method: "POST",
@@ -1826,14 +1890,16 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       const savedModel = await host.storage.get("gemini_model");
       const savedVoice = await host.storage.get("gemini_voice");
       if (typeof savedKey === "string") elSettingApiKey.value = savedKey;
-      if (typeof savedModel === "string") elSettingModel.value = savedModel;
+      elSettingModel.value = typeof savedModel === "string" ? normalizeModel(savedModel) : "models/gemini-3.8-live";
       if (typeof savedVoice === "string") elSettingVoice.value = savedVoice;
     } catch {
     }
   }
   async function saveSettings() {
     const apiKey = elSettingApiKey.value.trim();
-    const model = elSettingModel.value.trim() || "models/gemini-2.5-flash-native-audio-latest";
+    const rawModel = elSettingModel.value.trim() || "models/gemini-3.8-live";
+    const model = normalizeModel(rawModel);
+    elSettingModel.value = model;
     const voice = elSettingVoice.value;
     try {
       if (apiKey) await host.storage.set("gemini_api_key", apiKey);
@@ -1847,7 +1913,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           payload: { apiKey: apiKey || void 0, model, voice }
         })
       });
-      appendTranscript("tool", `[Settings] Updated: ${model} (${voice})`);
+      appendTranscript("tool", `[Settings] Saved configuration: ${model} (${voice})`);
+      updateActivity(`Model: ${model}`);
       elSettingsDrawer.classList.remove("open");
     } catch (err) {
       appendTranscript("tool", `[Error] Failed to save settings: ${err.message}`);
@@ -1857,6 +1924,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     if (isConnected) {
       audioRecorder?.stop();
       audioPlayer?.stopPlayback();
+      if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
       try {
         await host.serviceRequest({
           method: "POST",
@@ -1870,10 +1938,12 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       elConnectLabel.textContent = "Connect";
       elBtnConnect.className = "btn btn-primary";
       elVoiceStatusText.textContent = "Disconnected";
+      updateActivity("Disconnected");
     } else {
       updateStatus("connecting", "Connecting...");
       elConnectLabel.textContent = "Connecting...";
-      appendTranscript("tool", "[Notice] Connecting to Gemini Live service...");
+      appendTranscript("tool", "[Notice] Connecting to Gemini 3.8 Live service...");
+      updateActivity("Connecting to Gemini 3.8 Live...");
       let micReady = false;
       try {
         await audioRecorder?.start();
@@ -1883,7 +1953,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }
       try {
         const apiKey = elSettingApiKey.value.trim() || void 0;
-        const model = elSettingModel.value.trim() || void 0;
+        const model = normalizeModel(elSettingModel.value.trim() || "models/gemini-3.8-live");
         const voice = elSettingVoice.value || void 0;
         const res = await host.serviceRequest({
           method: "POST",
@@ -1909,6 +1979,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         elConnectLabel.textContent = "Disconnect";
         elBtnConnect.className = "btn btn-danger";
         elVoiceStatusText.textContent = micReady ? "Listening for speech..." : "Connected (output only)";
+        updateActivity(`Model: ${model} | Standby`);
       } catch (err) {
         audioRecorder?.stop();
         updateStatus("error", "Connection failed");
@@ -1917,8 +1988,30 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         const errMsg = err.message || "Check API key and service status.";
         elVoiceStatusText.textContent = `Connection failed: ${errMsg}`;
         appendTranscript("tool", `[Error] Connection failed: ${errMsg}`);
+        updateActivity("Connection failed");
       }
     }
+  }
+  if (elBtnStopAudio) {
+    elBtnStopAudio.onclick = () => {
+      audioPlayer?.stopPlayback();
+      elBtnStopAudio.style.display = "none";
+      updateActivity("Model: gemini-3.8-live | Interrupted");
+      elVoiceStatusText.textContent = "Playback stopped";
+      if (isConnected) updateStatus("live", "Connected");
+      appendTranscript("tool", "[Notice] Assistant audio playback stopped by user");
+      void host.serviceRequest({
+        method: "POST",
+        path: "/control",
+        body: JSON.stringify({ action: "interrupt" })
+      }).catch(() => {
+      });
+    };
+  }
+  if (elBtnPopout) {
+    elBtnPopout.onclick = () => {
+      window.open(window.location.href, "chambervoice_live_window", "width=460,height=720,menubar=no,toolbar=no,location=no");
+    };
   }
   elBtnMute.onclick = () => {
     if (!audioRecorder) return;
@@ -1929,11 +2022,13 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       elBtnMute.classList.add("btn-danger");
       elVoiceStatusText.textContent = "Microphone muted";
       visualizer?.setMode("muted");
+      updateActivity("Microphone muted");
     } else {
       elMuteLabel.textContent = "Mute";
       elBtnMute.classList.remove("btn-danger");
       elVoiceStatusText.textContent = "Listening for speech...";
       visualizer?.setMode("listening");
+      updateActivity("Model: gemini-3.8-live | Standby");
     }
   };
   elBtnConnect.onclick = () => {
@@ -1972,10 +2067,11 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   });
   host.onSettings((settings) => {
     if (settings) {
-      if (settings["model"]) elSettingModel.value = settings["model"];
+      if (settings["model"]) elSettingModel.value = normalizeModel(settings["model"]);
       if (settings["voice"]) elSettingVoice.value = settings["voice"];
       if (settings["api-key"]) elSettingApiKey.value = settings["api-key"];
     }
   });
   updateStatus("disconnected", "Disconnected");
+  updateActivity("Model: gemini-3.8-live");
 })();

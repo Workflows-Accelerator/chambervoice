@@ -16,6 +16,14 @@ interface SessionSummary {
   directory?: string | null;
 }
 
+function normalizeModel(m?: string | null): string {
+  if (!m || typeof m !== 'string') return 'models/gemini-3.8-live';
+  const trimmed = m.trim();
+  if (trimmed.includes('3.8')) return 'models/gemini-3.8-live';
+  if (!trimmed.startsWith('models/')) return `models/${trimmed}`;
+  return trimmed;
+}
+
 // ==========================================
 // Initialization & Host Connection
 // ==========================================
@@ -36,11 +44,14 @@ let activeSessions: SessionSummary[] = [];
 const elStatusBadge = document.getElementById('statusBadge') as HTMLDivElement;
 const elStatusText = document.getElementById('statusText') as HTMLSpanElement;
 const elVoiceStatusText = document.getElementById('voiceStatusText') as HTMLDivElement;
+const elVoiceActivityLabel = document.getElementById('voiceActivityLabel') as HTMLDivElement | null;
+const elBtnStopAudio = document.getElementById('btnStopAudio') as HTMLButtonElement | null;
 const elBtnMute = document.getElementById('btnMute') as HTMLButtonElement;
 const elMuteLabel = document.getElementById('muteLabel') as HTMLSpanElement;
 const elBtnConnect = document.getElementById('btnConnect') as HTMLButtonElement;
 const elConnectLabel = document.getElementById('connectLabel') as HTMLSpanElement;
 const elBtnSettings = document.getElementById('btnSettings') as HTMLButtonElement;
+const elBtnPopout = document.getElementById('btnPopout') as HTMLButtonElement | null;
 const elSettingsDrawer = document.getElementById('settingsDrawer') as HTMLDivElement;
 const elSettingApiKey = document.getElementById('settingApiKey') as HTMLInputElement;
 const elSettingModel = document.getElementById('settingModel') as HTMLInputElement;
@@ -56,11 +67,14 @@ const elWaveCanvas = document.getElementById('waveCanvas') as HTMLCanvasElement;
 // UI Helpers
 // ==========================================
 
-function updateStatus(status: 'disconnected' | 'connecting' | 'live' | 'error', text: string) {
+function updateStatus(status: 'disconnected' | 'connecting' | 'live' | 'speaking' | 'error', text: string) {
   elStatusBadge.className = 'status-badge';
   if (status === 'live') {
     elStatusBadge.classList.add('live');
     visualizer?.setMode(audioRecorder?.getIsMuted() ? 'muted' : 'listening');
+  } else if (status === 'speaking') {
+    elStatusBadge.classList.add('speaking');
+    visualizer?.setMode('speaking');
   } else if (status === 'error') {
     elStatusBadge.classList.add('error');
     visualizer?.setMode('disconnected');
@@ -70,8 +84,13 @@ function updateStatus(status: 'disconnected' | 'connecting' | 'live' | 'error', 
   elStatusText.textContent = text;
 }
 
+function updateActivity(text: string) {
+  if (elVoiceActivityLabel) {
+    elVoiceActivityLabel.textContent = text;
+  }
+}
+
 function appendTranscript(role: 'user' | 'model' | 'tool', text: string) {
-  // Remove empty state if present
   const emptyState = elTranscriptBox.querySelector('.empty-state');
   if (emptyState) {
     emptyState.remove();
@@ -117,13 +136,20 @@ function setupAudioPipeline() {
       if (audioPlayer?.getIsPlaying()) {
         visualizer?.setVolume(vol);
         visualizer?.setMode('speaking');
-        elVoiceStatusText.textContent = 'Gemini speaking...';
       }
     },
     onPlaybackStateChange: (isPlaying) => {
-      if (!isPlaying) {
+      if (isPlaying) {
+        if (elBtnStopAudio) elBtnStopAudio.style.display = 'inline-flex';
+        updateActivity('Assistant speaking (click Stop to interrupt)');
+        updateStatus('speaking', 'Speaking');
+        elVoiceStatusText.textContent = 'Gemini 3.8 speaking...';
+      } else {
+        if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
+        updateActivity('Model: gemini-3.8-live | Standby');
         visualizer?.setMode(audioRecorder?.getIsMuted() ? 'muted' : 'listening');
         elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? 'Microphone muted' : 'Listening for speech...';
+        if (isConnected) updateStatus('live', 'Connected');
       }
     },
   });
@@ -138,9 +164,11 @@ function setupAudioPipeline() {
         if (vol > 0.05) {
           visualizer?.setMode('listening');
           elVoiceStatusText.textContent = 'Hearing your voice...';
+          updateActivity('Listening: Voice detected');
         } else {
           visualizer?.setMode('listening');
           elVoiceStatusText.textContent = 'Listening for speech...';
+          updateActivity('Model: gemini-3.8-live | Standby');
         }
       }
     },
@@ -226,11 +254,13 @@ function handleServicePayload(data: any) {
       updateStatus('live', 'Connected');
       elConnectLabel.textContent = 'Disconnect';
       elBtnConnect.className = 'btn btn-danger';
+      updateActivity('Model: gemini-3.8-live | Connected');
     } else if (!data.connected && isConnected) {
       isConnected = false;
       updateStatus('disconnected', 'Disconnected');
       elConnectLabel.textContent = 'Connect';
       elBtnConnect.className = 'btn btn-primary';
+      updateActivity('Model: gemini-3.8-live | Disconnected');
     }
   }
 }
@@ -241,7 +271,8 @@ function handleServicePayload(data: any) {
 
 async function executeToolCall(call: { callId: string; name: string; args: Record<string, any> }) {
   const { callId, name, args } = call;
-  appendTranscript('tool', `[Tool] Call: ${name}(${JSON.stringify(args)})`);
+  appendTranscript('tool', `[Tool] Executing: ${name}(${JSON.stringify(args)})`);
+  updateActivity(`Tool in progress: ${name}`);
 
   let output: Record<string, any> = {};
 
@@ -308,6 +339,8 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
     output = { error: err.message || 'Tool execution failed' };
     appendTranscript('tool', `[Error] Tool failure: ${output.error}`);
   }
+
+  updateActivity('Model: gemini-3.8-live | Standby');
 
   try {
     await host.serviceRequest({
@@ -444,14 +477,16 @@ async function loadSavedSettings() {
     const savedVoice = await host.storage.get('gemini_voice');
 
     if (typeof savedKey === 'string') elSettingApiKey.value = savedKey;
-    if (typeof savedModel === 'string') elSettingModel.value = savedModel;
+    elSettingModel.value = typeof savedModel === 'string' ? normalizeModel(savedModel) : 'models/gemini-3.8-live';
     if (typeof savedVoice === 'string') elSettingVoice.value = savedVoice;
   } catch {}
 }
 
 async function saveSettings() {
   const apiKey = elSettingApiKey.value.trim();
-  const model = elSettingModel.value.trim() || 'models/gemini-2.5-flash-native-audio-latest';
+  const rawModel = elSettingModel.value.trim() || 'models/gemini-3.8-live';
+  const model = normalizeModel(rawModel);
+  elSettingModel.value = model;
   const voice = elSettingVoice.value;
 
   try {
@@ -468,7 +503,8 @@ async function saveSettings() {
       }),
     });
 
-    appendTranscript('tool', `[Settings] Updated: ${model} (${voice})`);
+    appendTranscript('tool', `[Settings] Saved configuration: ${model} (${voice})`);
+    updateActivity(`Model: ${model}`);
     elSettingsDrawer.classList.remove('open');
   } catch (err: any) {
     appendTranscript('tool', `[Error] Failed to save settings: ${err.message}`);
@@ -479,6 +515,7 @@ async function toggleConnection() {
   if (isConnected) {
     audioRecorder?.stop();
     audioPlayer?.stopPlayback();
+    if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
     try {
       await host.serviceRequest({
         method: 'POST',
@@ -491,10 +528,12 @@ async function toggleConnection() {
     elConnectLabel.textContent = 'Connect';
     elBtnConnect.className = 'btn btn-primary';
     elVoiceStatusText.textContent = 'Disconnected';
+    updateActivity('Disconnected');
   } else {
     updateStatus('connecting', 'Connecting...');
     elConnectLabel.textContent = 'Connecting...';
-    appendTranscript('tool', '[Notice] Connecting to Gemini Live service...');
+    appendTranscript('tool', '[Notice] Connecting to Gemini 3.8 Live service...');
+    updateActivity('Connecting to Gemini 3.8 Live...');
 
     let micReady = false;
     try {
@@ -506,7 +545,7 @@ async function toggleConnection() {
 
     try {
       const apiKey = elSettingApiKey.value.trim() || undefined;
-      const model = elSettingModel.value.trim() || undefined;
+      const model = normalizeModel(elSettingModel.value.trim() || 'models/gemini-3.8-live');
       const voice = elSettingVoice.value || undefined;
 
       const res = await host.serviceRequest({
@@ -534,6 +573,7 @@ async function toggleConnection() {
       elConnectLabel.textContent = 'Disconnect';
       elBtnConnect.className = 'btn btn-danger';
       elVoiceStatusText.textContent = micReady ? 'Listening for speech...' : 'Connected (output only)';
+      updateActivity(`Model: ${model} | Standby`);
     } catch (err: any) {
       audioRecorder?.stop();
       updateStatus('error', 'Connection failed');
@@ -542,6 +582,7 @@ async function toggleConnection() {
       const errMsg = err.message || 'Check API key and service status.';
       elVoiceStatusText.textContent = `Connection failed: ${errMsg}`;
       appendTranscript('tool', `[Error] Connection failed: ${errMsg}`);
+      updateActivity('Connection failed');
     }
   }
 }
@@ -549,6 +590,28 @@ async function toggleConnection() {
 // ==========================================
 // Event Listeners & Bootstrapping
 // ==========================================
+
+if (elBtnStopAudio) {
+  elBtnStopAudio.onclick = () => {
+    audioPlayer?.stopPlayback();
+    elBtnStopAudio.style.display = 'none';
+    updateActivity('Model: gemini-3.8-live | Interrupted');
+    elVoiceStatusText.textContent = 'Playback stopped';
+    if (isConnected) updateStatus('live', 'Connected');
+    appendTranscript('tool', '[Notice] Assistant audio playback stopped by user');
+    void host.serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({ action: 'interrupt' }),
+    }).catch(() => {});
+  };
+}
+
+if (elBtnPopout) {
+  elBtnPopout.onclick = () => {
+    window.open(window.location.href, 'chambervoice_live_window', 'width=460,height=720,menubar=no,toolbar=no,location=no');
+  };
+}
 
 elBtnMute.onclick = () => {
   if (!audioRecorder) return;
@@ -559,11 +622,13 @@ elBtnMute.onclick = () => {
     elBtnMute.classList.add('btn-danger');
     elVoiceStatusText.textContent = 'Microphone muted';
     visualizer?.setMode('muted');
+    updateActivity('Microphone muted');
   } else {
     elMuteLabel.textContent = 'Mute';
     elBtnMute.classList.remove('btn-danger');
     elVoiceStatusText.textContent = 'Listening for speech...';
     visualizer?.setMode('listening');
+    updateActivity('Model: gemini-3.8-live | Standby');
   }
 };
 
@@ -613,10 +678,11 @@ host.onReady((ctx) => {
 
 host.onSettings((settings) => {
   if (settings) {
-    if (settings['model']) elSettingModel.value = settings['model'];
+    if (settings['model']) elSettingModel.value = normalizeModel(settings['model']);
     if (settings['voice']) elSettingVoice.value = settings['voice'];
     if (settings['api-key']) elSettingApiKey.value = settings['api-key'];
   }
 });
 
 updateStatus('disconnected', 'Disconnected');
+updateActivity('Model: gemini-3.8-live');

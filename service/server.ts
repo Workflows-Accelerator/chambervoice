@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
-import { ServiceConfig, resolveGeminiApiKey } from './config.js';
+import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -270,7 +270,7 @@ export class ChamberVoiceServer {
                 this.config.geminiApiKey = payload.apiKey.trim();
               }
               if (payload.model) {
-                this.config.model = payload.model.trim();
+                this.config.model = normalizeGeminiModel(payload.model);
               }
               if (payload.voice) {
                 this.config.voice = payload.voice.trim();
@@ -287,6 +287,12 @@ export class ChamberVoiceServer {
               });
 
               this.sendJson(res, 200, { status: 'ok', config: { model: this.config.model, voice: this.config.voice, hasKey: Boolean(this.config.geminiApiKey) } });
+              return;
+            }
+
+            if (action === 'interrupt') {
+              this.pendingAudioChunks = [];
+              this.sendJson(res, 200, { status: 'interrupted' });
               return;
             }
 

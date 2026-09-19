@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
 import { EventEmitter } from 'node:events';
 import { TOOL_DECLARATIONS } from './tools.js';
+import { normalizeGeminiModel } from './config.js';
 
 export interface GeminiLiveOptions {
   apiKey: string;
@@ -47,7 +48,8 @@ export class GeminiLiveSession extends EventEmitter {
 
     const host = this.options.apiHost || 'generativelanguage.googleapis.com';
     const protocol = this.options.apiProtocol || (host.startsWith('127.0.0.1') || host.startsWith('localhost') ? 'ws' : 'wss');
-    const url = `${protocol}://${host}/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
+    // Gemini 3.8 Live operates on v1beta BidiGenerateContent endpoint
+    const url = `${protocol}://${host}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
 
     try {
       this.ws = new WebSocket(url);
@@ -84,28 +86,8 @@ export class GeminiLiveSession extends EventEmitter {
     this.ws.on('close', (code: number, reason: Buffer) => {
       const reasonStr = reason ? reason.toString('utf8') : 'Unknown';
       this.cleanup();
-
-      // Auto-fallback if the configured model is not supported for bidiGenerateContent
-      if (code === 1008 && reasonStr.includes('not supported for bidiGenerateContent')) {
-        const fallbackModel = 'models/gemini-2.5-flash-native-audio-latest';
-        if (this.options.model !== fallbackModel) {
-          const notice = `[Notice] Model ${this.options.model} is not supported for Live Bidi audio. Automatically switching to ${fallbackModel}.`;
-          this.emit('transcript', {
-            role: 'model',
-            text: notice,
-            timestamp: Date.now(),
-          } as TranscriptEvent);
-          this.options.model = fallbackModel;
-          this.emit('disconnected', { code, reason: reasonStr });
-          setTimeout(() => {
-            if (this.shouldReconnect) this.connect();
-          }, 600);
-          return;
-        }
-      }
-
       this.emit('disconnected', { code, reason: reasonStr });
-      if (this.shouldReconnect && code !== 1008 && code !== 1007) {
+      if (this.shouldReconnect && code !== 1008 && code !== 1007 && code !== 1000) {
         this.scheduleReconnect();
       }
     });
@@ -153,13 +135,10 @@ export class GeminiLiveSession extends EventEmitter {
   private sendSetupMessage(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
-    let modelName = this.options.model || 'models/gemini-3.8-flash-live';
-    if (!modelName.startsWith('models/')) {
-      modelName = `models/${modelName}`;
-    }
-
+    const modelName = normalizeGeminiModel(this.options.model || 'models/gemini-3.8-live');
     const voiceName = this.options.voice || 'Puck';
-    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber.
+
+    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber powered by Gemini 3.8 Live.
 You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
 You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
 You have tool access to:
@@ -212,14 +191,13 @@ Always execute actions immediately when requested by voice.`;
   public sendRealtimeAudio(base64Pcm16k: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
 
+    // Gemini Live v1beta expects realtimeInput with { audio: { data, mimeType } }
     const payload = {
       realtimeInput: {
-        mediaChunks: [
-          {
-            mimeType: 'audio/pcm;rate=16000',
-            data: base64Pcm16k,
-          },
-        ],
+        audio: {
+          mimeType: 'audio/pcm;rate=16000',
+          data: base64Pcm16k,
+        },
       },
     };
 
@@ -271,21 +249,19 @@ Always execute actions immediately when requested by voice.`;
   }
 
   private handleServerMessage(msg: any): void {
-    // 1. Check for audio output chunks or transcripts
     if (msg.serverContent) {
-      const { modelTurn, interrupted, turnComplete } = msg.serverContent;
+      const { modelTurn, outputTranscription, inputTranscription, interrupted, turnComplete } = msg.serverContent;
 
       if (interrupted) {
         this.emit('interrupted');
       }
 
+      // Live spoken audio chunks and inline text
       if (modelTurn?.parts) {
         for (const part of modelTurn.parts) {
-          // Audio chunk (24kHz PCM)
           if (part.inlineData && part.inlineData.data) {
             this.emit('audioChunk', part.inlineData.data);
           }
-          // Assistant text transcript
           if (part.text) {
             this.emit('transcript', {
               role: 'model',
@@ -296,12 +272,30 @@ Always execute actions immediately when requested by voice.`;
         }
       }
 
+      // Streamed output transcription for Gemini 3.8 Live
+      if (outputTranscription?.text) {
+        this.emit('transcript', {
+          role: 'model',
+          text: outputTranscription.text,
+          timestamp: Date.now(),
+        } as TranscriptEvent);
+      }
+
+      // Streamed user speech transcription
+      if (inputTranscription?.text) {
+        this.emit('transcript', {
+          role: 'user',
+          text: inputTranscription.text,
+          timestamp: Date.now(),
+        } as TranscriptEvent);
+      }
+
       if (turnComplete) {
         this.emit('turnComplete');
       }
     }
 
-    // 2. User turn transcription (from inputAudioTranscription)
+    // User turn transcription fallback
     if (msg.serverContent?.userTurn?.parts) {
       for (const part of msg.serverContent.userTurn.parts) {
         if (part.text) {
@@ -314,7 +308,7 @@ Always execute actions immediately when requested by voice.`;
       }
     }
 
-    // 3. Tool call requested by model
+    // Tool call requested by model
     if (msg.toolCall?.functionCalls) {
       for (const call of msg.toolCall.functionCalls) {
         this.emit('toolCall', {

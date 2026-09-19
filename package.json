@@ -1,6 +1,6 @@
 {
   "name": "openchamber-gemini-live",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Ambient, real-time voice supervisor for OpenChamber powered by Gemini Multimodal Live API",
   "type": "module",
   "scripts": {
@@ -42,7 +42,7 @@
         "settings": [
           {
             "id": "model",
-            "label": "Model (default: models/gemini-3.8-flash-live)"
+            "label": "Model (default: models/gemini-3.8-live)"
           },
           {
             "id": "voice",

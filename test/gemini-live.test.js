@@ -62,7 +62,7 @@ describe('Gemini Live Protocol & Framing', () => {
     }
 
     assert.ok(lastReceivedSetup, 'Setup message should have been received by mock server');
-    assert.equal(lastReceivedSetup.model, 'models/gemini-3.8-flash-live');
+    assert.equal(lastReceivedSetup.model, 'models/gemini-3.8-live');
     assert.equal(lastReceivedSetup.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName, 'Aoede');
 
     const tools = lastReceivedSetup.tools?.[0]?.functionDeclarations;
@@ -98,8 +98,8 @@ describe('Gemini Live Protocol & Framing', () => {
     }
 
     assert.ok(lastReceivedRealtimeInput);
-    assert.equal(lastReceivedRealtimeInput.mediaChunks[0].mimeType, 'audio/pcm;rate=16000');
-    assert.equal(lastReceivedRealtimeInput.mediaChunks[0].data, testChunk);
+    assert.equal(lastReceivedRealtimeInput.audio.mimeType, 'audio/pcm;rate=16000');
+    assert.equal(lastReceivedRealtimeInput.audio.data, testChunk);
 
     session.disconnect();
   });

@@ -64,10 +64,23 @@ function resolveGeminiApiKey(inMemoryOverride) {
   }
   return null;
 }
+function normalizeGeminiModel(raw) {
+  if (!raw || typeof raw !== "string") {
+    return "models/gemini-3.8-live";
+  }
+  const trimmed = raw.trim();
+  if (trimmed.includes("3.8")) {
+    return "models/gemini-3.8-live";
+  }
+  if (!trimmed.startsWith("models/")) {
+    return `models/${trimmed}`;
+  }
+  return trimmed;
+}
 function loadInitialConfig() {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
-  let model = process.env.GEMINI_MODEL || "models/gemini-2.5-flash-native-audio-latest";
+  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || "models/gemini-3.8-live");
   let voice = process.env.GEMINI_VOICE || "Puck";
   try {
     const dataDir = resolveDataDir();
@@ -75,10 +88,7 @@ function loadInitialConfig() {
     if (fs.existsSync(guestStoragePath)) {
       const parsed = JSON.parse(fs.readFileSync(guestStoragePath, "utf8"));
       if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
-        const candidate = parsed.gemini_model.trim();
-        if (!candidate.includes("3.8-flash-live")) {
-          model = candidate;
-        }
+        model = normalizeGeminiModel(parsed.gemini_model);
       }
       if (parsed.gemini_voice && typeof parsed.gemini_voice === "string" && parsed.gemini_voice.trim()) {
         voice = parsed.gemini_voice.trim();
@@ -206,7 +216,7 @@ var GeminiLiveSession = class extends EventEmitter {
     this.shouldReconnect = true;
     const host = this.options.apiHost || "generativelanguage.googleapis.com";
     const protocol = this.options.apiProtocol || (host.startsWith("127.0.0.1") || host.startsWith("localhost") ? "ws" : "wss");
-    const url = `${protocol}://${host}/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
+    const url = `${protocol}://${host}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(this.options.apiKey)}`;
     try {
       this.ws = new WebSocket(url);
     } catch (err) {
@@ -238,25 +248,8 @@ var GeminiLiveSession = class extends EventEmitter {
     this.ws.on("close", (code, reason) => {
       const reasonStr = reason ? reason.toString("utf8") : "Unknown";
       this.cleanup();
-      if (code === 1008 && reasonStr.includes("not supported for bidiGenerateContent")) {
-        const fallbackModel = "models/gemini-2.5-flash-native-audio-latest";
-        if (this.options.model !== fallbackModel) {
-          const notice = `[Notice] Model ${this.options.model} is not supported for Live Bidi audio. Automatically switching to ${fallbackModel}.`;
-          this.emit("transcript", {
-            role: "model",
-            text: notice,
-            timestamp: Date.now()
-          });
-          this.options.model = fallbackModel;
-          this.emit("disconnected", { code, reason: reasonStr });
-          setTimeout(() => {
-            if (this.shouldReconnect) this.connect();
-          }, 600);
-          return;
-        }
-      }
       this.emit("disconnected", { code, reason: reasonStr });
-      if (this.shouldReconnect && code !== 1008 && code !== 1007) {
+      if (this.shouldReconnect && code !== 1008 && code !== 1007 && code !== 1e3) {
         this.scheduleReconnect();
       }
     });
@@ -299,12 +292,9 @@ var GeminiLiveSession = class extends EventEmitter {
   }
   sendSetupMessage() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    let modelName = this.options.model || "models/gemini-3.8-flash-live";
-    if (!modelName.startsWith("models/")) {
-      modelName = `models/${modelName}`;
-    }
+    const modelName = normalizeGeminiModel(this.options.model || "models/gemini-3.8-live");
     const voiceName = this.options.voice || "Puck";
-    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber.
+    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber powered by Gemini 3.8 Live.
 You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
 You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
 You have tool access to:
@@ -355,12 +345,10 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     const payload = {
       realtimeInput: {
-        mediaChunks: [
-          {
-            mimeType: "audio/pcm;rate=16000",
-            data: base64Pcm16k
-          }
-        ]
+        audio: {
+          mimeType: "audio/pcm;rate=16000",
+          data: base64Pcm16k
+        }
       }
     };
     this.ws.send(JSON.stringify(payload));
@@ -405,7 +393,7 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
   }
   handleServerMessage(msg) {
     if (msg.serverContent) {
-      const { modelTurn, interrupted, turnComplete } = msg.serverContent;
+      const { modelTurn, outputTranscription, inputTranscription, interrupted, turnComplete } = msg.serverContent;
       if (interrupted) {
         this.emit("interrupted");
       }
@@ -422,6 +410,20 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
             });
           }
         }
+      }
+      if (outputTranscription?.text) {
+        this.emit("transcript", {
+          role: "model",
+          text: outputTranscription.text,
+          timestamp: Date.now()
+        });
+      }
+      if (inputTranscription?.text) {
+        this.emit("transcript", {
+          role: "user",
+          text: inputTranscription.text,
+          timestamp: Date.now()
+        });
       }
       if (turnComplete) {
         this.emit("turnComplete");
@@ -673,7 +675,7 @@ var ChamberVoiceServer = class {
                 this.config.geminiApiKey = payload.apiKey.trim();
               }
               if (payload.model) {
-                this.config.model = payload.model.trim();
+                this.config.model = normalizeGeminiModel(payload.model);
               }
               if (payload.voice) {
                 this.config.voice = payload.voice.trim();
@@ -688,6 +690,11 @@ var ChamberVoiceServer = class {
                 systemPrompt: this.config.systemPromptContext
               });
               this.sendJson(res, 200, { status: "ok", config: { model: this.config.model, voice: this.config.voice, hasKey: Boolean(this.config.geminiApiKey) } });
+              return;
+            }
+            if (action === "interrupt") {
+              this.pendingAudioChunks = [];
+              this.sendJson(res, 200, { status: "interrupted" });
               return;
             }
             if (action === "connect") {

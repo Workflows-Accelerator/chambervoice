@@ -19,14 +19,55 @@ export class AudioRecorder {
   public async start(): Promise<void> {
     if (this.isRecording) return;
 
-    this.mediaStream = await navigator.mediaDevices.getUserMedia({
+    const constraints: MediaStreamConstraints = {
       audio: {
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
       },
-    });
+    };
+
+    let stream: MediaStream | null = null;
+    let firstError: Error | null = null;
+
+    // 1. Try local iframe mediaDevices
+    try {
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      }
+    } catch (err: any) {
+      firstError = err;
+      console.warn('[AudioRecorder] Iframe getUserMedia failed:', err.name, err.message);
+    }
+
+    // 2. If blocked by sandbox SecurityError, try window.parent mediaDevices (same origin as dictation)
+    if (!stream) {
+      try {
+        if (window.parent && window.parent !== window && window.parent.navigator?.mediaDevices?.getUserMedia) {
+          stream = await window.parent.navigator.mediaDevices.getUserMedia(constraints);
+        }
+      } catch (parentErr: any) {
+        console.warn('[AudioRecorder] Parent window getUserMedia failed:', parentErr.name, parentErr.message);
+      }
+    }
+
+    // 3. Try window.top mediaDevices
+    if (!stream) {
+      try {
+        if (window.top && window.top !== window && window.top !== window.parent && window.top.navigator?.mediaDevices?.getUserMedia) {
+          stream = await window.top.navigator.mediaDevices.getUserMedia(constraints);
+        }
+      } catch {}
+    }
+
+    if (!stream) {
+      const errName = firstError?.name || 'SecurityError';
+      const errMsg = firstError?.message || 'Access denied in sandboxed frame';
+      throw new Error(`${errName}: ${errMsg}. Use the popout button in the toolbar to run in a dedicated window with direct microphone access.`);
+    }
+
+    this.mediaStream = stream;
 
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     this.audioCtx = new AudioContextClass();
@@ -36,7 +77,7 @@ export class AudioRecorder {
     }
 
     this.sourceNode = this.audioCtx.createMediaStreamSource(this.mediaStream);
-    // Buffer size 2048 or 4096 gives ~50-90ms frames at 44.1k/48kHz
+    // Buffer size 4096 gives ~85ms chunks at 48kHz
     this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
 
     const muteGain = this.audioCtx.createGain();
@@ -50,7 +91,6 @@ export class AudioRecorder {
     const outputSampleRate = 16000;
 
     this.processor.onaudioprocess = (e: AudioProcessingEvent) => {
-      // Zero out output to prevent mic feedback
       const out = e.outputBuffer.getChannelData(0);
       out.fill(0);
 
@@ -61,7 +101,6 @@ export class AudioRecorder {
 
       const input = e.inputBuffer.getChannelData(0);
 
-      // Compute RMS volume
       let sum = 0;
       for (let i = 0; i < input.length; i++) {
         sum += input[i] * input[i];
@@ -69,17 +108,14 @@ export class AudioRecorder {
       const rms = Math.sqrt(sum / input.length);
       this.options.onVolumeChange?.(Math.min(1.0, rms * 5));
 
-      // Downsample to 16kHz
       const downsampled = this.downsampleBuffer(input, inputSampleRate, outputSampleRate);
 
-      // Convert Float32 to Int16 PCM
       const int16Buffer = new Int16Array(downsampled.length);
       for (let i = 0; i < downsampled.length; i++) {
         const s = Math.max(-1, Math.min(1, downsampled[i]));
         int16Buffer[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
       }
 
-      // Base64 encode PCM
       const base64 = this.arrayBufferToBase64(int16Buffer.buffer);
       this.options.onPcmChunk(base64);
     };

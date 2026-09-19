@@ -87,10 +87,24 @@ export function resolveGeminiApiKey(inMemoryOverride?: string | null): string | 
   return null;
 }
 
+export function normalizeGeminiModel(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') {
+    return 'models/gemini-3.8-live';
+  }
+  const trimmed = raw.trim();
+  if (trimmed.includes('3.8')) {
+    return 'models/gemini-3.8-live';
+  }
+  if (!trimmed.startsWith('models/')) {
+    return `models/${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function loadInitialConfig(): ServiceConfig {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || '3333', 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || '';
-  let model = process.env.GEMINI_MODEL || 'models/gemini-2.5-flash-native-audio-latest';
+  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || 'models/gemini-3.8-live');
   let voice = process.env.GEMINI_VOICE || 'Puck';
 
   try {
@@ -99,11 +113,7 @@ export function loadInitialConfig(): ServiceConfig {
     if (fs.existsSync(guestStoragePath)) {
       const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
       if (parsed.gemini_model && typeof parsed.gemini_model === 'string' && parsed.gemini_model.trim()) {
-        const candidate = parsed.gemini_model.trim();
-        // If the stored model was the non-working gemini-3.8-flash-live, migrate to the verified live model
-        if (!candidate.includes('3.8-flash-live')) {
-          model = candidate;
-        }
+        model = normalizeGeminiModel(parsed.gemini_model);
       }
       if (parsed.gemini_voice && typeof parsed.gemini_voice === 'string' && parsed.gemini_voice.trim()) {
         voice = parsed.gemini_voice.trim();
