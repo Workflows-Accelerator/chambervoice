@@ -685,6 +685,15 @@
           <option value="Kore">Kore (Smooth)</option>
         </select>
       </div>
+      <div class="form-group" id="groupSettingTaskboard">
+        <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
+          <span class="form-label" style="margin-bottom: 0;">Task Board Integration</span>
+          <input type="checkbox" id="settingTaskboard" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--prim);" />
+        </label>
+        <span id="taskboardHint" style="font-size: 11px; color: var(--txt-muted); display: block; margin-top: 3px;">
+          Enable voice queries for GitHub Task Board issues and to-dos
+        </span>
+      </div>
       <div style="display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px;">
         <button id="btnSaveSettings" class="btn btn-primary">Save Settings</button>
       </div>

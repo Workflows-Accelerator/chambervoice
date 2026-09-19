@@ -1604,6 +1604,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var elSettingApiKey = document.getElementById("settingApiKey");
   var elSettingModel = document.getElementById("settingModel");
   var elSettingVoice = document.getElementById("settingVoice");
+  var elSettingTaskboard = document.getElementById("settingTaskboard");
+  var elTaskboardHint = document.getElementById("taskboardHint");
   var elBtnSaveSettings = document.getElementById("btnSaveSettings");
   var elSessionList = document.getElementById("sessionList");
   var elSessionCountBadge = document.getElementById("sessionCountBadge");
@@ -1970,6 +1972,37 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           message: `Sent message to session '${session_id}'.`
         };
         appendTranscript("tool", `[Notice] Sent follow-up to agent in session '${session_id}'`);
+      } else if (name === "list_task_board_tasks") {
+        const { status } = args;
+        const res = await host.serviceRequest({
+          method: "POST",
+          path: "/control",
+          body: JSON.stringify({
+            action: "get_taskboard_tasks",
+            payload: { status }
+          })
+        });
+        const parsed = typeof res.body === "string" ? JSON.parse(res.body) : res.body;
+        if (parsed && Array.isArray(parsed.tasks)) {
+          output = {
+            repo: parsed.repo,
+            tasksCount: parsed.tasks.length,
+            tasks: parsed.tasks.map((t) => ({
+              number: t.number,
+              title: t.title,
+              state: t.state,
+              labels: t.labels
+            }))
+          };
+          appendTranscript("tool", `[Task Board] Retrieved ${parsed.tasks.length} tasks from ${parsed.repo || "board"}`);
+        } else {
+          output = {
+            status: "unavailable",
+            message: parsed?.message || "Task board is currently disabled or unreachable",
+            tasks: []
+          };
+          appendTranscript("tool", `[Task Board] Notice: ${output.message}`);
+        }
       } else if (name === "approve_permission") {
         const { session_id } = args;
         await host.openSession(session_id);
@@ -2096,6 +2129,30 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       if (typeof savedKey === "string") elSettingApiKey.value = savedKey;
       elSettingModel.value = typeof savedModel === "string" ? normalizeModel(savedModel) : "models/gemini-3.8-live";
       if (typeof savedVoice === "string") elSettingVoice.value = savedVoice;
+      try {
+        const statusRes = await host.serviceRequest({ method: "GET", path: "/status" });
+        const statusData = typeof statusRes.body === "string" ? JSON.parse(statusRes.body) : statusRes.body;
+        const isInstalled = statusData?.taskboard?.installed !== false;
+        const savedTb = await host.storage.get("taskboard_enabled");
+        if (!isInstalled) {
+          if (elSettingTaskboard) {
+            elSettingTaskboard.checked = false;
+            elSettingTaskboard.disabled = true;
+          }
+          if (elTaskboardHint) {
+            elTaskboardHint.textContent = "GitHub Task Board extension not detected";
+          }
+        } else {
+          if (elSettingTaskboard) {
+            elSettingTaskboard.disabled = false;
+            elSettingTaskboard.checked = savedTb !== void 0 ? savedTb === true || savedTb === "true" : statusData?.taskboard?.enabled !== false;
+          }
+          if (elTaskboardHint) {
+            elTaskboardHint.textContent = "Enable voice queries for GitHub Task Board issues and to-dos";
+          }
+        }
+      } catch {
+      }
     } catch {
     }
   }
@@ -2105,19 +2162,21 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     const model = normalizeModel(rawModel);
     elSettingModel.value = model;
     const voice = elSettingVoice.value;
+    const taskboardEnabled = elSettingTaskboard ? elSettingTaskboard.checked : false;
     try {
       if (apiKey) await host.storage.set("gemini_api_key", apiKey);
       await host.storage.set("gemini_model", model);
       await host.storage.set("gemini_voice", voice);
+      await host.storage.set("taskboard_enabled", taskboardEnabled);
       await host.serviceRequest({
         method: "POST",
         path: "/control",
         body: JSON.stringify({
           action: "config",
-          payload: { apiKey: apiKey || void 0, model, voice }
+          payload: { apiKey: apiKey || void 0, model, voice, taskboardEnabled }
         })
       });
-      appendTranscript("tool", `[Settings] Saved configuration: ${model} (${voice})`);
+      appendTranscript("tool", `[Settings] Saved configuration: ${model} (${voice}, TaskBoard: ${taskboardEnabled ? "on" : "off"})`);
       updateActivity(`Model: ${model}`);
       elSettingsDrawer.classList.remove("open");
     } catch (err) {

@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
 import { EventEmitter } from 'node:events';
 import { TOOL_DECLARATIONS } from './tools.js';
+import { getToolDeclarations, buildLiveSystemPrompt } from './taskboard.js';
 import { normalizeGeminiModel } from './config.js';
 import {
   LiveCostTracker,
@@ -16,6 +17,7 @@ export interface GeminiLiveOptions {
   systemPrompt?: string;
   apiHost?: string;
   apiProtocol?: 'ws' | 'wss';
+  taskboardEnabled?: boolean;
 }
 
 export interface TranscriptEvent {
@@ -157,30 +159,14 @@ export class GeminiLiveSession extends EventEmitter {
     const modelName = normalizeGeminiModel(this.options.model || 'models/gemini-3.8-live');
     const voiceName = this.options.voice || 'Puck';
 
-    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber powered by Gemini 3.8 Live.
-You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
-You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
-You have tool access to:
-- list_active_sessions(): to inspect running agents, branches, statuses, idle durations, running durations, message counts, and when sessions were created.
-- get_session_details(session_id): to read the last message of a chat, see how long it has been running, and view total message count.
-- start_task_worktree(branch_name, prompt, base_branch): to launch an agent in an isolated worktree.
-- teleport_to_session(session_id): to jump the user's UI directly to that session.
-- send_session_message(session_id, text): to give instructions or answers to an agent.
-- approve_permission(session_id): to approve pending permission/question requests hands-free.
+    const systemPrompt = buildLiveSystemPrompt({
+      systemPromptContext: this.options.systemPrompt,
+      taskboardEnabled: this.options.taskboardEnabled,
+    });
 
-Session states you may hear about and should interpret for the developer:
-- running or busy: the agent is actively working; idle duration is zero.
-- idle: the agent finished its work and has been quiet; a long idle time usually means it is done.
-- waiting-permission or waiting-question: it is blocked and needs attention; treat these as high priority.
-- retrying: it hit an error and is trying again.
-The user can see a session panel with these details: how long each session has been idle, when it was created, its last outcome (completed or failed), and the tools you can act with. Mention these naturally when asked ("how long has that been idle?"), never as a lecture.
-
-When an agent needs permission or asks a question, notify the developer promptly and ask how they want to proceed.
-Always execute actions immediately when requested by voice.`;
-
-    const systemPrompt = this.options.systemPrompt
-      ? `${defaultSystemPrompt}\n\n[Project & Environment Context]:\n${this.options.systemPrompt}`
-      : defaultSystemPrompt;
+    const tools = getToolDeclarations({
+      taskboardEnabled: this.options.taskboardEnabled,
+    });
 
     const setupPayload = {
       setup: {
@@ -206,7 +192,7 @@ Always execute actions immediately when requested by voice.`;
         },
         tools: [
           {
-            functionDeclarations: TOOL_DECLARATIONS,
+            functionDeclarations: tools,
           },
         ],
       },

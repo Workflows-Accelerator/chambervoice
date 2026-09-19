@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { isTaskboardInstalled } from './taskboard.js';
 
 export interface ServiceConfig {
   port: number;
@@ -13,6 +14,8 @@ export interface ServiceConfig {
   livePort: number;
   /** Public origin the reverse proxy maps to livePort, e.g. https://live.example.com */
   livePublicOrigin: string | null;
+  /** Whether the GitHub Task Board integration is active. */
+  taskboardEnabled: boolean;
 }
 
 export const DEFAULT_LIVE_PORT = 3009;
@@ -192,5 +195,23 @@ export function loadInitialConfig(): ServiceConfig {
     systemPromptContext: '',
     livePort: resolveLivePort(),
     livePublicOrigin: resolveLivePublicOrigin(),
+    taskboardEnabled: resolveTaskboardEnabled(),
   };
+}
+
+export function resolveTaskboardEnabled(): boolean {
+  const installed = isTaskboardInstalled();
+  if (!installed) return false;
+
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    if (fs.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
+      if (parsed.taskboard_enabled !== undefined) {
+        return parsed.taskboard_enabled === true || parsed.taskboard_enabled === 'true';
+      }
+    }
+  } catch {}
+  return true;
 }

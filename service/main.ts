@@ -12,6 +12,7 @@ async function main() {
     model: config.model,
     voice: config.voice,
     systemPrompt: config.systemPromptContext,
+    taskboardEnabled: config.taskboardEnabled,
   });
 
   const server = new ChamberVoiceServer(config);

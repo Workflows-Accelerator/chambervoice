@@ -1,152 +1,14 @@
 // service/config.ts
+import fs3 from "node:fs";
+import path3 from "node:path";
+import os2 from "node:os";
+
+// service/taskboard.js
+import fs2 from "node:fs";
+import path2 from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-var DEFAULT_LIVE_PORT = 3009;
-function readLiveSetting(key) {
-  try {
-    const guestStoragePath = path.join(resolveDataDir(), "guest-storage", "gemini-live.json");
-    if (!fs.existsSync(guestStoragePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(guestStoragePath, "utf8"));
-    const value = parsed?.[key];
-    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-  } catch {
-    return null;
-  }
-}
-function resolveLivePublicOrigin() {
-  const fromStorage = readLiveSetting("live_origin");
-  if (fromStorage) {
-    return fromStorage.replace(/\/+$/, "");
-  }
-  const fromEnv = process.env.CHAMBERVOICE_LIVE_ORIGIN || process.env.OPENCHAMBER_LIVE_ORIGIN;
-  if (fromEnv && fromEnv.trim().length > 0) {
-    return fromEnv.trim().replace(/\/+$/, "");
-  }
-  return null;
-}
-function resolveLivePort() {
-  const candidates = [readLiveSetting("live_port"), process.env.CHAMBERVOICE_LIVE_PORT];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const parsed = parseInt(candidate, 10);
-    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
-      return parsed;
-    }
-  }
-  return DEFAULT_LIVE_PORT;
-}
-function resolveDataDir() {
-  if (process.env.OPENCHAMBER_DATA_DIR) {
-    return process.env.OPENCHAMBER_DATA_DIR;
-  }
-  const workspaceData = path.join(process.cwd(), ".openchamber-data");
-  if (fs.existsSync(workspaceData)) {
-    return workspaceData;
-  }
-  const parentWorkspaceData = "/workspace/.openchamber-data";
-  if (fs.existsSync(parentWorkspaceData)) {
-    return parentWorkspaceData;
-  }
-  return path.join(os.homedir(), ".openchamber");
-}
-function resolveGeminiApiKey(inMemoryOverride) {
-  if (inMemoryOverride && inMemoryOverride.trim().length > 0) {
-    return inMemoryOverride.trim();
-  }
-  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0) {
-    return process.env.GEMINI_API_KEY.trim();
-  }
-  try {
-    const dataDir = resolveDataDir();
-    const guestStoragePath = path.join(dataDir, "guest-storage", "gemini-live.json");
-    if (fs.existsSync(guestStoragePath)) {
-      const raw = fs.readFileSync(guestStoragePath, "utf8");
-      const parsed = JSON.parse(raw);
-      if (parsed.gemini_api_key && typeof parsed.gemini_api_key === "string") {
-        return parsed.gemini_api_key.trim();
-      }
-    }
-  } catch {
-  }
-  try {
-    const dataDir = resolveDataDir();
-    const guestAuthPath = path.join(dataDir, "guest-auth.json");
-    if (fs.existsSync(guestAuthPath)) {
-      const raw = fs.readFileSync(guestAuthPath, "utf8");
-      const parsed = JSON.parse(raw);
-      const guestEntry = parsed.guests?.["gemini-live"];
-      if (guestEntry?.accessToken) {
-        return guestEntry.accessToken.trim();
-      }
-      if (guestEntry?.settings?.["api-key"]) {
-        return guestEntry.settings["api-key"].trim();
-      }
-    }
-  } catch {
-  }
-  try {
-    const geminiHomePath = path.join(os.homedir(), ".gemini", "api_key");
-    if (fs.existsSync(geminiHomePath)) {
-      return fs.readFileSync(geminiHomePath, "utf8").trim();
-    }
-    const geminiConfigPath = path.join(os.homedir(), ".config", "gemini", "api_key");
-    if (fs.existsSync(geminiConfigPath)) {
-      return fs.readFileSync(geminiConfigPath, "utf8").trim();
-    }
-  } catch {
-  }
-  return null;
-}
-function normalizeGeminiModel(raw) {
-  if (!raw || typeof raw !== "string") {
-    return "models/gemini-3.8-live";
-  }
-  const trimmed = raw.trim();
-  if (trimmed.includes("3.8")) {
-    return "models/gemini-3.8-live";
-  }
-  if (!trimmed.startsWith("models/")) {
-    return `models/${trimmed}`;
-  }
-  return trimmed;
-}
-function loadInitialConfig() {
-  const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
-  const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
-  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || "models/gemini-3.8-live");
-  let voice = process.env.GEMINI_VOICE || "Puck";
-  try {
-    const dataDir = resolveDataDir();
-    const guestStoragePath = path.join(dataDir, "guest-storage", "gemini-live.json");
-    if (fs.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, "utf8"));
-      if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
-        model = normalizeGeminiModel(parsed.gemini_model);
-      }
-      if (parsed.gemini_voice && typeof parsed.gemini_voice === "string" && parsed.gemini_voice.trim()) {
-        voice = parsed.gemini_voice.trim();
-      }
-    }
-  } catch {
-  }
-  return {
-    port,
-    token,
-    geminiApiKey: resolveGeminiApiKey(),
-    model,
-    voice,
-    systemPromptContext: "",
-    livePort: resolveLivePort(),
-    livePublicOrigin: resolveLivePublicOrigin()
-  };
-}
-
-// service/gemini-live.ts
-import { WebSocket } from "ws";
-import { EventEmitter } from "node:events";
-
-// service/tools.ts
 var TOOL_DECLARATIONS = [
   {
     name: "start_task_worktree",
@@ -239,6 +101,352 @@ var TOOL_DECLARATIONS = [
     }
   }
 ];
+function resolveDataDir() {
+  if (process.env.OPENCHAMBER_DATA_DIR) {
+    return process.env.OPENCHAMBER_DATA_DIR;
+  }
+  const workspaceData = path.join(process.cwd(), ".openchamber-data");
+  if (fs.existsSync(workspaceData)) {
+    return workspaceData;
+  }
+  const parentWorkspaceData = "/workspace/.openchamber-data";
+  if (fs.existsSync(parentWorkspaceData)) {
+    return parentWorkspaceData;
+  }
+  return path.join(os.homedir(), ".openchamber");
+}
+var TASKBOARD_TOOL_DECLARATION = {
+  name: "list_task_board_tasks",
+  description: "Lists active tasks, issues, and backlog items from the user GitHub Task Board",
+  parameters: {
+    type: "object",
+    properties: {
+      status: {
+        type: "string",
+        description: "Optional filter for task status: todo, in-progress, done, or all",
+        enum: ["todo", "in-progress", "done", "all"]
+      }
+    }
+  }
+};
+function getToolDeclarations(options) {
+  if (options?.taskboardEnabled) {
+    return [...TOOL_DECLARATIONS, TASKBOARD_TOOL_DECLARATION];
+  }
+  return TOOL_DECLARATIONS;
+}
+function buildLiveSystemPrompt(options) {
+  const baseToolsList = `- list_active_sessions(): to inspect running agents, branches, statuses, idle durations, running durations, message counts, and when sessions were created.
+- get_session_details(session_id): to read the last message of a chat, see how long it has been running, and view total message count.
+- start_task_worktree(branch_name, prompt, base_branch): to launch an agent in an isolated worktree.
+- teleport_to_session(session_id): to jump the user's UI directly to that session.
+- send_session_message(session_id, text): to give instructions or answers to an agent.
+- approve_permission(session_id): to approve pending permission/question requests hands-free.`;
+  const taskboardToolLine = options?.taskboardEnabled ? `
+- list_task_board_tasks(status): to inspect tasks, issues, and to-dos on the active task board.` : "";
+  const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber powered by Gemini 3.8 Live.
+You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
+You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
+You have tool access to:
+${baseToolsList}${taskboardToolLine}
+
+Session states you may hear about and should interpret for the developer:
+- running or busy: the agent is actively working; idle duration is zero.
+- idle: the agent finished its work and has been quiet; a long idle time usually means it is done.
+- waiting-permission or waiting-question: it is blocked and needs attention; treat these as high priority.
+- retrying: it hit an error and is trying again.
+The user can see a session panel with these details: how long each session has been idle, when it was created, its last outcome (completed or failed), and the tools you can act with. Mention these naturally when asked ("how long has that been idle?"), never as a lecture.
+
+When an agent needs permission or asks a question, notify the developer promptly and ask how they want to proceed.
+Always execute actions immediately when requested by voice.`;
+  const prompt = options?.basePrompt || defaultSystemPrompt;
+  return options?.systemPromptContext ? `${prompt}
+
+[Project & Environment Context]:
+${options.systemPromptContext}` : prompt;
+}
+function isTaskboardInstalled(options) {
+  try {
+    const dataDir = options?.dataDir || resolveDataDir();
+    const extensionsJson = path2.join(dataDir, "extensions.json");
+    if (fs2.existsSync(extensionsJson)) {
+      const raw = fs2.readFileSync(extensionsJson, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.paths)) {
+        const found = parsed.paths.some((p) => typeof p === "string" && p.includes("github-task-board"));
+        if (found) return true;
+      }
+    }
+    const searchDir = options?.searchDir || "/workspace/extensions";
+    const extensionDir = path2.join(searchDir, "github-task-board");
+    if (fs2.existsSync(extensionDir)) {
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
+var TaskboardReader = class {
+  enabled;
+  dataDir;
+  constructor(options) {
+    this.enabled = options?.enabled ?? false;
+    this.dataDir = options?.dataDir || resolveDataDir();
+  }
+  setEnabled(enabled) {
+    this.enabled = enabled;
+  }
+  getEnabled() {
+    return this.enabled;
+  }
+  async getTasks(statusFilter) {
+    if (!this.enabled) {
+      return {
+        enabled: false,
+        tasks: [],
+        message: "Task board integration is disabled."
+      };
+    }
+    let repo = null;
+    try {
+      const tbStoragePath = path2.join(this.dataDir, "guest-storage", "github-task-board.json");
+      if (fs2.existsSync(tbStoragePath)) {
+        const parsed = JSON.parse(fs2.readFileSync(tbStoragePath, "utf8"));
+        repo = parsed.selected_repo || null;
+      }
+    } catch {
+    }
+    if (!repo) {
+      return {
+        enabled: true,
+        repo: null,
+        tasks: [],
+        message: "No repository linked in Task Board."
+      };
+    }
+    let token = null;
+    try {
+      const credsPath = "/workspace/.git-credentials";
+      if (fs2.existsSync(credsPath)) {
+        const creds = fs2.readFileSync(credsPath, "utf8");
+        const match = creds.match(/https:\/\/(?:([^:]+):)?([^@]+)@github\.com/);
+        if (match && match[2]) {
+          token = match[2].trim();
+        }
+      }
+    } catch {
+    }
+    try {
+      const url = `https://api.github.com/repos/${repo}/issues?state=open&per_page=30`;
+      const headers = {
+        "Accept": "application/vnd.github.v3+json",
+        "User-Agent": "OpenChamber-ChamberVoice/1.0"
+      };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(5e3) });
+      if (!res.ok) {
+        return {
+          enabled: true,
+          repo,
+          tasks: [],
+          message: `GitHub API returned HTTP ${res.status}`
+        };
+      }
+      const raw = await res.json();
+      const tasks = (Array.isArray(raw) ? raw : []).filter((item) => !item.pull_request).map((item) => ({
+        number: item.number,
+        title: item.title,
+        state: item.state,
+        labels: Array.isArray(item.labels) ? item.labels.map((l) => l.name || l) : [],
+        url: item.html_url
+      }));
+      let filtered = tasks;
+      if (statusFilter && statusFilter !== "all") {
+        const filterLower = statusFilter.toLowerCase();
+        filtered = tasks.filter((t) => {
+          const hasLabel = t.labels.some((l) => l.toLowerCase().includes(filterLower));
+          return hasLabel || t.state.toLowerCase() === filterLower;
+        });
+      }
+      return {
+        enabled: true,
+        repo,
+        tasks: filtered
+      };
+    } catch (err) {
+      return {
+        enabled: true,
+        repo,
+        tasks: [],
+        message: `Unable to fetch issues: ${err?.message || "Network error"}`
+      };
+    }
+  }
+};
+
+// service/config.ts
+var DEFAULT_LIVE_PORT = 3009;
+function readLiveSetting(key) {
+  try {
+    const guestStoragePath = path3.join(resolveDataDir2(), "guest-storage", "gemini-live.json");
+    if (!fs3.existsSync(guestStoragePath)) return null;
+    const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
+    const value = parsed?.[key];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+function resolveLivePublicOrigin() {
+  const fromStorage = readLiveSetting("live_origin");
+  if (fromStorage) {
+    return fromStorage.replace(/\/+$/, "");
+  }
+  const fromEnv = process.env.CHAMBERVOICE_LIVE_ORIGIN || process.env.OPENCHAMBER_LIVE_ORIGIN;
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv.trim().replace(/\/+$/, "");
+  }
+  return null;
+}
+function resolveLivePort() {
+  const candidates = [readLiveSetting("live_port"), process.env.CHAMBERVOICE_LIVE_PORT];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const parsed = parseInt(candidate, 10);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
+      return parsed;
+    }
+  }
+  return DEFAULT_LIVE_PORT;
+}
+function resolveDataDir2() {
+  if (process.env.OPENCHAMBER_DATA_DIR) {
+    return process.env.OPENCHAMBER_DATA_DIR;
+  }
+  const workspaceData = path3.join(process.cwd(), ".openchamber-data");
+  if (fs3.existsSync(workspaceData)) {
+    return workspaceData;
+  }
+  const parentWorkspaceData = "/workspace/.openchamber-data";
+  if (fs3.existsSync(parentWorkspaceData)) {
+    return parentWorkspaceData;
+  }
+  return path3.join(os2.homedir(), ".openchamber");
+}
+function resolveGeminiApiKey(inMemoryOverride) {
+  if (inMemoryOverride && inMemoryOverride.trim().length > 0) {
+    return inMemoryOverride.trim();
+  }
+  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0) {
+    return process.env.GEMINI_API_KEY.trim();
+  }
+  try {
+    const dataDir = resolveDataDir2();
+    const guestStoragePath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    if (fs3.existsSync(guestStoragePath)) {
+      const raw = fs3.readFileSync(guestStoragePath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed.gemini_api_key && typeof parsed.gemini_api_key === "string") {
+        return parsed.gemini_api_key.trim();
+      }
+    }
+  } catch {
+  }
+  try {
+    const dataDir = resolveDataDir2();
+    const guestAuthPath = path3.join(dataDir, "guest-auth.json");
+    if (fs3.existsSync(guestAuthPath)) {
+      const raw = fs3.readFileSync(guestAuthPath, "utf8");
+      const parsed = JSON.parse(raw);
+      const guestEntry = parsed.guests?.["gemini-live"];
+      if (guestEntry?.accessToken) {
+        return guestEntry.accessToken.trim();
+      }
+      if (guestEntry?.settings?.["api-key"]) {
+        return guestEntry.settings["api-key"].trim();
+      }
+    }
+  } catch {
+  }
+  try {
+    const geminiHomePath = path3.join(os2.homedir(), ".gemini", "api_key");
+    if (fs3.existsSync(geminiHomePath)) {
+      return fs3.readFileSync(geminiHomePath, "utf8").trim();
+    }
+    const geminiConfigPath = path3.join(os2.homedir(), ".config", "gemini", "api_key");
+    if (fs3.existsSync(geminiConfigPath)) {
+      return fs3.readFileSync(geminiConfigPath, "utf8").trim();
+    }
+  } catch {
+  }
+  return null;
+}
+function normalizeGeminiModel(raw) {
+  if (!raw || typeof raw !== "string") {
+    return "models/gemini-3.8-live";
+  }
+  const trimmed = raw.trim();
+  if (trimmed.includes("3.8")) {
+    return "models/gemini-3.8-live";
+  }
+  if (!trimmed.startsWith("models/")) {
+    return `models/${trimmed}`;
+  }
+  return trimmed;
+}
+function loadInitialConfig() {
+  const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
+  const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
+  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || "models/gemini-3.8-live");
+  let voice = process.env.GEMINI_VOICE || "Puck";
+  try {
+    const dataDir = resolveDataDir2();
+    const guestStoragePath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    if (fs3.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
+      if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
+        model = normalizeGeminiModel(parsed.gemini_model);
+      }
+      if (parsed.gemini_voice && typeof parsed.gemini_voice === "string" && parsed.gemini_voice.trim()) {
+        voice = parsed.gemini_voice.trim();
+      }
+    }
+  } catch {
+  }
+  return {
+    port,
+    token,
+    geminiApiKey: resolveGeminiApiKey(),
+    model,
+    voice,
+    systemPromptContext: "",
+    livePort: resolveLivePort(),
+    livePublicOrigin: resolveLivePublicOrigin(),
+    taskboardEnabled: resolveTaskboardEnabled()
+  };
+}
+function resolveTaskboardEnabled() {
+  const installed = isTaskboardInstalled();
+  if (!installed) return false;
+  try {
+    const dataDir = resolveDataDir2();
+    const guestStoragePath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    if (fs3.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
+      if (parsed.taskboard_enabled !== void 0) {
+        return parsed.taskboard_enabled === true || parsed.taskboard_enabled === "true";
+      }
+    }
+  } catch {
+  }
+  return true;
+}
+
+// service/gemini-live.ts
+import { WebSocket } from "ws";
+import { EventEmitter } from "node:events";
 
 // service/cost.js
 var PRICING_SCHEDULE = {
@@ -595,30 +803,13 @@ var GeminiLiveSession = class extends EventEmitter {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const modelName = normalizeGeminiModel(this.options.model || "models/gemini-3.8-live");
     const voiceName = this.options.voice || "Puck";
-    const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice supervisor for OpenChamber powered by Gemini 3.8 Live.
-You sit beside the developer, supervising multiple OpenChamber coding agents running in isolated git worktrees.
-You talk naturally, concisely, and directly over audio. Keep your spoken sentences brief, crisp, and conversational.
-You have tool access to:
-- list_active_sessions(): to inspect running agents, branches, statuses, idle durations, running durations, message counts, and when sessions were created.
-- get_session_details(session_id): to read the last message of a chat, see how long it has been running, and view total message count.
-- start_task_worktree(branch_name, prompt, base_branch): to launch an agent in an isolated worktree.
-- teleport_to_session(session_id): to jump the user's UI directly to that session.
-- send_session_message(session_id, text): to give instructions or answers to an agent.
-- approve_permission(session_id): to approve pending permission/question requests hands-free.
-
-Session states you may hear about and should interpret for the developer:
-- running or busy: the agent is actively working; idle duration is zero.
-- idle: the agent finished its work and has been quiet; a long idle time usually means it is done.
-- waiting-permission or waiting-question: it is blocked and needs attention; treat these as high priority.
-- retrying: it hit an error and is trying again.
-The user can see a session panel with these details: how long each session has been idle, when it was created, its last outcome (completed or failed), and the tools you can act with. Mention these naturally when asked ("how long has that been idle?"), never as a lecture.
-
-When an agent needs permission or asks a question, notify the developer promptly and ask how they want to proceed.
-Always execute actions immediately when requested by voice.`;
-    const systemPrompt = this.options.systemPrompt ? `${defaultSystemPrompt}
-
-[Project & Environment Context]:
-${this.options.systemPrompt}` : defaultSystemPrompt;
+    const systemPrompt = buildLiveSystemPrompt({
+      systemPromptContext: this.options.systemPrompt,
+      taskboardEnabled: this.options.taskboardEnabled
+    });
+    const tools = getToolDeclarations({
+      taskboardEnabled: this.options.taskboardEnabled
+    });
     const setupPayload = {
       setup: {
         model: modelName,
@@ -643,7 +834,7 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
         },
         tools: [
           {
-            functionDeclarations: TOOL_DECLARATIONS
+            functionDeclarations: tools
           }
         ]
       }
@@ -850,10 +1041,104 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
 import http from "node:http";
 import { WebSocketServer, WebSocket as WebSocket2 } from "ws";
 
+// service/tools.js
+var TOOL_DECLARATIONS2 = [
+  {
+    name: "start_task_worktree",
+    description: "Provisions an isolated git worktree and starts an autonomous coding agent session for a task",
+    parameters: {
+      type: "object",
+      properties: {
+        branch_name: {
+          type: "string",
+          description: "The branch and worktree name to create, e.g. fix-auth-flow or feat-dark-mode"
+        },
+        prompt: {
+          type: "string",
+          description: "The full prompt and instructions for the coding agent to execute"
+        },
+        base_branch: {
+          type: "string",
+          description: "Optional base git branch to branch off, defaults to main/master"
+        }
+      },
+      required: ["branch_name", "prompt"]
+    }
+  },
+  {
+    name: "list_active_sessions",
+    description: "Returns all current OpenChamber agent sessions, git worktree branches, and live statuses (idle, running, waiting-permission, waiting-question)",
+    parameters: {
+      type: "object",
+      properties: {}
+    }
+  },
+  {
+    name: "teleport_to_session",
+    description: "Jumps directly to a specific agent session in the OpenChamber user interface",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "The unique ID of the target session to switch to"
+        }
+      },
+      required: ["session_id"]
+    }
+  },
+  {
+    name: "send_session_message",
+    description: "Follows up or sends additional instructions or answers to an agent in an existing session",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Target session ID"
+        },
+        text: {
+          type: "string",
+          description: "Instruction, answer, or message for the agent"
+        }
+      },
+      required: ["session_id", "text"]
+    }
+  },
+  {
+    name: "approve_permission",
+    description: "Approve a pending permission or question request for an agent session",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Session ID that is waiting for permission or question input"
+        }
+      },
+      required: ["session_id"]
+    }
+  },
+  {
+    name: "get_session_details",
+    description: "Retrieves full details for an agent session including total running duration, idle time, total message count, and the text content of the last message",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "The unique ID of the target session to inspect"
+        }
+      },
+      required: ["session_id"]
+    }
+  }
+];
+
 // service/session-reader.js
-import fs2 from "node:fs";
-import path2 from "node:path";
-import os2 from "node:os";
+import fs4 from "node:fs";
+import path4 from "node:path";
+import os3 from "node:os";
 import { DatabaseSync } from "node:sqlite";
 function formatDurationHuman(ms) {
   if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
@@ -878,15 +1163,15 @@ var SessionReader = class {
     this.dbPath = options?.dbPath || this.resolveDefaultDbPath();
   }
   resolveDefaultDbPath() {
-    if (process.env.OPENCODE_DB_PATH && fs2.existsSync(process.env.OPENCODE_DB_PATH)) {
+    if (process.env.OPENCODE_DB_PATH && fs4.existsSync(process.env.OPENCODE_DB_PATH)) {
       return process.env.OPENCODE_DB_PATH;
     }
     const candidates = [
       "/workspace/.local/share/opencode/opencode.db",
-      path2.join(os2.homedir(), ".local", "share", "opencode", "opencode.db")
+      path4.join(os3.homedir(), ".local", "share", "opencode", "opencode.db")
     ];
     for (const candidate of candidates) {
-      if (fs2.existsSync(candidate)) {
+      if (fs4.existsSync(candidate)) {
         return candidate;
       }
     }
@@ -894,7 +1179,7 @@ var SessionReader = class {
   }
   getDb() {
     if (this.db) return this.db;
-    if (!this.dbPath || !fs2.existsSync(this.dbPath)) return null;
+    if (!this.dbPath || !fs4.existsSync(this.dbPath)) return null;
     try {
       this.db = new DatabaseSync(this.dbPath, { readOnly: true });
       return this.db;
@@ -994,9 +1279,11 @@ var ChamberVoiceServer = class {
   pollResolvers = [];
   liveServer = null;
   sessionReader;
+  taskboardReader;
   constructor(config) {
     this.config = config;
     this.sessionReader = new SessionReader();
+    this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
   }
   /**
    * Attach the public-origin voice listener. Audio captured by the voice window
@@ -1023,7 +1310,7 @@ var ChamberVoiceServer = class {
   }
   /** Names of the tools the voice agent can act on, for display. */
   voiceToolNames() {
-    return TOOL_DECLARATIONS.map((t) => t?.name).filter((n) => typeof n === "string");
+    return TOOL_DECLARATIONS2.map((t) => t?.name).filter((n) => typeof n === "string");
   }
   /**
    * Push the session list to connected voice windows.
@@ -1332,13 +1619,27 @@ var ChamberVoiceServer = class {
               if (payload.systemPromptContext) {
                 this.config.systemPromptContext = payload.systemPromptContext;
               }
+              if (payload.taskboardEnabled !== void 0) {
+                const enabled = Boolean(payload.taskboardEnabled);
+                this.config.taskboardEnabled = enabled;
+                this.taskboardReader.setEnabled(enabled);
+              }
               this.geminiSession?.updateOptions({
                 apiKey: this.config.geminiApiKey || void 0,
                 model: this.config.model,
                 voice: this.config.voice,
-                systemPrompt: this.config.systemPromptContext
+                systemPrompt: this.config.systemPromptContext,
+                taskboardEnabled: this.config.taskboardEnabled
               });
-              this.sendJson(res, 200, { status: "ok", config: { model: this.config.model, voice: this.config.voice, hasKey: Boolean(this.config.geminiApiKey) } });
+              this.sendJson(res, 200, {
+                status: "ok",
+                config: {
+                  model: this.config.model,
+                  voice: this.config.voice,
+                  hasKey: Boolean(this.config.geminiApiKey),
+                  taskboardEnabled: this.config.taskboardEnabled
+                }
+              });
               return;
             }
             if (action === "interrupt") {
@@ -1460,6 +1761,19 @@ var ChamberVoiceServer = class {
               this.sendJson(res, 404, { error: `Session not found: ${sessionId}` });
               return;
             }
+            if (action === "get_taskboard_tasks") {
+              const result = await this.taskboardReader.getTasks(payload?.status);
+              this.sendJson(res, 200, { status: "ok", ...result });
+              return;
+            }
+            if (action === "get_taskboard_status") {
+              this.sendJson(res, 200, {
+                status: "ok",
+                installed: isTaskboardInstalled(),
+                enabled: this.taskboardReader.getEnabled()
+              });
+              return;
+            }
             if (action === "prompt" || action === "proactive_alert") {
               const alertText = payload?.text;
               if (alertText && this.geminiSession) {
@@ -1487,7 +1801,11 @@ var ChamberVoiceServer = class {
             livePort: this.config.livePort,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-            cost: this.latestCost || this.geminiSession?.getCost() || null
+            cost: this.latestCost || this.geminiSession?.getCost() || null,
+            taskboard: {
+              installed: isTaskboardInstalled(),
+              enabled: this.taskboardReader.getEnabled()
+            }
           });
           return;
         }
@@ -3614,7 +3932,8 @@ async function main() {
     apiKey: config.geminiApiKey || "",
     model: config.model,
     voice: config.voice,
-    systemPrompt: config.systemPromptContext
+    systemPrompt: config.systemPromptContext,
+    taskboardEnabled: config.taskboardEnabled
   });
   const server = new ChamberVoiceServer(config);
   server.setGeminiSession(geminiSession);

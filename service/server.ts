@@ -5,6 +5,7 @@ import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './conf
 import { ChamberVoiceLiveServer } from './live-server.js';
 import { TOOL_DECLARATIONS } from './tools.js';
 import { SessionReader, formatDurationHuman } from './session-reader.js';
+import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -29,10 +30,12 @@ export class ChamberVoiceServer {
   private pollResolvers: Array<() => void> = [];
   private liveServer: ChamberVoiceLiveServer | null = null;
   private sessionReader: SessionReader;
+  private taskboardReader: TaskboardReader;
 
   constructor(config: ServiceConfig) {
     this.config = config;
     this.sessionReader = new SessionReader();
+    this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
   }
 
   /**
@@ -428,15 +431,29 @@ export class ChamberVoiceServer {
               if (payload.systemPromptContext) {
                 this.config.systemPromptContext = payload.systemPromptContext;
               }
+              if (payload.taskboardEnabled !== undefined) {
+                const enabled = Boolean(payload.taskboardEnabled);
+                this.config.taskboardEnabled = enabled;
+                this.taskboardReader.setEnabled(enabled);
+              }
 
               this.geminiSession?.updateOptions({
                 apiKey: this.config.geminiApiKey || undefined,
                 model: this.config.model,
                 voice: this.config.voice,
                 systemPrompt: this.config.systemPromptContext,
+                taskboardEnabled: this.config.taskboardEnabled,
               });
 
-              this.sendJson(res, 200, { status: 'ok', config: { model: this.config.model, voice: this.config.voice, hasKey: Boolean(this.config.geminiApiKey) } });
+              this.sendJson(res, 200, {
+                status: 'ok',
+                config: {
+                  model: this.config.model,
+                  voice: this.config.voice,
+                  hasKey: Boolean(this.config.geminiApiKey),
+                  taskboardEnabled: this.config.taskboardEnabled,
+                },
+              });
               return;
             }
 
@@ -580,6 +597,21 @@ export class ChamberVoiceServer {
               return;
             }
 
+            if (action === 'get_taskboard_tasks') {
+              const result = await this.taskboardReader.getTasks(payload?.status);
+              this.sendJson(res, 200, { status: 'ok', ...result });
+              return;
+            }
+
+            if (action === 'get_taskboard_status') {
+              this.sendJson(res, 200, {
+                status: 'ok',
+                installed: isTaskboardInstalled(),
+                enabled: this.taskboardReader.getEnabled(),
+              });
+              return;
+            }
+
             if (action === 'prompt' || action === 'proactive_alert') {
               const alertText = payload?.text;
               if (alertText && this.geminiSession) {
@@ -611,6 +643,10 @@ export class ChamberVoiceServer {
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
             cost: this.latestCost || this.geminiSession?.getCost() || null,
+            taskboard: {
+              installed: isTaskboardInstalled(),
+              enabled: this.taskboardReader.getEnabled(),
+            },
           });
           return;
         }
