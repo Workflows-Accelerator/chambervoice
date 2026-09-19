@@ -1,7 +1,10 @@
+// service/session-reader.ts
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { DatabaseSync } from "node:sqlite";
+
+// shared/duration.js
 function formatDurationHuman(ms) {
   if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
   if (ms < 5e3) return "just now";
@@ -18,7 +21,37 @@ function formatDurationHuman(ms) {
   const remHours = hours % 24;
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
-class SessionReader {
+function formatRelativeTime(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  if (ms < 5e3) return "just now";
+  const totalSeconds = Math.floor(ms / 1e3);
+  if (totalSeconds < 60) return `${totalSeconds} seconds ago`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    return totalMinutes === 1 ? "1 minute ago" : `${totalMinutes} minutes ago`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  if (hours < 24) {
+    return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+  }
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+function formatRunningSince(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  const rel = formatRelativeTime(ms);
+  if (rel === "just now") return "running since just now";
+  return `running since ${rel}`;
+}
+function formatLastActive(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  const rel = formatRelativeTime(ms);
+  if (rel === "just now") return "last active just now";
+  return `last active ${rel}`;
+}
+
+// service/session-reader.ts
+var SessionReader = class {
   dbPath;
   db = null;
   constructor(options) {
@@ -88,11 +121,14 @@ class SessionReader {
             }
             if (textParts.length > 0) {
               const fullText = textParts.join("\n").trim();
+              const msgCreatedMs = typeof m.time_created === "number" ? m.time_created : void 0;
+              const msgAgeMs = msgCreatedMs ? Math.max(0, now - msgCreatedMs) : void 0;
               lastMessage = {
                 messageId: m.id,
                 role,
                 text: fullText.length > 600 ? fullText.slice(0, 600) + "..." : fullText,
-                createdAt: typeof m.time_created === "number" ? m.time_created : void 0
+                createdAt: msgCreatedMs,
+                relativeTime: formatRelativeTime(msgAgeMs)
               };
               break;
             }
@@ -105,6 +141,8 @@ class SessionReader {
         directory: sessionRow.directory || null,
         runningDuration: formatDurationHuman(runningDurationMs),
         idleDuration: formatDurationHuman(idleDurationMs),
+        runningSince: formatRunningSince(runningDurationMs),
+        lastActive: formatLastActive(idleDurationMs),
         runningDurationMs,
         idleDurationMs,
         messageCount,
@@ -123,8 +161,11 @@ class SessionReader {
       this.db = null;
     }
   }
-}
+};
 export {
   SessionReader,
-  formatDurationHuman
+  formatDurationHuman,
+  formatLastActive,
+  formatRelativeTime,
+  formatRunningSince
 };

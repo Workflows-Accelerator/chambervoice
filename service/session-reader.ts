@@ -2,12 +2,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  formatDurationHuman,
+  formatRelativeTime,
+  formatRunningSince,
+  formatLastActive,
+} from '../shared/duration.js';
+
+export {
+  formatDurationHuman,
+  formatRelativeTime,
+  formatRunningSince,
+  formatLastActive,
+};
 
 export interface SessionLastMessage {
   messageId: string;
   role: 'user' | 'assistant';
   text: string;
   createdAt?: number;
+  relativeTime: string;
 }
 
 export interface DetailedSessionMetadata {
@@ -16,27 +30,12 @@ export interface DetailedSessionMetadata {
   directory?: string | null;
   runningDuration: string;
   idleDuration: string;
+  runningSince: string;
+  lastActive: string;
   runningDurationMs: number;
   idleDurationMs: number;
   messageCount: number;
   lastMessage: SessionLastMessage | null;
-}
-
-export function formatDurationHuman(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined || isNaN(ms)) return 'unknown';
-  if (ms < 5_000) return 'just now';
-  const totalSeconds = Math.floor(ms / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  const hours = Math.floor(totalMinutes / 60);
-  const remMinutes = totalMinutes % 60;
-  if (hours < 24) {
-    return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
-  }
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
 export interface SessionReaderOptions {
@@ -134,11 +133,14 @@ export class SessionReader {
 
             if (textParts.length > 0) {
               const fullText = textParts.join('\n').trim();
+              const msgCreatedMs = typeof m.time_created === 'number' ? m.time_created : undefined;
+              const msgAgeMs = msgCreatedMs ? Math.max(0, now - msgCreatedMs) : undefined;
               lastMessage = {
                 messageId: m.id,
                 role,
                 text: fullText.length > 600 ? fullText.slice(0, 600) + '...' : fullText,
-                createdAt: typeof m.time_created === 'number' ? m.time_created : undefined,
+                createdAt: msgCreatedMs,
+                relativeTime: formatRelativeTime(msgAgeMs),
               };
               break;
             }
@@ -152,6 +154,8 @@ export class SessionReader {
         directory: sessionRow.directory || null,
         runningDuration: formatDurationHuman(runningDurationMs),
         idleDuration: formatDurationHuman(idleDurationMs),
+        runningSince: formatRunningSince(runningDurationMs),
+        lastActive: formatLastActive(idleDurationMs),
         runningDurationMs,
         idleDurationMs,
         messageCount,

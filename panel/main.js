@@ -1546,21 +1546,33 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   }
 
   // shared/duration.js
-  function formatDurationHuman(ms) {
+  function formatRelativeTime(ms) {
     if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
     if (ms < 5e3) return "just now";
     const totalSeconds = Math.floor(ms / 1e3);
-    if (totalSeconds < 60) return `${totalSeconds}s`;
+    if (totalSeconds < 60) return `${totalSeconds} seconds ago`;
     const totalMinutes = Math.floor(totalSeconds / 60);
-    if (totalMinutes < 60) return `${totalMinutes}m`;
+    if (totalMinutes < 60) {
+      return totalMinutes === 1 ? "1 minute ago" : `${totalMinutes} minutes ago`;
+    }
     const hours = Math.floor(totalMinutes / 60);
-    const remMinutes = totalMinutes % 60;
     if (hours < 24) {
-      return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
+      return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
     }
     const days = Math.floor(hours / 24);
-    const remHours = hours % 24;
-    return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+    return days === 1 ? "1 day ago" : `${days} days ago`;
+  }
+  function formatRunningSince(ms) {
+    if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+    const rel = formatRelativeTime(ms);
+    if (rel === "just now") return "running since just now";
+    return `running since ${rel}`;
+  }
+  function formatLastActive(ms) {
+    if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+    const rel = formatRelativeTime(ms);
+    if (rel === "just now") return "last active just now";
+    return `last active ${rel}`;
   }
 
   // shared/transcript-export.js
@@ -1947,8 +1959,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
               title: s.title,
               activity: s.activity,
               worktree: s.worktree,
-              runningDuration: formatDurationHuman(runningMs),
-              idleDuration: formatDurationHuman(idleMs),
+              runningSince: formatRunningSince(runningMs),
+              lastActive: formatLastActive(idleMs),
+              runningDuration: formatRunningSince(runningMs),
+              idleDuration: formatLastActive(idleMs),
               outcome: s.outcome || null
             };
           })
@@ -1966,8 +1980,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         const parsed = typeof res.body === "string" ? JSON.parse(res.body) : res.body;
         if (parsed?.details) {
           output = parsed.details;
-          const lastSnippet = output.lastMessage ? ` (Last msg: [${output.lastMessage.role}] ${output.lastMessage.text.slice(0, 80)}...)` : "";
-          appendTranscript("tool", `[Session Details] ${output.title} | Running: ${output.runningDuration} | Messages: ${output.messageCount}${lastSnippet}`);
+          const lastMsg = output.lastMessage;
+          const lastSnippet = lastMsg ? ` (Last msg [${lastMsg.role}, ${lastMsg.relativeTime}]: ${lastMsg.text.slice(0, 80)}...)` : "";
+          appendTranscript("tool", `[Session Details] ${output.title} | ${output.runningSince} | ${output.lastActive} | Messages: ${output.messageCount}${lastSnippet}`);
         } else {
           output = { error: parsed?.error || `Failed to fetch details for session ${session_id}` };
         }
@@ -2074,8 +2089,18 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       const worktree = document.createElement("span");
       worktree.className = "session-worktree-text";
       worktree.textContent = s.worktree ? `worktree: ${s.worktree}` : s.directory || "root";
+      const timeTag = document.createElement("span");
+      timeTag.className = "session-time-text";
+      timeTag.style.fontSize = "10.5px";
+      timeTag.style.color = "var(--txt-muted)";
+      timeTag.style.marginTop = "2px";
+      const now = Date.now();
+      const runningMs = s.createdAt ? Math.max(0, now - s.createdAt) : null;
+      const idleMs = s.updatedAt ? Math.max(0, now - s.updatedAt) : null;
+      timeTag.textContent = s.activity === "running" || s.activity === "busy" ? formatRunningSince(runningMs) : formatLastActive(idleMs);
       meta.appendChild(title);
       meta.appendChild(worktree);
+      meta.appendChild(timeTag);
       const actions = document.createElement("div");
       actions.className = "session-actions";
       const pill = document.createElement("span");

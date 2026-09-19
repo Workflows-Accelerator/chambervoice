@@ -170,5 +170,7 @@ describe('ChamberVoice Companion Service', () => {
     assert.equal(body.details.title, 'Build feature X');
     assert.ok(body.details.runningDuration);
     assert.ok(body.details.idleDuration);
+    assert.ok(body.details.runningSince.startsWith('running since'));
+    assert.ok(body.details.lastActive.startsWith('last active'));
   });
 });

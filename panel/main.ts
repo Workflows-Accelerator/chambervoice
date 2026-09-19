@@ -4,7 +4,12 @@ import { AudioRecorder } from './audio-recorder.js';
 import { AudioPlayer } from './audio-player.js';
 import { AudioVisualizer } from './visualizer.js';
 import { buildStartSessionRequest } from '../shared/session-request.js';
-import { formatDurationHuman } from '../shared/duration.js';
+import {
+  formatDurationHuman,
+  formatRunningSince,
+  formatLastActive,
+  formatRelativeTime,
+} from '../shared/duration.js';
 import { formatTranscriptForClipboard, FormattedTranscriptMessage } from '../shared/transcript-export.js';
 
 // ==========================================
@@ -498,8 +503,10 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
             title: s.title,
             activity: s.activity,
             worktree: s.worktree,
-            runningDuration: formatDurationHuman(runningMs),
-            idleDuration: formatDurationHuman(idleMs),
+            runningSince: formatRunningSince(runningMs),
+            lastActive: formatLastActive(idleMs),
+            runningDuration: formatRunningSince(runningMs),
+            idleDuration: formatLastActive(idleMs),
             outcome: s.outcome || null,
           };
         }),
@@ -517,8 +524,9 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
       const parsed = typeof res.body === 'string' ? JSON.parse(res.body) : res.body;
       if (parsed?.details) {
         output = parsed.details;
-        const lastSnippet = output.lastMessage ? ` (Last msg: [${output.lastMessage.role}] ${output.lastMessage.text.slice(0, 80)}...)` : '';
-        appendTranscript('tool', `[Session Details] ${output.title} | Running: ${output.runningDuration} | Messages: ${output.messageCount}${lastSnippet}`);
+        const lastMsg = output.lastMessage;
+        const lastSnippet = lastMsg ? ` (Last msg [${lastMsg.role}, ${lastMsg.relativeTime}]: ${lastMsg.text.slice(0, 80)}...)` : '';
+        appendTranscript('tool', `[Session Details] ${output.title} | ${output.runningSince} | ${output.lastActive} | Messages: ${output.messageCount}${lastSnippet}`);
       } else {
         output = { error: parsed?.error || `Failed to fetch details for session ${session_id}` };
       }
@@ -638,8 +646,21 @@ function updateSessionsUI(sessions: SessionSummary[]) {
     worktree.className = 'session-worktree-text';
     worktree.textContent = s.worktree ? `worktree: ${s.worktree}` : (s.directory || 'root');
 
+    const timeTag = document.createElement('span');
+    timeTag.className = 'session-time-text';
+    timeTag.style.fontSize = '10.5px';
+    timeTag.style.color = 'var(--txt-muted)';
+    timeTag.style.marginTop = '2px';
+    const now = Date.now();
+    const runningMs = s.createdAt ? Math.max(0, now - s.createdAt) : null;
+    const idleMs = s.updatedAt ? Math.max(0, now - s.updatedAt) : null;
+    timeTag.textContent = s.activity === 'running' || s.activity === 'busy'
+      ? formatRunningSince(runningMs)
+      : formatLastActive(idleMs);
+
     meta.appendChild(title);
     meta.appendChild(worktree);
+    meta.appendChild(timeTag);
 
     const actions = document.createElement('div');
     actions.className = 'session-actions';

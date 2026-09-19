@@ -4,7 +4,7 @@ import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
 import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
 import { ChamberVoiceLiveServer } from './live-server.js';
 import { TOOL_DECLARATIONS } from './tools.js';
-import { SessionReader, formatDurationHuman } from './session-reader.js';
+import { SessionReader, formatDurationHuman, formatRunningSince, formatLastActive } from './session-reader.js';
 import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
 
 export interface PendingToolCall {
@@ -584,6 +584,8 @@ export class ChamberVoiceServer {
                     directory: memSession.directory,
                     runningDuration: formatDurationHuman(runningMs),
                     idleDuration: formatDurationHuman(idleMs),
+                    runningSince: formatRunningSince(runningMs),
+                    lastActive: formatLastActive(idleMs),
                     runningDurationMs: runningMs ?? 0,
                     idleDurationMs: idleMs ?? 0,
                     messageCount: 0,

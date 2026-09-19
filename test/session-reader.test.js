@@ -4,9 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { SessionReader, formatDurationHuman } from '../service/session-reader.js';
+import {
+  SessionReader,
+  formatDurationHuman,
+  formatRelativeTime,
+  formatRunningSince,
+  formatLastActive,
+} from '../service/session-reader.js';
 
-test('formatDurationHuman formats milliseconds correctly', () => {
+test('formatDurationHuman and relative time formatters', () => {
   assert.equal(formatDurationHuman(0), 'just now');
   assert.equal(formatDurationHuman(30_000), '30s');
   assert.equal(formatDurationHuman(120_000), '2m');
@@ -15,6 +21,33 @@ test('formatDurationHuman formats milliseconds correctly', () => {
   assert.equal(formatDurationHuman(86_400_000), '1d');
   assert.equal(formatDurationHuman(null), 'unknown');
   assert.equal(formatDurationHuman(undefined), 'unknown');
+
+  // Relative time: formatRelativeTime
+  assert.equal(formatRelativeTime(0), 'just now');
+  assert.equal(formatRelativeTime(3_000), 'just now');
+  assert.equal(formatRelativeTime(45_000), '45 seconds ago');
+  assert.equal(formatRelativeTime(60_000), '1 minute ago');
+  assert.equal(formatRelativeTime(300_000), '5 minutes ago');
+  assert.equal(formatRelativeTime(3_600_000), '1 hour ago');
+  assert.equal(formatRelativeTime(7_200_000), '2 hours ago');
+  assert.equal(formatRelativeTime(86_400_000), '1 day ago');
+  assert.equal(formatRelativeTime(172_800_000), '2 days ago');
+  assert.equal(formatRelativeTime(null), 'unknown');
+
+  // formatRunningSince
+  assert.equal(formatRunningSince(0), 'running since just now');
+  assert.equal(formatRunningSince(120_000), 'running since 2 minutes ago');
+  assert.equal(formatRunningSince(3_600_000), 'running since 1 hour ago');
+  assert.equal(formatRunningSince(7_200_000), 'running since 2 hours ago');
+  assert.equal(formatRunningSince(86_400_000), 'running since 1 day ago');
+  assert.equal(formatRunningSince(null), 'unknown');
+
+  // formatLastActive
+  assert.equal(formatLastActive(0), 'last active just now');
+  assert.equal(formatLastActive(120_000), 'last active 2 minutes ago');
+  assert.equal(formatLastActive(3_600_000), 'last active 1 hour ago');
+  assert.equal(formatLastActive(86_400_000), 'last active 1 day ago');
+  assert.equal(formatLastActive(null), 'unknown');
 });
 
 test('SessionReader retrieves metadata and last message from SQLite database', (t) => {
@@ -87,9 +120,12 @@ test('SessionReader retrieves metadata and last message from SQLite database', (
   assert.ok(details.idleDurationMs >= 110_000);
   assert.equal(details.runningDuration, '10m');
   assert.equal(details.idleDuration, '2m');
+  assert.equal(details.runningSince, 'running since 10 minutes ago');
+  assert.equal(details.lastActive, 'last active 2 minutes ago');
   assert.ok(details.lastMessage, 'Last message must exist');
   assert.equal(details.lastMessage.role, 'assistant');
   assert.equal(details.lastMessage.text, 'I fixed the auth token refresh handler.');
+  assert.equal(details.lastMessage.relativeTime, '2 minutes ago');
 
   const missing = reader.getSessionDetails('ses_non_existent');
   assert.equal(missing, null);
