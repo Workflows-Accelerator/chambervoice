@@ -22,6 +22,9 @@ export class ChamberVoiceServer {
   private pendingTranscripts: TranscriptEvent[] = [];
   private pendingToolCalls: PendingToolCall[] = [];
   private latestSessions: any[] = [];
+  private latestUsage: any = null;
+  private latestCost: any = null;
+  private pendingTelemetryUpdate = false;
   private pollResolvers: Array<() => void> = [];
   private liveServer: ChamberVoiceLiveServer | null = null;
 
@@ -50,6 +53,8 @@ export class ChamberVoiceServer {
       voice: this.config.voice,
       sessions: this.enrichedSessions(),
       tools: this.voiceToolNames(),
+      usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+      cost: this.latestCost || this.geminiSession?.getCost() || null,
     };
   }
 
@@ -218,6 +223,28 @@ export class ChamberVoiceServer {
       this.broadcastWs({ type: 'status', connected: false, reason: info.reason });
       this.notifyPollers();
     });
+
+    this.geminiSession.on('usage', (usageData: any) => {
+      this.latestUsage = usageData;
+      this.latestCost = this.geminiSession?.getCost() || this.latestCost;
+      this.pendingTelemetryUpdate = true;
+      this.broadcastWs({ type: 'usage', usage: this.latestUsage, cost: this.latestCost });
+      this.liveServer?.broadcast({ type: 'usage', usage: this.latestUsage, cost: this.latestCost });
+      this.notifyPollers();
+    });
+
+    this.geminiSession.on('cost', (costData: any) => {
+      this.latestCost = costData.cost || costData;
+      if (costData.usage) {
+        this.latestUsage = costData.usage;
+      } else if (!this.latestUsage) {
+        this.latestUsage = this.geminiSession?.getUsage();
+      }
+      this.pendingTelemetryUpdate = true;
+      this.broadcastWs({ type: 'cost', cost: this.latestCost, usage: this.latestUsage });
+      this.liveServer?.broadcast({ type: 'cost', cost: this.latestCost, usage: this.latestUsage });
+      this.notifyPollers();
+    });
   }
 
   private notifyPollers(): void {
@@ -322,6 +349,8 @@ export class ChamberVoiceServer {
               audioChunks,
               transcripts,
               toolCalls,
+              usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+              cost: this.latestCost || this.geminiSession?.getCost() || null,
               connected: this.geminiSession?.getConnected() || false,
             });
           } catch (err: any) {
@@ -338,7 +367,8 @@ export class ChamberVoiceServer {
           const hasPending =
             this.pendingAudioChunks.length > 0 ||
             this.pendingTranscripts.length > 0 ||
-            this.pendingToolCalls.length > 0;
+            this.pendingToolCalls.length > 0 ||
+            this.pendingTelemetryUpdate;
 
           if (!hasPending && waitParam === 'true') {
             await new Promise<void>((resolveWait) => {
@@ -357,6 +387,8 @@ export class ChamberVoiceServer {
             });
           }
 
+          this.pendingTelemetryUpdate = false;
+
           const audioChunks = this.pendingAudioChunks.splice(0, this.pendingAudioChunks.length);
           const transcripts = this.pendingTranscripts.splice(0, this.pendingTranscripts.length);
           const toolCalls = this.pendingToolCalls.splice(0, this.pendingToolCalls.length);
@@ -366,6 +398,8 @@ export class ChamberVoiceServer {
             audioChunks,
             transcripts,
             toolCalls,
+            usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+            cost: this.latestCost || this.geminiSession?.getCost() || null,
             connected: this.geminiSession?.getConnected() || false,
           });
           return;
@@ -416,6 +450,9 @@ export class ChamberVoiceServer {
                 return;
               }
               this.config.geminiApiKey = apiKey;
+              this.geminiSession?.resetUsage();
+              this.latestUsage = null;
+              this.latestCost = null;
               this.geminiSession?.updateOptions({
                 apiKey,
                 model: payload?.model || this.config.model,
@@ -529,6 +566,8 @@ export class ChamberVoiceServer {
             liveListening: this.liveServer?.isListening() || false,
             livePort: this.config.livePort,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
+            usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+            cost: this.latestCost || this.geminiSession?.getCost() || null,
           });
           return;
         }
@@ -566,6 +605,8 @@ export class ChamberVoiceServer {
           connected: this.geminiSession?.getConnected() || false,
           model: this.config.model,
           voice: this.config.voice,
+          usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+          cost: this.latestCost || this.geminiSession?.getCost() || null,
         }));
 
         ws.on('message', (message) => {

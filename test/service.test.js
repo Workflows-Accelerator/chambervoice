@@ -98,4 +98,28 @@ describe('ChamberVoice Companion Service', () => {
     assert.equal(body.voice, 'Aoede');
     assert.equal(body.hasApiKey, true);
   });
+
+  test('GET /status and GET /audio/events include real-time usage and cost telemetry', async () => {
+    // Check initial /status has usage and cost fields
+    const statusRes = await fetch(`http://127.0.0.1:${testPort}/status`, {
+      headers: {
+        Authorization: `Bearer ${testToken}`,
+      },
+    });
+    assert.equal(statusRes.status, 200);
+    const statusBody = await statusRes.json();
+    assert.ok('usage' in statusBody);
+    assert.ok('cost' in statusBody);
+
+    // Check /audio/events has usage and cost fields
+    const eventsRes = await fetch(`http://127.0.0.1:${testPort}/audio/events`, {
+      headers: {
+        Authorization: `Bearer ${testToken}`,
+      },
+    });
+    assert.equal(eventsRes.status, 200);
+    const eventsBody = await eventsRes.json();
+    assert.ok('usage' in eventsBody);
+    assert.ok('cost' in eventsBody);
+  });
 });

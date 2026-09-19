@@ -2,6 +2,12 @@ import { WebSocket } from 'ws';
 import { EventEmitter } from 'node:events';
 import { TOOL_DECLARATIONS } from './tools.js';
 import { normalizeGeminiModel } from './config.js';
+import {
+  LiveCostTracker,
+  SessionUsage,
+  CostBreakdown,
+  GeminiUsageMetadata,
+} from './cost.js';
 
 export interface GeminiLiveOptions {
   apiKey: string;
@@ -34,14 +40,19 @@ export class GeminiLiveSession extends EventEmitter {
   private options: GeminiLiveOptions;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private shouldReconnect = true;
+  private costTracker: LiveCostTracker;
 
   constructor(options: GeminiLiveOptions) {
     super();
     this.options = options;
+    this.costTracker = new LiveCostTracker({ model: options.model });
   }
 
   public updateOptions(newOptions: Partial<GeminiLiveOptions>): void {
     this.options = { ...this.options, ...newOptions };
+    if (newOptions.model) {
+      this.costTracker.setModel(newOptions.model);
+    }
   }
 
   public connect(): void {
@@ -382,6 +393,55 @@ Always execute actions immediately when requested by voice.`;
         });
       }
     }
+
+    // Usage metadata emitted by Gemini Live (supports camelCase and protobuf snake_case)
+    const rawUsage: any =
+      msg.usageMetadata ||
+      msg.usage_metadata ||
+      msg.serverContent?.usageMetadata ||
+      msg.serverContent?.usage_metadata ||
+      msg.serverContent?.modelTurn?.usageMetadata ||
+      msg.serverContent?.modelTurn?.usage_metadata;
+    if (rawUsage) {
+      const { usage, cost } = this.costTracker.recordUsage(rawUsage);
+      const usageEvent = {
+        promptTokens: usage.promptTokens,
+        candidatesTokens: usage.candidatesTokens,
+        thoughtsTokens: usage.thoughtsTokens,
+        totalTokens: usage.totalTokens,
+        promptTokensDetails: usage.promptTokensDetails,
+        candidatesTokensDetails: usage.candidatesTokensDetails,
+        inputTextTokens: usage.inputTextTokens,
+        inputAudioTokens: usage.inputAudioTokens,
+        inputImageTokens: usage.inputImageTokens,
+        outputTextTokens: usage.outputTextTokens,
+        outputAudioTokens: usage.outputAudioTokens,
+        searchQueriesCount: usage.searchQueriesCount,
+        promptTokenCount: usage.promptTokens,
+        candidatesTokenCount: usage.candidatesTokens,
+        responseTokenCount: usage.candidatesTokens,
+        thoughtsTokenCount: usage.thoughtsTokens,
+        totalTokenCount: usage.totalTokens,
+      };
+      this.emit('usage', usageEvent);
+      this.emit('cost', {
+        ...cost,
+        cost,
+        usage: usageEvent,
+      });
+    }
+  }
+
+  public getUsage(): SessionUsage {
+    return this.costTracker.getSnapshot().usage;
+  }
+
+  public getCost(): CostBreakdown {
+    return this.costTracker.getSnapshot().cost;
+  }
+
+  public resetUsage(): void {
+    this.costTracker.reset();
   }
 
   public getConnected(): boolean {

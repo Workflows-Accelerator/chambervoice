@@ -98,6 +98,7 @@ export { ChamberVoiceServer } from './server.js';
 export { ChamberVoiceLiveServer } from './live-server.js';
 export { LiveSessionTokens } from './live-session.js';
 export { renderLivePage } from './live-page.js';
+export * from './cost.js';
 
 // If executed directly, run the server
 if (import.meta.url === `file://${process.argv[1]}`) {

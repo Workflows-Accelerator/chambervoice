@@ -1535,6 +1535,12 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var activeSessions = [];
   var elStatusBadge = document.getElementById("statusBadge");
   var elStatusText = document.getElementById("statusText");
+  var elCostBadge = document.getElementById("costBadge");
+  var elCostBadgeValue = document.getElementById("costBadgeValue");
+  var elHudCostTotal = document.getElementById("hudCostTotal");
+  var elHudAudioTokens = document.getElementById("hudAudioTokens");
+  var elHudTextTokens = document.getElementById("hudTextTokens");
+  var elHudTotalTokens = document.getElementById("hudTotalTokens");
   var elVoiceStatusText = document.getElementById("voiceStatusText");
   var elVoiceActivityLabel = document.getElementById("voiceActivityLabel");
   var elBtnStopAudio = document.getElementById("btnStopAudio");
@@ -1574,6 +1580,46 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   function updateActivity(text) {
     if (elVoiceActivityLabel) {
       elVoiceActivityLabel.textContent = text;
+    }
+  }
+  function formatCompactNumber(num) {
+    if (!num || num <= 0 || !Number.isFinite(num)) return "0";
+    if (num >= 1e6) {
+      return (num / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+    }
+    if (num >= 1e3) {
+      return (num / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+    }
+    return num.toLocaleString();
+  }
+  function updateCostUI(costData, usageData) {
+    if (costData) {
+      const totalFormatted = costData.formatted?.total || (typeof costData.totalCost === "number" ? `$${costData.totalCost.toFixed(4)}` : "$0.0000");
+      if (elCostBadgeValue) {
+        elCostBadgeValue.textContent = totalFormatted.replace(/^\$/, "");
+      }
+      if (elCostBadge) {
+        elCostBadge.style.display = isConnected ? "inline-flex" : "none";
+      }
+      if (elHudCostTotal) {
+        elHudCostTotal.textContent = totalFormatted;
+      }
+    }
+    if (usageData) {
+      const audioIn = usageData.inputAudioTokens ?? 0;
+      const audioOut = usageData.outputAudioTokens ?? 0;
+      const textTokens = (usageData.inputTextTokens ?? 0) + (usageData.outputTextTokens ?? 0);
+      const thinkTokens = usageData.thoughtsTokens ?? 0;
+      const totalTokens = usageData.totalTokens ?? (usageData.promptTokens ?? 0) + (usageData.candidatesTokens ?? 0);
+      if (elHudAudioTokens) {
+        elHudAudioTokens.textContent = `${formatCompactNumber(audioIn)} / ${formatCompactNumber(audioOut)}`;
+      }
+      if (elHudTextTokens) {
+        elHudTextTokens.textContent = `${formatCompactNumber(textTokens)} / ${formatCompactNumber(thinkTokens)}`;
+      }
+      if (elHudTotalTokens) {
+        elHudTotalTokens.textContent = formatCompactNumber(totalTokens);
+      }
     }
   }
   var openTurnBubbles = /* @__PURE__ */ new Map();
@@ -1784,6 +1830,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
     if (typeof data.liveLinked === "boolean") {
       setVoiceLinkState(data.liveLinked);
+    }
+    if (data.cost || data.usage) {
+      updateCostUI(data.cost, data.usage);
     }
     if (typeof data.connected === "boolean") {
       if (data.connected && !isConnected) {
@@ -2017,6 +2066,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       for (const bubble of openTurnBubbles.values()) bubble.classList.remove("streaming");
       openTurnBubbles.clear();
       if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
+      if (elCostBadge) elCostBadge.style.display = "none";
       updateStatus("disconnected", "Disconnected");
       elConnectLabel.textContent = "Connect";
       elBtnConnect.className = "btn btn-primary";
@@ -2060,8 +2110,21 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }
       isConnected = true;
       updateStatus("live", "Connected");
+      if (elCostBadge) elCostBadge.style.display = "inline-flex";
+      updateCostUI(
+        { totalCost: 0, formatted: { total: "$0.0000" } },
+        {
+          totalTokens: 0,
+          inputAudioTokens: 0,
+          outputAudioTokens: 0,
+          inputTextTokens: 0,
+          outputTextTokens: 0,
+          thoughtsTokens: 0
+        }
+      );
       elConnectLabel.textContent = "Disconnect";
       elBtnConnect.className = "btn btn-danger";
+      void startEventPolling();
       elVoiceStatusText.textContent = micReady ? "Waiting for voice window to connect..." : "Connected (output active)";
       updateActivity(`Model: ${model} | Standby`);
     } catch (err) {

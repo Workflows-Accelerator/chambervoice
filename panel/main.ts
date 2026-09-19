@@ -50,6 +50,12 @@ let activeSessions: SessionSummary[] = [];
 // DOM References
 const elStatusBadge = document.getElementById('statusBadge') as HTMLDivElement;
 const elStatusText = document.getElementById('statusText') as HTMLSpanElement;
+const elCostBadge = document.getElementById('costBadge') as HTMLDivElement | null;
+const elCostBadgeValue = document.getElementById('costBadgeValue') as HTMLSpanElement | null;
+const elHudCostTotal = document.getElementById('hudCostTotal') as HTMLSpanElement | null;
+const elHudAudioTokens = document.getElementById('hudAudioTokens') as HTMLSpanElement | null;
+const elHudTextTokens = document.getElementById('hudTextTokens') as HTMLSpanElement | null;
+const elHudTotalTokens = document.getElementById('hudTotalTokens') as HTMLSpanElement | null;
 const elVoiceStatusText = document.getElementById('voiceStatusText') as HTMLDivElement;
 const elVoiceActivityLabel = document.getElementById('voiceActivityLabel') as HTMLDivElement | null;
 const elBtnStopAudio = document.getElementById('btnStopAudio') as HTMLButtonElement | null;
@@ -95,6 +101,54 @@ function updateStatus(status: 'disconnected' | 'connecting' | 'live' | 'speaking
 function updateActivity(text: string) {
   if (elVoiceActivityLabel) {
     elVoiceActivityLabel.textContent = text;
+  }
+}
+
+function formatCompactNumber(num?: number | null): string {
+  if (!num || num <= 0 || !Number.isFinite(num)) return '0';
+  if (num >= 1_000_000) {
+    return (num / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M';
+  }
+  if (num >= 1_000) {
+    return (num / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
+  }
+  return num.toLocaleString();
+}
+
+function updateCostUI(costData?: any, usageData?: any) {
+  if (costData) {
+    const totalFormatted =
+      costData.formatted?.total ||
+      (typeof costData.totalCost === 'number' ? `$${costData.totalCost.toFixed(4)}` : '$0.0000');
+    if (elCostBadgeValue) {
+      elCostBadgeValue.textContent = totalFormatted.replace(/^\$/, '');
+    }
+    if (elCostBadge) {
+      elCostBadge.style.display = isConnected ? 'inline-flex' : 'none';
+    }
+    if (elHudCostTotal) {
+      elHudCostTotal.textContent = totalFormatted;
+    }
+  }
+
+  if (usageData) {
+    const audioIn = usageData.inputAudioTokens ?? 0;
+    const audioOut = usageData.outputAudioTokens ?? 0;
+    const textTokens = (usageData.inputTextTokens ?? 0) + (usageData.outputTextTokens ?? 0);
+    const thinkTokens = usageData.thoughtsTokens ?? 0;
+    const totalTokens =
+      usageData.totalTokens ??
+      ((usageData.promptTokens ?? 0) + (usageData.candidatesTokens ?? 0));
+
+    if (elHudAudioTokens) {
+      elHudAudioTokens.textContent = `${formatCompactNumber(audioIn)} / ${formatCompactNumber(audioOut)}`;
+    }
+    if (elHudTextTokens) {
+      elHudTextTokens.textContent = `${formatCompactNumber(textTokens)} / ${formatCompactNumber(thinkTokens)}`;
+    }
+    if (elHudTotalTokens) {
+      elHudTotalTokens.textContent = formatCompactNumber(totalTokens);
+    }
   }
 }
 
@@ -380,6 +434,11 @@ function handleServicePayload(data: any) {
     setVoiceLinkState(data.liveLinked);
   }
 
+  // 3c. Real-time cost and usage telemetry HUD
+  if (data.cost || data.usage) {
+    updateCostUI(data.cost, data.usage);
+  }
+
   // 4. Check connection status
   if (typeof data.connected === 'boolean') {
     if (data.connected && !isConnected) {
@@ -660,6 +719,7 @@ async function toggleConnection() {
     for (const bubble of openTurnBubbles.values()) bubble.classList.remove('streaming');
     openTurnBubbles.clear();
     if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
+    if (elCostBadge) elCostBadge.style.display = 'none';
     updateStatus('disconnected', 'Disconnected');
     elConnectLabel.textContent = 'Connect';
     elBtnConnect.className = 'btn btn-primary';
@@ -713,8 +773,21 @@ async function toggleConnection() {
 
     isConnected = true;
     updateStatus('live', 'Connected');
+    if (elCostBadge) elCostBadge.style.display = 'inline-flex';
+    updateCostUI(
+      { totalCost: 0, formatted: { total: '$0.0000' } },
+      {
+        totalTokens: 0,
+        inputAudioTokens: 0,
+        outputAudioTokens: 0,
+        inputTextTokens: 0,
+        outputTextTokens: 0,
+        thoughtsTokens: 0,
+      },
+    );
     elConnectLabel.textContent = 'Disconnect';
     elBtnConnect.className = 'btn btn-danger';
+    void startEventPolling();
     elVoiceStatusText.textContent = micReady
       ? 'Waiting for voice window to connect...'
       : 'Connected (output active)';

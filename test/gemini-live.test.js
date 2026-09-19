@@ -207,4 +207,172 @@ describe('Gemini Live Protocol & Framing', () => {
 
     session.disconnect();
   });
+
+  test('Emits usage and cost events when mock Gemini sends usageMetadata', async () => {
+    const session = new GeminiLiveSession({
+      apiKey: 'test-key-mock',
+      model: 'models/gemini-3.8-live',
+      apiHost: `127.0.0.1:${mockPort}`,
+    });
+
+    let receivedUsage = null;
+    let receivedCost = null;
+
+    session.on('usage', (evt) => {
+      receivedUsage = evt;
+    });
+    session.on('cost', (evt) => {
+      receivedCost = evt;
+    });
+
+    session.connect();
+
+    for (let i = 0; i < 20; i++) {
+      if (session.getConnected() && activeMockSocket) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const mockUsagePayload = {
+      serverContent: {
+        modelTurn: {
+          parts: [{ text: 'Here is your update.' }],
+        },
+        turnComplete: true,
+      },
+      usageMetadata: {
+        promptTokenCount: 1200,
+        candidatesTokenCount: 350,
+        thoughtsTokenCount: 50,
+        totalTokenCount: 1550,
+        promptTokensDetails: [
+          { modality: 'TEXT', tokenCount: 200 },
+          { modality: 'AUDIO', tokenCount: 1000 },
+        ],
+        candidatesTokensDetails: [
+          { modality: 'TEXT', tokenCount: 50 },
+          { modality: 'AUDIO', tokenCount: 300 },
+        ],
+      },
+    };
+
+    activeMockSocket.send(JSON.stringify(mockUsagePayload));
+
+    for (let i = 0; i < 20; i++) {
+      if (receivedUsage && receivedCost) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(receivedUsage, 'Should have received usage event');
+    assert.equal(receivedUsage.promptTokens, 1200);
+    assert.equal(receivedUsage.candidatesTokens, 350);
+    assert.equal(receivedUsage.thoughtsTokens, 50);
+    assert.equal(receivedUsage.totalTokens, 1550);
+    assert.equal(receivedUsage.promptTokensDetails?.length, 2);
+    assert.equal(receivedUsage.candidatesTokensDetails?.length, 2);
+
+    assert.ok(receivedCost, 'Should have received cost event');
+    assert.ok(receivedCost.totalCost > 0);
+    assert.ok(receivedCost.formatted?.total);
+
+    // Verify session getters
+    const cumulativeUsage = session.getUsage();
+    assert.equal(cumulativeUsage.promptTokens, 1200);
+    assert.equal(cumulativeUsage.candidatesTokens, 350);
+
+    const liveCost = session.getCost();
+    assert.ok(liveCost.totalCost > 0);
+
+    session.disconnect();
+  });
+
+  test('Parses usageMetadata nested inside serverContent', async () => {
+    const session = new GeminiLiveSession({
+      apiKey: 'test-key-mock',
+      apiHost: `127.0.0.1:${mockPort}`,
+    });
+
+    let receivedUsage = null;
+    session.on('usage', (evt) => {
+      receivedUsage = evt;
+    });
+
+    session.connect();
+
+    for (let i = 0; i < 20; i++) {
+      if (session.getConnected() && activeMockSocket) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const mockNestedPayload = {
+      serverContent: {
+        modelTurn: {
+          parts: [{ text: 'Nested usage test' }],
+        },
+        usageMetadata: {
+          promptTokenCount: 500,
+          responseTokenCount: 120,
+          totalTokenCount: 620,
+        },
+      },
+    };
+
+    activeMockSocket.send(JSON.stringify(mockNestedPayload));
+
+    for (let i = 0; i < 20; i++) {
+      if (receivedUsage) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(receivedUsage, 'Should receive usage from nested serverContent.usageMetadata');
+    assert.equal(receivedUsage.promptTokens, 500);
+    assert.equal(receivedUsage.candidatesTokens, 120);
+
+    session.disconnect();
+  });
+
+  test('Parses snake_case usage_metadata frames from Gemini', async () => {
+    const session = new GeminiLiveSession({
+      apiKey: 'test-key-mock',
+      apiHost: `127.0.0.1:${mockPort}`,
+    });
+
+    let receivedUsage = null;
+    session.on('usage', (evt) => {
+      receivedUsage = evt;
+    });
+
+    session.connect();
+
+    for (let i = 0; i < 20; i++) {
+      if (session.getConnected() && activeMockSocket) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const mockSnakePayload = {
+      serverContent: {
+        modelTurn: {
+          parts: [{ text: 'Snake case test' }],
+        },
+      },
+      usage_metadata: {
+        prompt_token_count: 650,
+        candidates_token_count: 180,
+        total_token_count: 830,
+      },
+    };
+
+    activeMockSocket.send(JSON.stringify(mockSnakePayload));
+
+    for (let i = 0; i < 20; i++) {
+      if (receivedUsage) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(receivedUsage, 'Should receive usage from usage_metadata');
+    assert.equal(receivedUsage.promptTokens, 650);
+    assert.equal(receivedUsage.candidatesTokens, 180);
+    assert.equal(receivedUsage.totalTokens, 830);
+
+    session.disconnect();
+  });
 });

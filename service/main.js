@@ -226,6 +226,252 @@ var TOOL_DECLARATIONS = [
   }
 ];
 
+// service/cost.js
+var PRICING_SCHEDULE = {
+  "gemini-3.8-live": {
+    inputTextPerMillion: 0.75,
+    inputAudioPerMillion: 3,
+    inputImagePerMillion: 1,
+    outputTextPerMillion: 4.5,
+    outputAudioPerMillion: 12,
+    groundingSearchPerThousand: 14
+  },
+  "gemini-3.8-live-extended-thinking": {
+    inputTextPerMillion: 0.75,
+    inputAudioPerMillion: 3,
+    inputImagePerMillion: 1,
+    outputTextPerMillion: 4.5,
+    outputAudioPerMillion: 12,
+    groundingSearchPerThousand: 14
+  },
+  "gemini-3.1-flash-live-preview": {
+    inputTextPerMillion: 0.75,
+    inputAudioPerMillion: 3,
+    inputImagePerMillion: 1,
+    outputTextPerMillion: 4.5,
+    outputAudioPerMillion: 12,
+    groundingSearchPerThousand: 14
+  }
+};
+var DEFAULT_MODEL_PRICING = PRICING_SCHEDULE["gemini-3.8-live"];
+function resolvePricing(model) {
+  if (!model || typeof model !== "string") {
+    return DEFAULT_MODEL_PRICING;
+  }
+  const clean = model.toLowerCase().replace(/^models\//, "").trim();
+  if (PRICING_SCHEDULE[clean]) {
+    return PRICING_SCHEDULE[clean];
+  }
+  if (clean.includes("thinking")) {
+    return PRICING_SCHEDULE["gemini-3.8-live-extended-thinking"];
+  }
+  if (clean.includes("3.1") || clean.includes("flash")) {
+    return PRICING_SCHEDULE["gemini-3.1-flash-live-preview"];
+  }
+  return DEFAULT_MODEL_PRICING;
+}
+function formatUsd(amount) {
+  if (!amount || amount <= 0 || !Number.isFinite(amount)) {
+    return "$0.0000";
+  }
+  if (amount < 1e-4) {
+    const str = amount.toFixed(5);
+    return `$${str.replace(/(\.[0-9]*[1-9])0+$/, "$1")}`;
+  }
+  return `$${amount.toFixed(4)}`;
+}
+function calculateLiveSessionCost(usage, model) {
+  const pricing = resolvePricing(model);
+  let inputText = usage.inputTextTokens ?? 0;
+  let inputAudio = usage.inputAudioTokens ?? 0;
+  let inputImage = usage.inputImageTokens ?? 0;
+  let outputText = usage.outputTextTokens ?? 0;
+  let outputAudio = usage.outputAudioTokens ?? 0;
+  const thoughts = usage.thoughtsTokens ?? usage.thoughtsTokenCount ?? usage.thoughts_token_count ?? 0;
+  const searchQueries = usage.searchQueriesCount ?? usage.search_queries_count ?? 0;
+  const pDetails = usage.promptTokensDetails ?? usage.prompt_tokens_details;
+  if (Array.isArray(pDetails) && pDetails.length > 0) {
+    let pText = 0;
+    let pAudio = 0;
+    let pImage = 0;
+    for (const d of pDetails) {
+      const mod = (d.modality || "").toUpperCase();
+      const count = Number(d.tokenCount ?? d.token_count) || 0;
+      if (mod === "TEXT") pText += count;
+      else if (mod === "AUDIO") pAudio += count;
+      else if (mod === "IMAGE" || mod === "VIDEO") pImage += count;
+    }
+    if (pText > 0 || pAudio > 0 || pImage > 0) {
+      inputText = pText;
+      inputAudio = pAudio;
+      inputImage = pImage;
+    }
+  } else if (!usage.inputTextTokens && !usage.inputAudioTokens && !usage.inputImageTokens) {
+    const promptCount = usage.promptTokens ?? usage.promptTokenCount ?? usage.prompt_token_count ?? 0;
+    inputText = promptCount;
+  }
+  const cDetails = usage.candidatesTokensDetails ?? usage.candidates_tokens_details;
+  if (Array.isArray(cDetails) && cDetails.length > 0) {
+    let cText = 0;
+    let cAudio = 0;
+    for (const d of cDetails) {
+      const mod = (d.modality || "").toUpperCase();
+      const count = Number(d.tokenCount ?? d.token_count) || 0;
+      if (mod === "TEXT") cText += count;
+      else if (mod === "AUDIO") cAudio += count;
+    }
+    if (cText > 0 || cAudio > 0) {
+      outputText = cText;
+      outputAudio = cAudio;
+    }
+  } else if (!usage.outputTextTokens && !usage.outputAudioTokens) {
+    const candCount = usage.candidatesTokens ?? usage.candidatesTokenCount ?? usage.responseTokenCount ?? usage.candidates_token_count ?? usage.response_token_count ?? 0;
+    outputText = candCount;
+  }
+  const totalOutputTextTokens = outputText + thoughts;
+  const inputTextCost = inputText / 1e6 * pricing.inputTextPerMillion;
+  const inputAudioCost = inputAudio / 1e6 * pricing.inputAudioPerMillion;
+  const inputImageCost = inputImage / 1e6 * pricing.inputImagePerMillion;
+  const inputCostTotal = inputTextCost + inputAudioCost + inputImageCost;
+  const outputTextCost = totalOutputTextTokens / 1e6 * pricing.outputTextPerMillion;
+  const outputAudioCost = outputAudio / 1e6 * pricing.outputAudioPerMillion;
+  const outputCostTotal = outputTextCost + outputAudioCost;
+  const groundingCost = searchQueries / 1e3 * pricing.groundingSearchPerThousand;
+  const totalCost = inputCostTotal + outputCostTotal + groundingCost;
+  return {
+    inputTextCost,
+    inputAudioCost,
+    inputImageCost,
+    inputCostTotal,
+    outputTextCost,
+    outputAudioCost,
+    outputCostTotal,
+    groundingCost,
+    totalCost,
+    currency: "USD",
+    formatted: {
+      total: formatUsd(totalCost),
+      inputText: formatUsd(inputTextCost),
+      inputAudio: formatUsd(inputAudioCost),
+      outputText: formatUsd(outputTextCost),
+      outputAudio: formatUsd(outputAudioCost),
+      grounding: formatUsd(groundingCost)
+    }
+  };
+}
+var LiveCostTracker = class {
+  model;
+  usage;
+  lastPromptTokens = 0;
+  lastCandidatesTokens = 0;
+  constructor(options = {}) {
+    this.model = options.model || "gemini-3.8-live";
+    this.usage = this.createEmptyUsage();
+  }
+  createEmptyUsage() {
+    return {
+      promptTokens: 0,
+      candidatesTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 0,
+      inputTextTokens: 0,
+      inputAudioTokens: 0,
+      inputImageTokens: 0,
+      outputTextTokens: 0,
+      outputAudioTokens: 0,
+      searchQueriesCount: 0
+    };
+  }
+  setModel(model) {
+    this.model = model;
+  }
+  recordUsage(metadata) {
+    const rawPrompt = Number(metadata.promptTokenCount ?? metadata.prompt_token_count) || 0;
+    const rawCandidates = Number(
+      metadata.candidatesTokenCount ?? metadata.candidates_token_count ?? metadata.responseTokenCount ?? metadata.response_token_count
+    ) || 0;
+    const rawThoughts = Number(metadata.thoughtsTokenCount ?? metadata.thoughts_token_count) || 0;
+    const rawTotal = Number(metadata.totalTokenCount ?? metadata.total_token_count) || rawPrompt + rawCandidates;
+    const searchCount = Number(metadata.searchQueriesCount ?? metadata.search_queries_count) || 0;
+    const isCumulative = rawPrompt >= this.lastPromptTokens && rawCandidates >= this.lastCandidatesTokens && (rawPrompt > 0 || rawCandidates > 0);
+    let currentInputText = 0;
+    let currentInputAudio = 0;
+    let currentInputImage = 0;
+    let currentOutputText = 0;
+    let currentOutputAudio = 0;
+    const promptDetails = metadata.promptTokensDetails ?? metadata.prompt_tokens_details;
+    if (Array.isArray(promptDetails)) {
+      for (const d of promptDetails) {
+        const m = (d.modality || "").toUpperCase();
+        const c = Number(d.tokenCount ?? d.token_count) || 0;
+        if (m === "TEXT") currentInputText += c;
+        else if (m === "AUDIO") currentInputAudio += c;
+        else if (m === "IMAGE" || m === "VIDEO") currentInputImage += c;
+      }
+    } else {
+      currentInputText = rawPrompt;
+    }
+    const candidatesDetails = metadata.candidatesTokensDetails ?? metadata.candidates_tokens_details;
+    if (Array.isArray(candidatesDetails)) {
+      for (const d of candidatesDetails) {
+        const m = (d.modality || "").toUpperCase();
+        const c = Number(d.tokenCount ?? d.token_count) || 0;
+        if (m === "TEXT") currentOutputText += c;
+        else if (m === "AUDIO") currentOutputAudio += c;
+      }
+    } else {
+      currentOutputText = rawCandidates;
+    }
+    if (isCumulative) {
+      this.usage.promptTokens = rawPrompt;
+      this.usage.candidatesTokens = rawCandidates;
+      this.usage.thoughtsTokens = rawThoughts;
+      this.usage.totalTokens = rawTotal;
+      this.usage.inputTextTokens = currentInputText;
+      this.usage.inputAudioTokens = currentInputAudio;
+      this.usage.inputImageTokens = currentInputImage;
+      this.usage.outputTextTokens = currentOutputText;
+      this.usage.outputAudioTokens = currentOutputAudio;
+      this.usage.searchQueriesCount = Math.max(this.usage.searchQueriesCount, searchCount);
+    } else {
+      this.usage.promptTokens += rawPrompt;
+      this.usage.candidatesTokens += rawCandidates;
+      this.usage.thoughtsTokens += rawThoughts;
+      this.usage.totalTokens += rawTotal;
+      this.usage.inputTextTokens += currentInputText;
+      this.usage.inputAudioTokens += currentInputAudio;
+      this.usage.inputImageTokens += currentInputImage;
+      this.usage.outputTextTokens += currentOutputText;
+      this.usage.outputAudioTokens += currentOutputAudio;
+      this.usage.searchQueriesCount += searchCount;
+    }
+    this.lastPromptTokens = this.usage.promptTokens;
+    this.lastCandidatesTokens = this.usage.candidatesTokens;
+    if (metadata.promptTokensDetails) {
+      this.usage.promptTokensDetails = metadata.promptTokensDetails;
+    }
+    if (metadata.candidatesTokensDetails) {
+      this.usage.candidatesTokensDetails = metadata.candidatesTokensDetails;
+    }
+    const cost = calculateLiveSessionCost(this.usage, this.model);
+    return {
+      usage: { ...this.usage },
+      cost
+    };
+  }
+  getSnapshot() {
+    return {
+      usage: { ...this.usage },
+      cost: calculateLiveSessionCost(this.usage, this.model)
+    };
+  }
+  reset() {
+    this.usage = this.createEmptyUsage();
+    this.lastPromptTokens = 0;
+    this.lastCandidatesTokens = 0;
+  }
+};
+
 // service/gemini-live.ts
 var GeminiLiveSession = class extends EventEmitter {
   ws = null;
@@ -235,12 +481,17 @@ var GeminiLiveSession = class extends EventEmitter {
   options;
   reconnectTimer = null;
   shouldReconnect = true;
+  costTracker;
   constructor(options) {
     super();
     this.options = options;
+    this.costTracker = new LiveCostTracker({ model: options.model });
   }
   updateOptions(newOptions) {
     this.options = { ...this.options, ...newOptions };
+    if (newOptions.model) {
+      this.costTracker.setModel(newOptions.model);
+    }
   }
   connect() {
     if (this.isConnected || this.isConnecting) return;
@@ -536,6 +787,44 @@ ${this.options.systemPrompt}` : defaultSystemPrompt;
         });
       }
     }
+    const rawUsage = msg.usageMetadata || msg.usage_metadata || msg.serverContent?.usageMetadata || msg.serverContent?.usage_metadata || msg.serverContent?.modelTurn?.usageMetadata || msg.serverContent?.modelTurn?.usage_metadata;
+    if (rawUsage) {
+      const { usage, cost } = this.costTracker.recordUsage(rawUsage);
+      const usageEvent = {
+        promptTokens: usage.promptTokens,
+        candidatesTokens: usage.candidatesTokens,
+        thoughtsTokens: usage.thoughtsTokens,
+        totalTokens: usage.totalTokens,
+        promptTokensDetails: usage.promptTokensDetails,
+        candidatesTokensDetails: usage.candidatesTokensDetails,
+        inputTextTokens: usage.inputTextTokens,
+        inputAudioTokens: usage.inputAudioTokens,
+        inputImageTokens: usage.inputImageTokens,
+        outputTextTokens: usage.outputTextTokens,
+        outputAudioTokens: usage.outputAudioTokens,
+        searchQueriesCount: usage.searchQueriesCount,
+        promptTokenCount: usage.promptTokens,
+        candidatesTokenCount: usage.candidatesTokens,
+        responseTokenCount: usage.candidatesTokens,
+        thoughtsTokenCount: usage.thoughtsTokens,
+        totalTokenCount: usage.totalTokens
+      };
+      this.emit("usage", usageEvent);
+      this.emit("cost", {
+        ...cost,
+        cost,
+        usage: usageEvent
+      });
+    }
+  }
+  getUsage() {
+    return this.costTracker.getSnapshot().usage;
+  }
+  getCost() {
+    return this.costTracker.getSnapshot().cost;
+  }
+  resetUsage() {
+    this.costTracker.reset();
   }
   getConnected() {
     return this.isConnected;
@@ -554,6 +843,9 @@ var ChamberVoiceServer = class {
   pendingTranscripts = [];
   pendingToolCalls = [];
   latestSessions = [];
+  latestUsage = null;
+  latestCost = null;
+  pendingTelemetryUpdate = false;
   pollResolvers = [];
   liveServer = null;
   constructor(config) {
@@ -577,7 +869,9 @@ var ChamberVoiceServer = class {
       model: this.config.model,
       voice: this.config.voice,
       sessions: this.enrichedSessions(),
-      tools: this.voiceToolNames()
+      tools: this.voiceToolNames(),
+      usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+      cost: this.latestCost || this.geminiSession?.getCost() || null
     };
   }
   /** Names of the tools the voice agent can act on, for display. */
@@ -723,6 +1017,26 @@ var ChamberVoiceServer = class {
       this.broadcastWs({ type: "status", connected: false, reason: info.reason });
       this.notifyPollers();
     });
+    this.geminiSession.on("usage", (usageData) => {
+      this.latestUsage = usageData;
+      this.latestCost = this.geminiSession?.getCost() || this.latestCost;
+      this.pendingTelemetryUpdate = true;
+      this.broadcastWs({ type: "usage", usage: this.latestUsage, cost: this.latestCost });
+      this.liveServer?.broadcast({ type: "usage", usage: this.latestUsage, cost: this.latestCost });
+      this.notifyPollers();
+    });
+    this.geminiSession.on("cost", (costData) => {
+      this.latestCost = costData.cost || costData;
+      if (costData.usage) {
+        this.latestUsage = costData.usage;
+      } else if (!this.latestUsage) {
+        this.latestUsage = this.geminiSession?.getUsage();
+      }
+      this.pendingTelemetryUpdate = true;
+      this.broadcastWs({ type: "cost", cost: this.latestCost, usage: this.latestUsage });
+      this.liveServer?.broadcast({ type: "cost", cost: this.latestCost, usage: this.latestUsage });
+      this.notifyPollers();
+    });
   }
   notifyPollers() {
     while (this.pollResolvers.length > 0) {
@@ -811,6 +1125,8 @@ var ChamberVoiceServer = class {
               audioChunks,
               transcripts,
               toolCalls,
+              usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+              cost: this.latestCost || this.geminiSession?.getCost() || null,
               connected: this.geminiSession?.getConnected() || false
             });
           } catch (err) {
@@ -821,7 +1137,7 @@ var ChamberVoiceServer = class {
         if (pathname === "/audio/events" && req.method === "GET") {
           const waitParam = url.searchParams.get("wait");
           const timeout = parseInt(url.searchParams.get("timeout") || "1500", 10);
-          const hasPending = this.pendingAudioChunks.length > 0 || this.pendingTranscripts.length > 0 || this.pendingToolCalls.length > 0;
+          const hasPending = this.pendingAudioChunks.length > 0 || this.pendingTranscripts.length > 0 || this.pendingToolCalls.length > 0 || this.pendingTelemetryUpdate;
           if (!hasPending && waitParam === "true") {
             await new Promise((resolveWait) => {
               const timer = setTimeout(() => {
@@ -836,6 +1152,7 @@ var ChamberVoiceServer = class {
               this.pollResolvers.push(onEvent);
             });
           }
+          this.pendingTelemetryUpdate = false;
           const audioChunks = this.pendingAudioChunks.splice(0, this.pendingAudioChunks.length);
           const transcripts = this.pendingTranscripts.splice(0, this.pendingTranscripts.length);
           const toolCalls = this.pendingToolCalls.splice(0, this.pendingToolCalls.length);
@@ -844,6 +1161,8 @@ var ChamberVoiceServer = class {
             audioChunks,
             transcripts,
             toolCalls,
+            usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+            cost: this.latestCost || this.geminiSession?.getCost() || null,
             connected: this.geminiSession?.getConnected() || false
           });
           return;
@@ -887,6 +1206,9 @@ var ChamberVoiceServer = class {
                 return;
               }
               this.config.geminiApiKey = apiKey;
+              this.geminiSession?.resetUsage();
+              this.latestUsage = null;
+              this.latestCost = null;
               this.geminiSession?.updateOptions({
                 apiKey,
                 model: payload?.model || this.config.model,
@@ -978,7 +1300,9 @@ var ChamberVoiceServer = class {
             liveLinked: this.liveServer?.isLinked() || false,
             liveListening: this.liveServer?.isListening() || false,
             livePort: this.config.livePort,
-            liveOriginConfigured: Boolean(this.config.livePublicOrigin)
+            liveOriginConfigured: Boolean(this.config.livePublicOrigin),
+            usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+            cost: this.latestCost || this.geminiSession?.getCost() || null
           });
           return;
         }
@@ -1004,7 +1328,9 @@ var ChamberVoiceServer = class {
           type: "init",
           connected: this.geminiSession?.getConnected() || false,
           model: this.config.model,
-          voice: this.config.voice
+          voice: this.config.voice,
+          usage: this.latestUsage || this.geminiSession?.getUsage() || null,
+          cost: this.latestCost || this.geminiSession?.getCost() || null
         }));
         ws.on("message", (message) => {
           try {
@@ -2285,6 +2611,13 @@ function renderLivePage2(options) {
   .status-badge.error { color: var(--err); }
   .status-badge.muted .status-dot { background: var(--warn); }
   .status-badge.muted { color: var(--warn); }
+  .status-badge.cost-badge {
+    background: rgba(59, 130, 246, 0.08);
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    color: #93c5fd;
+    font-family: var(--mono-family);
+    font-weight: 600;
+  }
 
   .toolbar-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
   .btn {
@@ -2445,6 +2778,9 @@ function renderLivePage2(options) {
       <span class="status-dot"></span>
       <span id="statusText">Starting</span>
     </div>
+    <div class="status-badge cost-badge" id="costBadge" style="display:none;" title="Estimated session cost">
+      <span id="costBadgeValue">$0.0000</span>
+    </div>
   </div>
   <div class="toolbar-actions">
     <button class="btn" id="btnMute" disabled>Mute</button>
@@ -2462,6 +2798,24 @@ function renderLivePage2(options) {
           <span class="voice-status-text" id="voiceStatusText">Requesting microphone</span>
         </div>
         <span class="voice-activity-label" id="activityLabel">Allow access when the browser asks</span>
+        <div id="voiceCostHud" style="display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:10px;padding:7px 12px;background:var(--surf-muted);border:1px solid var(--border-col);border-radius:var(--rad);font-size:11px;">
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Cost: </span>
+            <span id="winCostTotal" style="font-family:var(--mono-family);font-weight:600;color:#60a5fa;">$0.0000</span>
+          </div>
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Audio: </span>
+            <span id="winAudioTokens" style="font-family:var(--mono-family);font-weight:500;">0 / 0</span>
+          </div>
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Text: </span>
+            <span id="winTextTokens" style="font-family:var(--mono-family);font-weight:500;">0 / 0</span>
+          </div>
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Tokens: </span>
+            <span id="winTotalTokens" style="font-family:var(--mono-family);font-weight:600;">0</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -2849,6 +3203,43 @@ function renderLivePage2(options) {
       btnHangUp.disabled = false;
     };
 
+    function formatCompact(num) {
+      if (!num || num <= 0) return '0';
+      if (num >= 1000000) return (num / 1000000).toFixed(1).replace(/.0$/, '') + 'M';
+      if (num >= 1000) return (num / 1000).toFixed(1).replace(/.0$/, '') + 'k';
+      return String(num);
+    }
+
+    function updateCostAndUsage(costData, usageData) {
+      if (costData) {
+        var text = (costData.formatted && costData.formatted.total) || (typeof costData.totalCost === 'number' ? '$' + costData.totalCost.toFixed(4) : '');
+        if (text) {
+          var badge = document.getElementById('costBadge');
+          var badgeVal = document.getElementById('costBadgeValue');
+          if (badge && badgeVal) {
+            badgeVal.textContent = text;
+            badge.style.display = 'inline-flex';
+          }
+          var winCost = document.getElementById('winCostTotal');
+          if (winCost) winCost.textContent = text;
+        }
+      }
+      if (usageData) {
+        var audioIn = usageData.inputAudioTokens || 0;
+        var audioOut = usageData.outputAudioTokens || 0;
+        var textTokens = (usageData.inputTextTokens || 0) + (usageData.outputTextTokens || 0);
+        var thinkTokens = usageData.thoughtsTokens || 0;
+        var totalTokens = usageData.totalTokens || ((usageData.promptTokens || 0) + (usageData.candidatesTokens || 0));
+
+        var elAudio = document.getElementById('winAudioTokens');
+        if (elAudio) elAudio.textContent = formatCompact(audioIn) + ' / ' + formatCompact(audioOut);
+        var elText = document.getElementById('winTextTokens');
+        if (elText) elText.textContent = formatCompact(textTokens) + ' / ' + formatCompact(thinkTokens);
+        var elTotal = document.getElementById('winTotalTokens');
+        if (elTotal) elTotal.textContent = formatCompact(totalTokens);
+      }
+    }
+
     ws.onmessage = function (event) {
       var msg;
       try { msg = JSON.parse(event.data); } catch (e) { return; }
@@ -2857,6 +3248,11 @@ function renderLivePage2(options) {
       if (msg.type === 'ready') {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
         if (Array.isArray(msg.tools)) renderTools(msg.tools);
+        if (msg.cost || msg.usage) updateCostAndUsage(msg.cost, msg.usage);
+        return;
+      }
+      if (msg.type === 'cost' || msg.type === 'usage') {
+        if (msg.cost || msg.usage) updateCostAndUsage(msg.cost, msg.usage);
         return;
       }
       if (msg.type === 'audioChunk' && msg.data) { playPcmChunk(msg.data); return; }
@@ -3092,10 +3488,16 @@ export {
   ChamberVoiceLiveServer,
   ChamberVoiceServer,
   DEFAULT_LIVE_PORT,
+  DEFAULT_MODEL_PRICING,
   GeminiLiveSession,
+  LiveCostTracker,
   LiveSessionTokens2 as LiveSessionTokens,
+  PRICING_SCHEDULE,
+  calculateLiveSessionCost,
+  formatUsd,
   loadInitialConfig,
   renderLivePage2 as renderLivePage,
   resolveLivePort,
-  resolveLivePublicOrigin
+  resolveLivePublicOrigin,
+  resolvePricing
 };

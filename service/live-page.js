@@ -1,5 +1,4 @@
-// service/live-page.ts
-var escapeJs = (value) => value.replace(/[\\'"<>&\u2028\u2029]/g, (ch) => {
+const escapeJs = (value) => value.replace(/[\\'"<>&\u2028\u2029]/g, (ch) => {
   const map = {
     "\\": "\\\\",
     "'": "\\'",
@@ -79,6 +78,13 @@ function renderLivePage(options) {
   .status-badge.error { color: var(--err); }
   .status-badge.muted .status-dot { background: var(--warn); }
   .status-badge.muted { color: var(--warn); }
+  .status-badge.cost-badge {
+    background: rgba(59, 130, 246, 0.08);
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    color: #93c5fd;
+    font-family: var(--mono-family);
+    font-weight: 600;
+  }
 
   .toolbar-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
   .btn {
@@ -239,6 +245,9 @@ function renderLivePage(options) {
       <span class="status-dot"></span>
       <span id="statusText">Starting</span>
     </div>
+    <div class="status-badge cost-badge" id="costBadge" style="display:none;" title="Estimated session cost">
+      <span id="costBadgeValue">$0.0000</span>
+    </div>
   </div>
   <div class="toolbar-actions">
     <button class="btn" id="btnMute" disabled>Mute</button>
@@ -256,6 +265,24 @@ function renderLivePage(options) {
           <span class="voice-status-text" id="voiceStatusText">Requesting microphone</span>
         </div>
         <span class="voice-activity-label" id="activityLabel">Allow access when the browser asks</span>
+        <div id="voiceCostHud" style="display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:10px;padding:7px 12px;background:var(--surf-muted);border:1px solid var(--border-col);border-radius:var(--rad);font-size:11px;">
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Cost: </span>
+            <span id="winCostTotal" style="font-family:var(--mono-family);font-weight:600;color:#60a5fa;">$0.0000</span>
+          </div>
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Audio: </span>
+            <span id="winAudioTokens" style="font-family:var(--mono-family);font-weight:500;">0 / 0</span>
+          </div>
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Text: </span>
+            <span id="winTextTokens" style="font-family:var(--mono-family);font-weight:500;">0 / 0</span>
+          </div>
+          <div>
+            <span style="color:var(--txt-muted);font-size:10px;text-transform:uppercase;">Tokens: </span>
+            <span id="winTotalTokens" style="font-family:var(--mono-family);font-weight:600;">0</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -643,6 +670,43 @@ function renderLivePage(options) {
       btnHangUp.disabled = false;
     };
 
+    function formatCompact(num) {
+      if (!num || num <= 0) return '0';
+      if (num >= 1000000) return (num / 1000000).toFixed(1).replace(/.0$/, '') + 'M';
+      if (num >= 1000) return (num / 1000).toFixed(1).replace(/.0$/, '') + 'k';
+      return String(num);
+    }
+
+    function updateCostAndUsage(costData, usageData) {
+      if (costData) {
+        var text = (costData.formatted && costData.formatted.total) || (typeof costData.totalCost === 'number' ? '$' + costData.totalCost.toFixed(4) : '');
+        if (text) {
+          var badge = document.getElementById('costBadge');
+          var badgeVal = document.getElementById('costBadgeValue');
+          if (badge && badgeVal) {
+            badgeVal.textContent = text;
+            badge.style.display = 'inline-flex';
+          }
+          var winCost = document.getElementById('winCostTotal');
+          if (winCost) winCost.textContent = text;
+        }
+      }
+      if (usageData) {
+        var audioIn = usageData.inputAudioTokens || 0;
+        var audioOut = usageData.outputAudioTokens || 0;
+        var textTokens = (usageData.inputTextTokens || 0) + (usageData.outputTextTokens || 0);
+        var thinkTokens = usageData.thoughtsTokens || 0;
+        var totalTokens = usageData.totalTokens || ((usageData.promptTokens || 0) + (usageData.candidatesTokens || 0));
+
+        var elAudio = document.getElementById('winAudioTokens');
+        if (elAudio) elAudio.textContent = formatCompact(audioIn) + ' / ' + formatCompact(audioOut);
+        var elText = document.getElementById('winTextTokens');
+        if (elText) elText.textContent = formatCompact(textTokens) + ' / ' + formatCompact(thinkTokens);
+        var elTotal = document.getElementById('winTotalTokens');
+        if (elTotal) elTotal.textContent = formatCompact(totalTokens);
+      }
+    }
+
     ws.onmessage = function (event) {
       var msg;
       try { msg = JSON.parse(event.data); } catch (e) { return; }
@@ -651,6 +715,11 @@ function renderLivePage(options) {
       if (msg.type === 'ready') {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
         if (Array.isArray(msg.tools)) renderTools(msg.tools);
+        if (msg.cost || msg.usage) updateCostAndUsage(msg.cost, msg.usage);
+        return;
+      }
+      if (msg.type === 'cost' || msg.type === 'usage') {
+        if (msg.cost || msg.usage) updateCostAndUsage(msg.cost, msg.usage);
         return;
       }
       if (msg.type === 'audioChunk' && msg.data) { playPcmChunk(msg.data); return; }
@@ -814,7 +883,7 @@ function renderLivePage(options) {
   resetBars();
   startCapture();
 })();
-</script>
+<\/script>
 </body>
 </html>`;
 }
