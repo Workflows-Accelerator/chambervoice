@@ -9,7 +9,7 @@ describe('ChamberVoice Extension Manifest', () => {
     const raw = fs.readFileSync('package.json', 'utf8');
     const result = parseManifestJson(raw);
     assert.equal(result.ok, true, `Parse failed: ${JSON.stringify(result)}`);
-    assert.equal(result.version, '1.0.1');
+    assert.equal(result.version, '1.0.2');
     assert.equal(result.manifest.contributes.panel.id, 'gemini-live');
     assert.equal(result.manifest.contributes.panel.name, 'ChamberVoice');
     assert.equal(result.manifest.contributes.panel.icon, 'icon.svg');
