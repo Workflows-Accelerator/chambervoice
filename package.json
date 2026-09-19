@@ -15,12 +15,12 @@
     "engines": {
       "openchamber": ">=1.22.0"
     },
-    "capabilities": [
-      "sessions",
-      "prompt",
-      "files"
-    ],
     "contributes": {
+      "capabilities": [
+        "sessions",
+        "prompt",
+        "files"
+      ],
       "panel": {
         "id": "gemini-live",
         "name": "ChamberVoice",
