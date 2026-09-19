@@ -67,7 +67,12 @@ async function main() {
   process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
-export { loadInitialConfig } from './config.js';
+export {
+  loadInitialConfig,
+  resolveLivePublicOrigin,
+  resolveLivePort,
+  DEFAULT_LIVE_PORT,
+} from './config.js';
 export { GeminiLiveSession } from './gemini-live.js';
 export { ChamberVoiceServer } from './server.js';
 export { ChamberVoiceLiveServer } from './live-server.js';

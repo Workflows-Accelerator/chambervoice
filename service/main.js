@@ -3,33 +3,33 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 var DEFAULT_LIVE_PORT = 3009;
-function resolveLivePublicOrigin() {
-  const candidates = [
-    process.env.CHAMBERVOICE_LIVE_ORIGIN,
-    process.env.OPENCHAMBER_LIVE_ORIGIN
-  ];
-  for (const candidate of candidates) {
-    if (candidate && candidate.trim().length > 0) {
-      return candidate.trim().replace(/\/+$/, "");
-    }
-  }
+function readLiveSetting(key) {
   try {
-    const dataDir = resolveDataDir();
-    const guestStoragePath = path.join(dataDir, "guest-storage", "gemini-live.json");
-    if (fs.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, "utf8"));
-      if (typeof parsed.live_origin === "string" && parsed.live_origin.trim()) {
-        return parsed.live_origin.trim().replace(/\/+$/, "");
-      }
-    }
+    const guestStoragePath = path.join(resolveDataDir(), "guest-storage", "gemini-live.json");
+    if (!fs.existsSync(guestStoragePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(guestStoragePath, "utf8"));
+    const value = parsed?.[key];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   } catch {
+    return null;
+  }
+}
+function resolveLivePublicOrigin() {
+  const fromStorage = readLiveSetting("live_origin");
+  if (fromStorage) {
+    return fromStorage.replace(/\/+$/, "");
+  }
+  const fromEnv = process.env.CHAMBERVOICE_LIVE_ORIGIN || process.env.OPENCHAMBER_LIVE_ORIGIN;
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv.trim().replace(/\/+$/, "");
   }
   return null;
 }
 function resolveLivePort() {
-  const raw = process.env.CHAMBERVOICE_LIVE_PORT;
-  if (raw) {
-    const parsed = parseInt(raw, 10);
+  const candidates = [readLiveSetting("live_port"), process.env.CHAMBERVOICE_LIVE_PORT];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const parsed = parseInt(candidate, 10);
     if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
       return parsed;
     }
@@ -1865,8 +1865,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 export {
   ChamberVoiceLiveServer,
   ChamberVoiceServer,
+  DEFAULT_LIVE_PORT,
   GeminiLiveSession,
   LiveSessionTokens2 as LiveSessionTokens,
   loadInitialConfig,
-  renderLivePage2 as renderLivePage
+  renderLivePage2 as renderLivePage,
+  resolveLivePort,
+  resolveLivePublicOrigin
 };

@@ -18,47 +18,58 @@ export interface ServiceConfig {
 export const DEFAULT_LIVE_PORT = 3009;
 
 /**
+ * Read a value from the extension's own storage file.
+ *
+ * The host starts guest services with a small allowlist of environment
+ * variables (PATH, HOME, locale, and its own service port/token). Anything set
+ * in the container environment, including a deployment's own configuration, is
+ * deliberately stripped before the service is spawned. Configuration therefore
+ * has to come from this file; the environment is only honoured for standalone
+ * runs outside the host.
+ */
+function readLiveSetting(key: string): string | null {
+  try {
+    const guestStoragePath = path.join(resolveDataDir(), 'guest-storage', 'gemini-live.json');
+    if (!fs.existsSync(guestStoragePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
+    const value = parsed?.[key];
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The voice window must be reached on a routable origin, because a page with an
  * opaque origin is refused the microphone by the browser. The origin is read
  * from configuration rather than guessed: the service cannot know how the
  * reverse proxy maps it.
  */
 export function resolveLivePublicOrigin(): string | null {
-  const candidates = [
-    process.env.CHAMBERVOICE_LIVE_ORIGIN,
-    process.env.OPENCHAMBER_LIVE_ORIGIN,
-  ];
-
-  for (const candidate of candidates) {
-    if (candidate && candidate.trim().length > 0) {
-      return candidate.trim().replace(/\/+$/, '');
-    }
+  const fromStorage = readLiveSetting('live_origin');
+  if (fromStorage) {
+    return fromStorage.replace(/\/+$/, '');
   }
 
-  try {
-    const dataDir = resolveDataDir();
-    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
-    if (fs.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
-      if (typeof parsed.live_origin === 'string' && parsed.live_origin.trim()) {
-        return parsed.live_origin.trim().replace(/\/+$/, '');
-      }
-    }
-  } catch {
-    // Ignore read errors; the panel reports the missing origin instead.
+  const fromEnv = process.env.CHAMBERVOICE_LIVE_ORIGIN || process.env.OPENCHAMBER_LIVE_ORIGIN;
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv.trim().replace(/\/+$/, '');
   }
 
   return null;
 }
 
 export function resolveLivePort(): number {
-  const raw = process.env.CHAMBERVOICE_LIVE_PORT;
-  if (raw) {
-    const parsed = parseInt(raw, 10);
+  const candidates = [readLiveSetting('live_port'), process.env.CHAMBERVOICE_LIVE_PORT];
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const parsed = parseInt(candidate, 10);
     if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) {
       return parsed;
     }
   }
+
   return DEFAULT_LIVE_PORT;
 }
 
