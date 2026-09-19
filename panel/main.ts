@@ -5,6 +5,7 @@ import { AudioPlayer } from './audio-player.js';
 import { AudioVisualizer } from './visualizer.js';
 import { buildStartSessionRequest } from '../shared/session-request.js';
 import { formatDurationHuman } from '../shared/duration.js';
+import { formatTranscriptForClipboard, FormattedTranscriptMessage } from '../shared/transcript-export.js';
 
 // ==========================================
 // Types & Interfaces
@@ -79,6 +80,7 @@ const elBtnSaveSettings = document.getElementById('btnSaveSettings') as HTMLButt
 const elSessionList = document.getElementById('sessionList') as HTMLDivElement;
 const elSessionCountBadge = document.getElementById('sessionCountBadge') as HTMLSpanElement;
 const elTranscriptBox = document.getElementById('transcriptBox') as HTMLDivElement;
+const elBtnCopyTranscript = document.getElementById('btnCopyTranscript') as HTMLButtonElement | null;
 const elBtnClearTranscript = document.getElementById('btnClearTranscript') as HTMLButtonElement;
 const elWaveCanvas = document.getElementById('waveCanvas') as HTMLCanvasElement;
 
@@ -998,6 +1000,47 @@ elBtnSaveSettings.onclick = () => {
 elBtnClearTranscript.onclick = () => {
   elTranscriptBox.innerHTML = '<div class="empty-state">Transcript cleared. Voice and agent logs will appear here...</div>';
 };
+
+if (elBtnCopyTranscript) {
+  elBtnCopyTranscript.onclick = async () => {
+    const rows = elTranscriptBox.querySelectorAll('.message-row');
+    const messages: FormattedTranscriptMessage[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] as HTMLElement;
+      const bubble = row.querySelector('.message-bubble');
+      const time = row.querySelector('.message-time');
+      if (!bubble) continue;
+      const text = bubble.textContent?.trim() || '';
+      if (!text) continue;
+      const timeText = time ? time.textContent?.trim() : undefined;
+      const role = row.classList.contains('user') ? 'user' : (row.classList.contains('model') ? 'model' : 'tool');
+      messages.push({ time: timeText, role, text });
+    }
+    const fullText = formatTranscriptForClipboard(messages);
+    if (!fullText) return;
+
+    let copied = false;
+    try {
+      await host.writeClipboard(fullText);
+      copied = true;
+    } catch {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(fullText);
+          copied = true;
+        }
+      } catch {}
+    }
+
+    if (copied) {
+      elBtnCopyTranscript.textContent = 'Copied!';
+      setTimeout(() => {
+        if (elBtnCopyTranscript) elBtnCopyTranscript.textContent = 'Copy';
+      }, 2000);
+      void host.toast({ kind: 'success', message: 'Transcript copied to clipboard!' });
+    }
+  };
+}
 
 setupAudioPipeline();
 

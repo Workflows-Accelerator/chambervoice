@@ -714,7 +714,10 @@
     <section class="section-card transcript-container">
       <div class="section-header">
         <span class="section-title">Live Transcript</span>
-        <button id="btnClearTranscript" class="btn" style="height: 22px; padding: 2px 7px; font-size: 11px;">Clear</button>
+        <div style="display: flex; gap: 6px;">
+          <button id="btnCopyTranscript" class="btn" style="height: 22px; padding: 2px 7px; font-size: 11px;">Copy</button>
+          <button id="btnClearTranscript" class="btn" style="height: 22px; padding: 2px 7px; font-size: 11px;">Clear</button>
+        </div>
       </div>
       <div id="transcriptBox" class="transcript-box">
         <div class="empty-state">Voice and agent logs will appear here...</div>

@@ -315,6 +315,7 @@ export function renderLivePage(options: LivePageOptions): string {
     <div class="section-card transcript-container">
       <div class="section-header">
         <span class="section-title">Live transcript</span>
+        <button id="btnCopyTranscript" class="btn" style="height: 24px; padding: 2px 10px; font-size: 11px;">Copy</button>
       </div>
       <div class="transcript-box" id="transcriptBox">
         <div class="empty-state">The conversation will appear here.</div>
@@ -368,6 +369,7 @@ export function renderLivePage(options: LivePageOptions): string {
   var btnMute = document.getElementById('btnMute');
   var btnStopAudio = document.getElementById('btnStopAudio');
   var btnHangUp = document.getElementById('btnHangUp');
+  var btnCopyTranscript = document.getElementById('btnCopyTranscript');
 
   var bars = [];
   for (var i = 0; i < BAR_COUNT; i++) {
@@ -456,6 +458,63 @@ export function renderLivePage(options: LivePageOptions): string {
       bubble.classList.add('streaming');
       turns[turnId] = bubble;
     }
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      if (btnCopyTranscript) {
+        btnCopyTranscript.textContent = 'Copied!';
+        setTimeout(function () { btnCopyTranscript.textContent = 'Copy'; }, 2000);
+      }
+    } catch (e) {}
+    ta.remove();
+  }
+
+  if (btnCopyTranscript) {
+    btnCopyTranscript.onclick = function () {
+      var rows = transcriptBox.querySelectorAll('.message-row');
+      var lines = [];
+      for (var i = 0; i < rows.length; i++) {
+        var bubble = rows[i].querySelector('.message-bubble');
+        var time = rows[i].querySelector('.message-time');
+        if (!bubble) continue;
+        var text = (bubble.textContent || '').trim();
+        if (!text) continue;
+        var timeText = time ? (time.textContent || '').trim() : '';
+        var isUser = rows[i].classList.contains('user');
+        var isModel = rows[i].classList.contains('model');
+        var isTool = rows[i].classList.contains('tool') || rows[i].classList.contains('log');
+        var prefix = timeText ? '[' + timeText + '] ' : '';
+        if (isTool || text.charAt(0) === '[') {
+          lines.push(prefix + text);
+        } else if (isUser) {
+          lines.push(prefix + 'User: ' + text);
+        } else if (isModel) {
+          lines.push(prefix + 'ChamberVoice: ' + text);
+        } else {
+          lines.push(prefix + text);
+        }
+      }
+      var fullText = lines.join('\n\n');
+      if (!fullText) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(fullText).then(function () {
+          btnCopyTranscript.textContent = 'Copied!';
+          setTimeout(function () { btnCopyTranscript.textContent = 'Copy'; }, 2000);
+        }).catch(function () {
+          fallbackCopy(fullText);
+        });
+      } else {
+        fallbackCopy(fullText);
+      }
+    };
   }
 
   function formatDuration(ms) {

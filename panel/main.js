@@ -1563,6 +1563,23 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
   }
 
+  // shared/transcript-export.js
+  function formatTranscriptForClipboard(messages) {
+    if (!Array.isArray(messages)) return "";
+    return messages.filter((m) => m && typeof m.text === "string" && m.text.trim().length > 0).map((m) => {
+      const trimmedText = m.text.trim();
+      const timePrefix = m.time && m.time.trim() ? `[${m.time.trim()}] ` : "";
+      if (m.role === "tool" || trimmedText.startsWith("[")) {
+        return `${timePrefix}${trimmedText}`;
+      }
+      const role = m.role || "";
+      let speaker = role;
+      if (role === "user") speaker = "User";
+      else if (role === "model") speaker = "ChamberVoice";
+      return speaker ? `${timePrefix}${speaker}: ${trimmedText}` : `${timePrefix}${trimmedText}`;
+    }).join("\n\n");
+  }
+
   // panel/main.ts
   function normalizeModel(m) {
     if (!m || typeof m !== "string") return "models/gemini-3.8-live";
@@ -1610,6 +1627,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var elSessionList = document.getElementById("sessionList");
   var elSessionCountBadge = document.getElementById("sessionCountBadge");
   var elTranscriptBox = document.getElementById("transcriptBox");
+  var elBtnCopyTranscript = document.getElementById("btnCopyTranscript");
   var elBtnClearTranscript = document.getElementById("btnClearTranscript");
   var elWaveCanvas = document.getElementById("waveCanvas");
   function updateStatus(status, text) {
@@ -2365,6 +2383,45 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   elBtnClearTranscript.onclick = () => {
     elTranscriptBox.innerHTML = '<div class="empty-state">Transcript cleared. Voice and agent logs will appear here...</div>';
   };
+  if (elBtnCopyTranscript) {
+    elBtnCopyTranscript.onclick = async () => {
+      const rows = elTranscriptBox.querySelectorAll(".message-row");
+      const messages = [];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const bubble = row.querySelector(".message-bubble");
+        const time = row.querySelector(".message-time");
+        if (!bubble) continue;
+        const text = bubble.textContent?.trim() || "";
+        if (!text) continue;
+        const timeText = time ? time.textContent?.trim() : void 0;
+        const role = row.classList.contains("user") ? "user" : row.classList.contains("model") ? "model" : "tool";
+        messages.push({ time: timeText, role, text });
+      }
+      const fullText = formatTranscriptForClipboard(messages);
+      if (!fullText) return;
+      let copied = false;
+      try {
+        await host.writeClipboard(fullText);
+        copied = true;
+      } catch {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(fullText);
+            copied = true;
+          }
+        } catch {
+        }
+      }
+      if (copied) {
+        elBtnCopyTranscript.textContent = "Copied!";
+        setTimeout(() => {
+          if (elBtnCopyTranscript) elBtnCopyTranscript.textContent = "Copy";
+        }, 2e3);
+        void host.toast({ kind: "success", message: "Transcript copied to clipboard!" });
+      }
+    };
+  }
   setupAudioPipeline();
   async function initSessionTracking(targetDirectory) {
     try {
