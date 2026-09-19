@@ -6,7 +6,7 @@
 
 export interface StartWorktreeArgs {
   branch_name?: string;
-  prompt: string;
+  prompt?: string;
   base_branch?: string;
 }
 
