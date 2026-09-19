@@ -6,22 +6,23 @@
   <title>ChamberVoice Live</title>
   <style>
     :root {
-      --bg-primary: #0f172a;
-      --bg-secondary: #1e293b;
-      --bg-card: #1e293b;
-      --text-primary: #f8fafc;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-      --border-color: #334155;
-      --accent-blue: #3b82f6;
-      --accent-green: #10b981;
-      --accent-purple: #8b5cf6;
-      --accent-red: #ef4444;
-      --accent-yellow: #f59e0b;
-      --radius-sm: 6px;
-      --radius-md: 10px;
-      --radius-lg: 14px;
-      --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --bg: var(--surface-background, var(--oc-bg, #0b0f17));
+      --surf: var(--surface-elevated, var(--oc-elevated, #121824));
+      --surf-muted: var(--surface-muted, var(--oc-muted-surface, #182030));
+      --surf-subtle: var(--surface-subtle, var(--oc-subtle, #1e293b));
+      --border-col: var(--interactive-border, var(--oc-border, #202a3c));
+      --border-subtle: rgba(255, 255, 255, 0.07);
+      --txt: var(--surface-foreground, var(--oc-fg, #f1f5f9));
+      --txt-muted: var(--surface-muted-foreground, var(--oc-muted, #94a3b8));
+      --txt-faint: rgba(255, 255, 255, 0.35);
+      --prim: var(--primary, var(--oc-primary, #3b82f6));
+      --prim-fg: var(--primary-foreground, var(--oc-primary-fg, #ffffff));
+      --succ: var(--status-success, var(--oc-success, #10b981));
+      --warn: var(--status-warning, var(--oc-warning, #f59e0b));
+      --err: var(--status-error, var(--oc-error, #ef4444));
+      --rad: var(--radius, var(--oc-radius, 6px));
+      --font-family: var(--font-sans, var(--oc-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif));
+      --mono-family: var(--font-mono, var(--oc-mono, ui-monospace, "SF Mono", monospace));
     }
 
     * {
@@ -31,64 +32,60 @@
     }
 
     body {
-      background-color: var(--bg-primary);
-      color: var(--text-primary);
+      background-color: var(--bg);
+      color: var(--txt);
       font-family: var(--font-family);
-      font-size: 13px;
-      line-height: 1.5;
+      font-size: 12.5px;
+      line-height: 1.45;
       display: flex;
       flex-direction: column;
       height: 100vh;
       overflow: hidden;
       user-select: none;
+      -webkit-font-smoothing: antialiased;
     }
 
-    /* Top Bar */
-    .header {
+    /* Top Toolbar */
+    .top-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border-color);
-      background-color: var(--bg-secondary);
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-col);
+      background: var(--surf);
       flex-shrink: 0;
-    }
-
-    .header-left {
-      display: flex;
-      align-items: center;
       gap: 10px;
     }
 
-    .app-title {
-      font-size: 14px;
-      font-weight: 600;
-      letter-spacing: -0.2px;
+    .toolbar-left {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
     }
 
     .status-badge {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 2px 8px;
-      border-radius: 12px;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 9999px;
       font-size: 11px;
       font-weight: 500;
-      background-color: rgba(100, 116, 139, 0.2);
-      color: var(--text-secondary);
+      background-color: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+      color: var(--txt-muted);
     }
 
     .status-badge.live {
-      background-color: rgba(16, 185, 129, 0.15);
-      color: var(--accent-green);
+      background-color: rgba(16, 185, 129, 0.1);
+      border-color: rgba(16, 185, 129, 0.3);
+      color: var(--succ);
     }
 
     .status-badge.error {
-      background-color: rgba(239, 68, 68, 0.15);
-      color: var(--accent-red);
+      background-color: rgba(239, 68, 68, 0.1);
+      border-color: rgba(239, 68, 68, 0.3);
+      color: var(--err);
     }
 
     .status-dot {
@@ -98,63 +95,75 @@
       background-color: currentColor;
     }
 
-    .header-actions {
+    .toolbar-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
     }
 
-    button.btn-icon {
-      background: transparent;
-      border: 1px solid var(--border-color);
-      color: var(--text-primary);
-      padding: 6px 10px;
-      border-radius: var(--radius-sm);
+    button.btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-col);
+      color: var(--txt);
+      padding: 4px 10px;
+      border-radius: var(--rad);
       cursor: pointer;
-      font-size: 12px;
+      font-size: 11.5px;
+      font-weight: 500;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      transition: all 0.15s ease;
+      justify-content: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      height: 28px;
     }
 
-    button.btn-icon:hover {
-      background-color: rgba(255, 255, 255, 0.06);
-      border-color: var(--text-muted);
+    button.btn:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: rgba(255, 255, 255, 0.18);
     }
 
     button.btn-primary {
-      background-color: var(--accent-blue);
-      border: 1px solid var(--accent-blue);
-      color: white;
+      background: var(--prim);
+      border-color: var(--prim);
+      color: var(--prim-fg);
     }
 
     button.btn-primary:hover {
-      background-color: #2563eb;
+      filter: brightness(1.1);
     }
 
     button.btn-danger {
-      background-color: rgba(239, 68, 68, 0.15);
-      border-color: rgba(239, 68, 68, 0.4);
-      color: var(--accent-red);
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: var(--err);
     }
 
-    /* Main Container */
-    .main-container {
+    button.btn-danger:hover {
+      background: rgba(239, 68, 68, 0.2);
+    }
+
+    button.btn-icon-only {
+      width: 28px;
+      padding: 0;
+    }
+
+    /* Main Scroll Area */
+    .content-container {
       display: flex;
       flex-direction: column;
       flex: 1;
       overflow-y: auto;
-      padding: 16px;
-      gap: 16px;
+      padding: 12px 14px;
+      gap: 12px;
     }
 
-    /* Waveform Section */
+    /* Ambient Waveform Card */
     .waveform-card {
-      background-color: var(--bg-card);
-      border: 1px solid var(--border-color);
-      border-radius: var(--radius-md);
-      padding: 16px;
+      background: var(--surf);
+      border: 1px solid var(--border-col);
+      border-radius: var(--rad);
+      padding: 12px 14px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -164,24 +173,24 @@
 
     #waveCanvas {
       width: 100%;
-      height: 72px;
+      height: 52px;
       display: block;
     }
 
     .voice-status-text {
-      margin-top: 10px;
-      font-size: 12px;
+      margin-top: 8px;
+      font-size: 11.5px;
       font-weight: 500;
-      color: var(--text-secondary);
+      color: var(--txt-muted);
       text-align: center;
     }
 
-    /* Supervisor Sessions Section */
+    /* Section Cards */
     .section-card {
-      background-color: var(--bg-card);
-      border: 1px solid var(--border-color);
-      border-radius: var(--radius-md);
-      padding: 14px 16px;
+      background: var(--surf);
+      border: 1px solid var(--border-col);
+      border-radius: var(--rad);
+      padding: 12px 14px;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -194,18 +203,19 @@
     }
 
     .section-title {
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 600;
-      color: var(--text-secondary);
+      color: var(--txt-muted);
       text-transform: uppercase;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.05em;
     }
 
+    /* Sessions List */
     .session-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      max-height: 180px;
+      gap: 6px;
+      max-height: 190px;
       overflow-y: auto;
     }
 
@@ -214,20 +224,20 @@
       align-items: center;
       justify-content: space-between;
       padding: 8px 10px;
-      background-color: rgba(15, 23, 42, 0.6);
-      border: 1px solid var(--border-color);
-      border-radius: var(--radius-sm);
+      background: var(--surf-muted);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--rad);
       font-size: 12px;
     }
 
     .session-item.alert-permission {
-      border-color: var(--accent-yellow);
-      background-color: rgba(245, 158, 11, 0.08);
+      border-color: rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.07);
     }
 
     .session-item.alert-question {
-      border-color: var(--accent-blue);
-      background-color: rgba(59, 130, 246, 0.08);
+      border-color: rgba(59, 130, 246, 0.5);
+      background: rgba(59, 130, 246, 0.07);
     }
 
     .session-meta {
@@ -235,61 +245,68 @@
       flex-direction: column;
       gap: 2px;
       overflow: hidden;
+      min-width: 0;
     }
 
     .session-title-text {
       font-weight: 500;
-      color: var(--text-primary);
+      color: var(--txt);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 200px;
     }
 
     .session-worktree-text {
-      font-size: 11px;
-      color: var(--text-muted);
-      font-family: monospace;
+      font-size: 10.5px;
+      color: var(--txt-muted);
+      font-family: var(--mono-family);
     }
 
     .session-actions {
       display: flex;
       align-items: center;
       gap: 6px;
+      flex-shrink: 0;
+      margin-left: 8px;
     }
 
     .activity-pill {
-      font-size: 10px;
+      font-size: 9.5px;
       padding: 2px 6px;
       border-radius: 4px;
       font-weight: 600;
       text-transform: uppercase;
+      letter-spacing: 0.03em;
     }
 
     .activity-pill.running {
-      background-color: rgba(59, 130, 246, 0.2);
-      color: var(--accent-blue);
+      background: rgba(59, 130, 246, 0.15);
+      color: var(--prim);
+      border: 1px solid rgba(59, 130, 246, 0.3);
     }
 
     .activity-pill.waiting-permission {
-      background-color: rgba(245, 158, 11, 0.2);
-      color: var(--accent-yellow);
+      background: rgba(245, 158, 11, 0.15);
+      color: var(--warn);
+      border: 1px solid rgba(245, 158, 11, 0.3);
     }
 
     .activity-pill.waiting-question {
-      background-color: rgba(139, 92, 246, 0.2);
-      color: var(--accent-purple);
+      background: rgba(139, 92, 246, 0.15);
+      color: #a78bfa;
+      border: 1px solid rgba(139, 92, 246, 0.3);
     }
 
     .activity-pill.idle {
-      background-color: rgba(100, 116, 139, 0.2);
-      color: var(--text-secondary);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--txt-muted);
+      border: 1px solid var(--border-subtle);
     }
 
-    /* Transcript Section */
+    /* Live Transcript */
     .transcript-container {
       flex: 1;
-      min-height: 200px;
+      min-height: 220px;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -297,21 +314,21 @@
 
     .transcript-box {
       flex: 1;
-      background-color: rgba(15, 23, 42, 0.6);
-      border: 1px solid var(--border-color);
-      border-radius: var(--radius-sm);
-      padding: 12px;
+      background: var(--surf-muted);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--rad);
+      padding: 10px 12px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
       user-select: text;
     }
 
     .message-row {
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 2px;
     }
 
     .message-row.user {
@@ -323,47 +340,68 @@
     }
 
     .message-bubble {
-      padding: 8px 12px;
-      border-radius: var(--radius-md);
-      max-width: 85%;
+      padding: 7px 11px;
+      border-radius: var(--rad);
+      max-width: 88%;
       font-size: 12px;
-      line-height: 1.4;
+      line-height: 1.45;
     }
 
     .message-bubble.user {
-      background-color: var(--accent-blue);
-      color: white;
+      background: var(--prim);
+      color: var(--prim-fg);
       border-bottom-right-radius: 2px;
     }
 
     .message-bubble.model {
-      background-color: var(--bg-secondary);
-      border: 1px solid var(--border-color);
-      color: var(--text-primary);
+      background: var(--surf);
+      border: 1px solid var(--border-col);
+      color: var(--txt);
       border-bottom-left-radius: 2px;
     }
 
-    .message-bubble.tool {
-      background-color: rgba(139, 92, 246, 0.15);
-      border: 1px solid rgba(139, 92, 246, 0.3);
-      color: #c4b5fd;
-      font-family: monospace;
+    .message-bubble.log {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-subtle);
+      color: var(--txt-muted);
+      font-family: var(--mono-family);
       font-size: 11px;
+      width: 100%;
+      max-width: 100%;
+      border-radius: 4px;
+    }
+
+    .message-bubble.log.error {
+      background: rgba(239, 68, 68, 0.08);
+      border-color: rgba(239, 68, 68, 0.25);
+      color: #fca5a5;
+    }
+
+    .message-bubble.log.notice {
+      background: rgba(245, 158, 11, 0.08);
+      border-color: rgba(245, 158, 11, 0.25);
+      color: #fcd34d;
+    }
+
+    .message-bubble.log.success {
+      background: rgba(16, 185, 129, 0.08);
+      border-color: rgba(16, 185, 129, 0.25);
+      color: #86efac;
     }
 
     .message-time {
       font-size: 10px;
-      color: var(--text-muted);
+      color: var(--txt-faint);
     }
 
     /* Settings Drawer */
     .settings-panel {
       display: none;
-      background-color: var(--bg-card);
-      border: 1px solid var(--border-color);
-      border-radius: var(--radius-md);
-      padding: 16px;
-      gap: 12px;
+      background: var(--surf);
+      border: 1px solid var(--border-col);
+      border-radius: var(--rad);
+      padding: 14px;
+      gap: 10px;
       flex-direction: column;
     }
 
@@ -380,81 +418,80 @@
     .form-label {
       font-size: 11px;
       font-weight: 500;
-      color: var(--text-secondary);
+      color: var(--txt-muted);
     }
 
     .form-input {
-      background-color: var(--bg-primary);
-      border: 1px solid var(--border-color);
-      color: var(--text-primary);
-      padding: 6px 10px;
-      border-radius: var(--radius-sm);
+      background: var(--bg);
+      border: 1px solid var(--border-col);
+      color: var(--txt);
+      padding: 5px 9px;
+      border-radius: var(--rad);
       font-size: 12px;
+      font-family: inherit;
       outline: none;
     }
 
     .form-input:focus {
-      border-color: var(--accent-blue);
+      border-color: var(--prim);
     }
 
     .empty-state {
       text-align: center;
-      padding: 20px;
-      color: var(--text-muted);
-      font-size: 12px;
+      padding: 16px;
+      color: var(--txt-faint);
+      font-size: 11.5px;
     }
   </style>
 </head>
 <body>
 
-  <!-- Top Navigation Header -->
-  <header class="header">
-    <div class="header-left">
-      <div class="app-title">
-        <span>🎙️</span>
-        <span>ChamberVoice Live</span>
-      </div>
+  <!-- Top Toolbar -->
+  <header class="top-toolbar">
+    <div class="toolbar-left">
       <div id="statusBadge" class="status-badge">
         <span class="status-dot"></span>
-        <span id="statusText">Connecting...</span>
+        <span id="statusText">Disconnected</span>
       </div>
     </div>
-    <div class="header-actions">
-      <button id="btnMute" class="btn-icon" title="Mute/Unmute microphone">
-        <span id="muteIcon">🎤</span>
+    <div class="toolbar-actions">
+      <button id="btnMute" class="btn" title="Mute/Unmute microphone">
         <span id="muteLabel">Mute</span>
       </button>
-      <button id="btnConnect" class="btn-icon btn-primary" title="Connect to Gemini Live">
+      <button id="btnConnect" class="btn btn-primary" title="Connect to Gemini Live">
         <span id="connectLabel">Connect</span>
       </button>
-      <button id="btnSettings" class="btn-icon" title="Configure Settings">
-        <span>⚙️</span>
+      <button id="btnSettings" class="btn btn-icon-only" title="Settings">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
       </button>
     </div>
   </header>
 
-  <!-- Main View -->
-  <main class="main-container">
+  <!-- Main Content -->
+  <main class="content-container">
 
-    <!-- Audio Waveform Visualizer -->
+    <!-- Ambient Waveform Soundbar -->
     <section class="waveform-card">
-      <canvas id="waveCanvas" width="600" height="72"></canvas>
-      <div id="voiceStatusText" class="voice-status-text">Ready to listen</div>
+      <canvas id="waveCanvas" width="600" height="52"></canvas>
+      <div id="voiceStatusText" class="voice-status-text">Ready to connect</div>
     </section>
 
     <!-- Settings Drawer -->
     <div id="settingsDrawer" class="settings-panel">
-      <div class="section-title">ChamberVoice Configuration</div>
+      <div class="section-title">Configuration</div>
       <div class="form-group">
         <label class="form-label" for="settingApiKey">Gemini API Key</label>
-        <input type="password" id="settingApiKey" class="form-input" placeholder="AIzaSy... (leave blank to use auto-detected key)" />
+        <input type="password" id="settingApiKey" class="form-input" placeholder="AIzaSy... (leave empty if configured in Integrations)" />
       </div>
       <div class="form-group">
         <label class="form-label" for="settingModel">Model</label>
-        <input type="text" id="settingModel" class="form-input" value="models/gemini-3.8-flash-live" />
+        <input type="text" id="settingModel" class="form-input" value="models/gemini-2.5-flash-native-audio-latest" />
       </div>
       <div class="form-group">
-        <label class="form-label" for="settingVoice">Voice Name</label>
+        <label class="form-label" for="settingVoice">Voice</label>
         <select id="settingVoice" class="form-input">
           <option value="Puck" selected>Puck (Natural, conversational)</option>
           <option value="Charon">Charon (Deep, steady)</option>
@@ -463,15 +500,15 @@
           <option value="Kore">Kore (Smooth)</option>
         </select>
       </div>
-      <div style="display: flex; justify-content: flex-end; gap: 8px;">
-        <button id="btnSaveSettings" class="btn-icon btn-primary">Save Settings</button>
+      <div style="display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px;">
+        <button id="btnSaveSettings" class="btn btn-primary">Save Settings</button>
       </div>
     </div>
 
-    <!-- Active Sessions Supervisor -->
+    <!-- Active Sessions Section -->
     <section class="section-card">
       <div class="section-header">
-        <span class="section-title">Active Agent Sessions</span>
+        <span class="section-title">Active Sessions</span>
         <span id="sessionCountBadge" class="status-badge">0 active</span>
       </div>
       <div id="sessionList" class="session-list">
@@ -479,14 +516,14 @@
       </div>
     </section>
 
-    <!-- Live Conversation Transcript -->
+    <!-- Live Transcript Section -->
     <section class="section-card transcript-container">
       <div class="section-header">
         <span class="section-title">Live Transcript</span>
-        <button id="btnClearTranscript" class="btn-icon" style="padding: 2px 6px; font-size: 11px;">Clear</button>
+        <button id="btnClearTranscript" class="btn" style="height: 22px; padding: 2px 7px; font-size: 11px;">Clear</button>
       </div>
       <div id="transcriptBox" class="transcript-box">
-        <div class="empty-state">Say something to ChamberVoice or ask to start a task...</div>
+        <div class="empty-state">Voice and agent logs will appear here...</div>
       </div>
     </section>
 

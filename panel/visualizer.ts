@@ -78,7 +78,7 @@ export class AudioVisualizer {
     }
 
     ctx.save();
-    ctx.shadowBlur = 8;
+    ctx.shadowBlur = 3;
     ctx.shadowColor = glowColor;
 
     for (let i = 0; i < barCount; i++) {

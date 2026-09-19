@@ -75,11 +75,33 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('connected', () => {
+      this.pendingTranscripts.push({
+        role: 'model',
+        text: `[Connected] Gemini Live session active (${this.config.model})`,
+        timestamp: Date.now(),
+      });
       this.broadcastWs({ type: 'status', connected: true });
       this.notifyPollers();
     });
 
+    this.geminiSession.on('error', (err: Error) => {
+      this.pendingTranscripts.push({
+        role: 'model',
+        text: `[Error] ${err.message || 'Gemini Live error'}`,
+        timestamp: Date.now(),
+      });
+      this.broadcastWs({ type: 'error', error: err.message });
+      this.notifyPollers();
+    });
+
     this.geminiSession.on('disconnected', (info) => {
+      if (info.code !== 1000) {
+        this.pendingTranscripts.push({
+          role: 'model',
+          text: `[Error] Disconnected from Gemini (${info.code}): ${info.reason || 'Connection closed'}`,
+          timestamp: Date.now(),
+        });
+      }
       this.broadcastWs({ type: 'status', connected: false, reason: info.reason });
       this.notifyPollers();
     });

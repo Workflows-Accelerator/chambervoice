@@ -1,4 +1,5 @@
 import { connectHost } from '@openchamber/sdk';
+import { applyHostReady } from '@openchamber/sdk/ui';
 import { AudioRecorder } from './audio-recorder.js';
 import { AudioPlayer } from './audio-player.js';
 import { AudioVisualizer } from './visualizer.js';
@@ -36,7 +37,6 @@ const elStatusBadge = document.getElementById('statusBadge') as HTMLDivElement;
 const elStatusText = document.getElementById('statusText') as HTMLSpanElement;
 const elVoiceStatusText = document.getElementById('voiceStatusText') as HTMLDivElement;
 const elBtnMute = document.getElementById('btnMute') as HTMLButtonElement;
-const elMuteIcon = document.getElementById('muteIcon') as HTMLSpanElement;
 const elMuteLabel = document.getElementById('muteLabel') as HTMLSpanElement;
 const elBtnConnect = document.getElementById('btnConnect') as HTMLButtonElement;
 const elConnectLabel = document.getElementById('connectLabel') as HTMLSpanElement;
@@ -81,7 +81,16 @@ function appendTranscript(role: 'user' | 'model' | 'tool', text: string) {
   row.className = `message-row ${role}`;
 
   const bubble = document.createElement('div');
-  bubble.className = `message-bubble ${role}`;
+  bubble.className = `message-bubble ${role === 'tool' ? 'log' : role}`;
+
+  if (text.startsWith('[Error]')) {
+    bubble.classList.add('error');
+  } else if (text.startsWith('[Notice]') || text.startsWith('[Supervisor]')) {
+    bubble.classList.add('notice');
+  } else if (text.startsWith('[Success]') || text.startsWith('[Connected]')) {
+    bubble.classList.add('success');
+  }
+
   bubble.textContent = text;
 
   const time = document.createElement('span');
@@ -114,14 +123,13 @@ function setupAudioPipeline() {
     onPlaybackStateChange: (isPlaying) => {
       if (!isPlaying) {
         visualizer?.setMode(audioRecorder?.getIsMuted() ? 'muted' : 'listening');
-        elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? 'Microphone muted' : 'Listening to you...';
+        elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? 'Microphone muted' : 'Listening for speech...';
       }
     },
   });
 
   audioRecorder = new AudioRecorder({
     onPcmChunk: (base64Pcm) => {
-      // Send audio chunk to companion service
       sendAudioChunk(base64Pcm);
     },
     onVolumeChange: (vol) => {
@@ -129,10 +137,10 @@ function setupAudioPipeline() {
         visualizer?.setVolume(vol);
         if (vol > 0.05) {
           visualizer?.setMode('listening');
-          elVoiceStatusText.textContent = 'Hearing you...';
+          elVoiceStatusText.textContent = 'Hearing your voice...';
         } else {
           visualizer?.setMode('listening');
-          elVoiceStatusText.textContent = 'Listening to you...';
+          elVoiceStatusText.textContent = 'Listening for speech...';
         }
       }
     },
@@ -140,13 +148,11 @@ function setupAudioPipeline() {
 }
 
 async function sendAudioChunk(base64Pcm: string) {
-  // Fast-path: direct WebSocket if open
   if (directWs && directWs.readyState === WebSocket.OPEN) {
     directWs.send(JSON.stringify({ type: 'audioInput', pcmBase64: base64Pcm }));
     return;
   }
 
-  // Standard path: host.serviceRequest
   try {
     const res = await host.serviceRequest({
       method: 'POST',
@@ -158,8 +164,8 @@ async function sendAudioChunk(base64Pcm: string) {
       const data = JSON.parse(res.body);
       handleServicePayload(data);
     }
-  } catch (err) {
-    // Ignore transient frame send drops
+  } catch {
+    // Ignore transient drop
   }
 }
 
@@ -183,8 +189,7 @@ async function startEventPolling() {
         const data = JSON.parse(res.body);
         handleServicePayload(data);
       }
-    } catch (err: any) {
-      // Backoff slightly on error
+    } catch {
       await new Promise((r) => setTimeout(r, 500));
     }
   }
@@ -203,7 +208,7 @@ function handleServicePayload(data: any) {
   // 2. Append new transcripts
   if (Array.isArray(data.transcripts)) {
     for (const t of data.transcripts) {
-      appendTranscript(t.role, t.text);
+      appendTranscript(t.role === 'user' ? 'user' : 'model', t.text);
     }
   }
 
@@ -218,14 +223,14 @@ function handleServicePayload(data: any) {
   if (typeof data.connected === 'boolean') {
     if (data.connected && !isConnected) {
       isConnected = true;
-      updateStatus('live', 'Live Voice');
+      updateStatus('live', 'Connected');
       elConnectLabel.textContent = 'Disconnect';
-      elBtnConnect.className = 'btn-icon btn-danger';
+      elBtnConnect.className = 'btn btn-danger';
     } else if (!data.connected && isConnected) {
       isConnected = false;
       updateStatus('disconnected', 'Disconnected');
       elConnectLabel.textContent = 'Connect';
-      elBtnConnect.className = 'btn-icon btn-primary';
+      elBtnConnect.className = 'btn btn-primary';
     }
   }
 }
@@ -236,7 +241,7 @@ function handleServicePayload(data: any) {
 
 async function executeToolCall(call: { callId: string; name: string; args: Record<string, any> }) {
   const { callId, name, args } = call;
-  appendTranscript('tool', `⚙️ Tool Call: ${name}(${JSON.stringify(args)})`);
+  appendTranscript('tool', `[Tool] Call: ${name}(${JSON.stringify(args)})`);
 
   let output: Record<string, any> = {};
 
@@ -256,9 +261,9 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
         status: 'success',
         sessionId: result.sessionId,
         branch: branch_name,
-        message: `Successfully created worktree '${branch_name}' and started agent session.`,
+        message: `Created worktree '${branch_name}' and started agent session.`,
       };
-      appendTranscript('tool', `✅ Started worktree '${branch_name}' (session: ${result.sessionId})`);
+      appendTranscript('tool', `[Success] Started worktree '${branch_name}' (session: ${result.sessionId})`);
     } else if (name === 'list_active_sessions') {
       output = {
         sessions: activeSessions.map((s) => ({
@@ -274,12 +279,11 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
       output = {
         status: 'success',
         switchedTo: session_id,
-        message: `Teleported user interface to session '${session_id}'.`,
+        message: `Switched user interface to session '${session_id}'.`,
       };
-      appendTranscript('tool', `🚀 Teleported to session '${session_id}'`);
+      appendTranscript('tool', `[Notice] Teleported view to session '${session_id}'`);
     } else if (name === 'send_session_message') {
       const { session_id, text } = args;
-      // Jump to session and prompt it
       await host.openSession(session_id);
       await host.prompt({ text, send: true });
       output = {
@@ -287,25 +291,24 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
         sessionId: session_id,
         message: `Sent message to session '${session_id}'.`,
       };
-      appendTranscript('tool', `💬 Sent message to agent in session '${session_id}'`);
+      appendTranscript('tool', `[Notice] Sent follow-up to agent in session '${session_id}'`);
     } else if (name === 'approve_permission') {
       const { session_id } = args;
       await host.openSession(session_id);
       output = {
         status: 'success',
         sessionId: session_id,
-        message: `Switched user directly to session '${session_id}' to confirm and approve permission.`,
+        message: `Switched user directly to session '${session_id}' to approve permission.`,
       };
-      appendTranscript('tool', `✅ Teleported to session '${session_id}' for permission approval`);
+      appendTranscript('tool', `[Notice] Switched to session '${session_id}' for permission confirmation`);
     } else {
       output = { error: `Unknown tool name: ${name}` };
     }
   } catch (err: any) {
     output = { error: err.message || 'Tool execution failed' };
-    appendTranscript('tool', `❌ Tool error: ${output.error}`);
+    appendTranscript('tool', `[Error] Tool failure: ${output.error}`);
   }
 
-  // Send result back to companion service
   try {
     await host.serviceRequest({
       method: 'POST',
@@ -351,7 +354,7 @@ function updateSessionsUI(sessions: SessionSummary[]) {
 
     const worktree = document.createElement('span');
     worktree.className = 'session-worktree-text';
-    worktree.textContent = s.worktree ? `🌿 ${s.worktree}` : (s.directory || 'root');
+    worktree.textContent = s.worktree ? `worktree: ${s.worktree}` : (s.directory || 'root');
 
     meta.appendChild(title);
     meta.appendChild(worktree);
@@ -365,8 +368,9 @@ function updateSessionsUI(sessions: SessionSummary[]) {
     actions.appendChild(pill);
 
     const btnTeleport = document.createElement('button');
-    btnTeleport.className = 'btn-icon';
-    btnTeleport.style.padding = '2px 8px';
+    btnTeleport.className = 'btn';
+    btnTeleport.style.height = '22px';
+    btnTeleport.style.padding = '1px 7px';
     btnTeleport.style.fontSize = '11px';
     btnTeleport.textContent = 'Jump';
     btnTeleport.onclick = () => {
@@ -393,7 +397,6 @@ function handleSessionsUpdate(snapshot: any) {
 
   updateSessionsUI(sessions);
 
-  // Sync snapshot with companion service
   void host.serviceRequest({
     method: 'POST',
     path: '/control',
@@ -403,7 +406,6 @@ function handleSessionsUpdate(snapshot: any) {
     }),
   }).catch(() => {});
 
-  // Proactive Interruption: detect transitions to waiting-permission or waiting-question
   for (const s of sessions) {
     const prevActivity = previousSessionsState.get(s.id);
     const currActivity = s.activity;
@@ -415,9 +417,8 @@ function handleSessionsUpdate(snapshot: any) {
       const alertType = currActivity === 'waiting-permission' ? 'permission approval' : 'answer to a question';
       const promptAlert = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is now in '${currActivity}' state and requires your ${alertType}. Immediately interrupt and speak out loud conversationally over audio to notify the user and ask if they want to approve or jump to the session.]`;
 
-      appendTranscript('tool', `🚨 Attention Alert: Agent in '${s.title}' is ${currActivity}!`);
+      appendTranscript('tool', `[Supervisor] Alert: Agent in '${s.title}' is ${currActivity}`);
 
-      // Trigger Gemini conversational alert
       void host.serviceRequest({
         method: 'POST',
         path: '/control',
@@ -450,7 +451,7 @@ async function loadSavedSettings() {
 
 async function saveSettings() {
   const apiKey = elSettingApiKey.value.trim();
-  const model = elSettingModel.value.trim() || 'models/gemini-3.8-flash-live';
+  const model = elSettingModel.value.trim() || 'models/gemini-2.5-flash-native-audio-latest';
   const voice = elSettingVoice.value;
 
   try {
@@ -467,16 +468,15 @@ async function saveSettings() {
       }),
     });
 
-    appendTranscript('tool', `⚙️ Settings updated: ${model} (${voice})`);
+    appendTranscript('tool', `[Settings] Updated: ${model} (${voice})`);
     elSettingsDrawer.classList.remove('open');
   } catch (err: any) {
-    console.error('[Settings] Error saving:', err);
+    appendTranscript('tool', `[Error] Failed to save settings: ${err.message}`);
   }
 }
 
 async function toggleConnection() {
   if (isConnected) {
-    // Disconnect
     audioRecorder?.stop();
     audioPlayer?.stopPlayback();
     try {
@@ -489,18 +489,27 @@ async function toggleConnection() {
     isConnected = false;
     updateStatus('disconnected', 'Disconnected');
     elConnectLabel.textContent = 'Connect';
-    elBtnConnect.className = 'btn-icon btn-primary';
+    elBtnConnect.className = 'btn btn-primary';
     elVoiceStatusText.textContent = 'Disconnected';
   } else {
-    // Connect
     updateStatus('connecting', 'Connecting...');
     elConnectLabel.textContent = 'Connecting...';
+    appendTranscript('tool', '[Notice] Connecting to Gemini Live service...');
+
+    let micReady = false;
+    try {
+      await audioRecorder?.start();
+      micReady = true;
+    } catch (micErr: any) {
+      appendTranscript('tool', `[Notice] Microphone not available (${micErr.name || 'Permission denied'}). Operating in audio-output supervisor mode.`);
+    }
+
     try {
       const apiKey = elSettingApiKey.value.trim() || undefined;
       const model = elSettingModel.value.trim() || undefined;
       const voice = elSettingVoice.value || undefined;
 
-      await host.serviceRequest({
+      const res = await host.serviceRequest({
         method: 'POST',
         path: '/control',
         body: JSON.stringify({
@@ -509,18 +518,30 @@ async function toggleConnection() {
         }),
       });
 
-      await audioRecorder?.start();
+      if (res.status !== 200) {
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          if (res.body) {
+            const bodyParsed = JSON.parse(res.body);
+            if (bodyParsed.error) errDetail = bodyParsed.error;
+          }
+        } catch {}
+        throw new Error(errDetail);
+      }
+
       isConnected = true;
-      updateStatus('live', 'Live Voice');
+      updateStatus('live', 'Connected');
       elConnectLabel.textContent = 'Disconnect';
-      elBtnConnect.className = 'btn-icon btn-danger';
-      elVoiceStatusText.textContent = 'Listening to you...';
+      elBtnConnect.className = 'btn btn-danger';
+      elVoiceStatusText.textContent = micReady ? 'Listening for speech...' : 'Connected (output only)';
     } catch (err: any) {
-      console.error('[Connect] Failed:', err);
+      audioRecorder?.stop();
       updateStatus('error', 'Connection failed');
       elConnectLabel.textContent = 'Connect';
-      elBtnConnect.className = 'btn-icon btn-primary';
-      elVoiceStatusText.textContent = 'Failed to connect. Check API key in settings.';
+      elBtnConnect.className = 'btn btn-primary';
+      const errMsg = err.message || 'Check API key and service status.';
+      elVoiceStatusText.textContent = `Connection failed: ${errMsg}`;
+      appendTranscript('tool', `[Error] Connection failed: ${errMsg}`);
     }
   }
 }
@@ -534,16 +555,14 @@ elBtnMute.onclick = () => {
   const newMuted = !audioRecorder.getIsMuted();
   audioRecorder.setMuted(newMuted);
   if (newMuted) {
-    elMuteIcon.textContent = '🔇';
     elMuteLabel.textContent = 'Unmute';
     elBtnMute.classList.add('btn-danger');
     elVoiceStatusText.textContent = 'Microphone muted';
     visualizer?.setMode('muted');
   } else {
-    elMuteIcon.textContent = '🎤';
     elMuteLabel.textContent = 'Mute';
     elBtnMute.classList.remove('btn-danger');
-    elVoiceStatusText.textContent = 'Listening to you...';
+    elVoiceStatusText.textContent = 'Listening for speech...';
     visualizer?.setMode('listening');
   }
 };
@@ -561,13 +580,11 @@ elBtnSaveSettings.onclick = () => {
 };
 
 elBtnClearTranscript.onclick = () => {
-  elTranscriptBox.innerHTML = '<div class="empty-state">Transcript cleared. Say something to start again...</div>';
+  elTranscriptBox.innerHTML = '<div class="empty-state">Transcript cleared. Voice and agent logs will appear here...</div>';
 };
 
-// Initialize
 setupAudioPipeline();
 
-// Subscribe to OpenChamber sessions
 async function initSessionTracking(targetDirectory?: string | null) {
   try {
     const projectsSnapshot = await host.listProjects();
@@ -582,19 +599,18 @@ async function initSessionTracking(targetDirectory?: string | null) {
         });
       }
     }
-  } catch (err) {
+  } catch (err: any) {
     console.warn('[ChamberVoice] Failed to subscribe to sessions:', err);
   }
 }
 
 host.onReady((ctx) => {
-  console.log('[ChamberVoice] Host ready context received:', ctx.surface);
+  applyHostReady(ctx, document.documentElement);
   void loadSavedSettings();
   void startEventPolling();
   void initSessionTracking(ctx.directory);
 });
 
-// Subscribe to settings changes from Integrations card
 host.onSettings((settings) => {
   if (settings) {
     if (settings['model']) elSettingModel.value = settings['model'];
@@ -603,5 +619,4 @@ host.onSettings((settings) => {
   }
 });
 
-// Update initial status
 updateStatus('disconnected', 'Disconnected');

@@ -35,6 +35,21 @@ export function resolveGeminiApiKey(inMemoryOverride?: string | null): string | 
     return process.env.GEMINI_API_KEY.trim();
   }
 
+  // Look in guest-storage/gemini-live.json
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    if (fs.existsSync(guestStoragePath)) {
+      const raw = fs.readFileSync(guestStoragePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed.gemini_api_key && typeof parsed.gemini_api_key === 'string') {
+        return parsed.gemini_api_key.trim();
+      }
+    }
+  } catch {
+    // Ignore read errors
+  }
+
   // Look in guest-auth.json
   try {
     const dataDir = resolveDataDir();
@@ -75,8 +90,26 @@ export function resolveGeminiApiKey(inMemoryOverride?: string | null): string | 
 export function loadInitialConfig(): ServiceConfig {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || '3333', 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || '';
-  const model = process.env.GEMINI_MODEL || 'models/gemini-3.8-flash-live';
-  const voice = process.env.GEMINI_VOICE || 'Puck';
+  let model = process.env.GEMINI_MODEL || 'models/gemini-2.5-flash-native-audio-latest';
+  let voice = process.env.GEMINI_VOICE || 'Puck';
+
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    if (fs.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
+      if (parsed.gemini_model && typeof parsed.gemini_model === 'string' && parsed.gemini_model.trim()) {
+        const candidate = parsed.gemini_model.trim();
+        // If the stored model was the non-working gemini-3.8-flash-live, migrate to the verified live model
+        if (!candidate.includes('3.8-flash-live')) {
+          model = candidate;
+        }
+      }
+      if (parsed.gemini_voice && typeof parsed.gemini_voice === 'string' && parsed.gemini_voice.trim()) {
+        voice = parsed.gemini_voice.trim();
+      }
+    }
+  } catch {}
 
   return {
     port,

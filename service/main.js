@@ -25,6 +25,18 @@ function resolveGeminiApiKey(inMemoryOverride) {
   }
   try {
     const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, "guest-storage", "gemini-live.json");
+    if (fs.existsSync(guestStoragePath)) {
+      const raw = fs.readFileSync(guestStoragePath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed.gemini_api_key && typeof parsed.gemini_api_key === "string") {
+        return parsed.gemini_api_key.trim();
+      }
+    }
+  } catch {
+  }
+  try {
+    const dataDir = resolveDataDir();
     const guestAuthPath = path.join(dataDir, "guest-auth.json");
     if (fs.existsSync(guestAuthPath)) {
       const raw = fs.readFileSync(guestAuthPath, "utf8");
@@ -55,8 +67,25 @@ function resolveGeminiApiKey(inMemoryOverride) {
 function loadInitialConfig() {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
-  const model = process.env.GEMINI_MODEL || "models/gemini-3.8-flash-live";
-  const voice = process.env.GEMINI_VOICE || "Puck";
+  let model = process.env.GEMINI_MODEL || "models/gemini-2.5-flash-native-audio-latest";
+  let voice = process.env.GEMINI_VOICE || "Puck";
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, "guest-storage", "gemini-live.json");
+    if (fs.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, "utf8"));
+      if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
+        const candidate = parsed.gemini_model.trim();
+        if (!candidate.includes("3.8-flash-live")) {
+          model = candidate;
+        }
+      }
+      if (parsed.gemini_voice && typeof parsed.gemini_voice === "string" && parsed.gemini_voice.trim()) {
+        voice = parsed.gemini_voice.trim();
+      }
+    }
+  } catch {
+  }
   return {
     port,
     token,
@@ -209,8 +238,25 @@ var GeminiLiveSession = class extends EventEmitter {
     this.ws.on("close", (code, reason) => {
       const reasonStr = reason ? reason.toString("utf8") : "Unknown";
       this.cleanup();
+      if (code === 1008 && reasonStr.includes("not supported for bidiGenerateContent")) {
+        const fallbackModel = "models/gemini-2.5-flash-native-audio-latest";
+        if (this.options.model !== fallbackModel) {
+          const notice = `[Notice] Model ${this.options.model} is not supported for Live Bidi audio. Automatically switching to ${fallbackModel}.`;
+          this.emit("transcript", {
+            role: "model",
+            text: notice,
+            timestamp: Date.now()
+          });
+          this.options.model = fallbackModel;
+          this.emit("disconnected", { code, reason: reasonStr });
+          setTimeout(() => {
+            if (this.shouldReconnect) this.connect();
+          }, 600);
+          return;
+        }
+      }
       this.emit("disconnected", { code, reason: reasonStr });
-      if (this.shouldReconnect) {
+      if (this.shouldReconnect && code !== 1008 && code !== 1007) {
         this.scheduleReconnect();
       }
     });
@@ -464,10 +510,31 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("connected", () => {
+      this.pendingTranscripts.push({
+        role: "model",
+        text: `[Connected] Gemini Live session active (${this.config.model})`,
+        timestamp: Date.now()
+      });
       this.broadcastWs({ type: "status", connected: true });
       this.notifyPollers();
     });
+    this.geminiSession.on("error", (err) => {
+      this.pendingTranscripts.push({
+        role: "model",
+        text: `[Error] ${err.message || "Gemini Live error"}`,
+        timestamp: Date.now()
+      });
+      this.broadcastWs({ type: "error", error: err.message });
+      this.notifyPollers();
+    });
     this.geminiSession.on("disconnected", (info) => {
+      if (info.code !== 1e3) {
+        this.pendingTranscripts.push({
+          role: "model",
+          text: `[Error] Disconnected from Gemini (${info.code}): ${info.reason || "Connection closed"}`,
+          timestamp: Date.now()
+        });
+      }
       this.broadcastWs({ type: "status", connected: false, reason: info.reason });
       this.notifyPollers();
     });

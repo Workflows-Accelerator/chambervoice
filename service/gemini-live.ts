@@ -84,8 +84,28 @@ export class GeminiLiveSession extends EventEmitter {
     this.ws.on('close', (code: number, reason: Buffer) => {
       const reasonStr = reason ? reason.toString('utf8') : 'Unknown';
       this.cleanup();
+
+      // Auto-fallback if the configured model is not supported for bidiGenerateContent
+      if (code === 1008 && reasonStr.includes('not supported for bidiGenerateContent')) {
+        const fallbackModel = 'models/gemini-2.5-flash-native-audio-latest';
+        if (this.options.model !== fallbackModel) {
+          const notice = `[Notice] Model ${this.options.model} is not supported for Live Bidi audio. Automatically switching to ${fallbackModel}.`;
+          this.emit('transcript', {
+            role: 'model',
+            text: notice,
+            timestamp: Date.now(),
+          } as TranscriptEvent);
+          this.options.model = fallbackModel;
+          this.emit('disconnected', { code, reason: reasonStr });
+          setTimeout(() => {
+            if (this.shouldReconnect) this.connect();
+          }, 600);
+          return;
+        }
+      }
+
       this.emit('disconnected', { code, reason: reasonStr });
-      if (this.shouldReconnect) {
+      if (this.shouldReconnect && code !== 1008 && code !== 1007) {
         this.scheduleReconnect();
       }
     });
