@@ -98,8 +98,10 @@ export {
 export { GeminiLiveSession } from './gemini-live.js';
 export { ChamberVoiceServer } from './server.js';
 export { ChamberVoiceLiveServer } from './live-server.js';
-export { LiveSessionTokens } from './live-session.js';
-export { renderLivePage } from './live-page.js';
+export { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from './live-session.js';
+export { renderLivePage, renderWebManifest } from './live-page.js';
+export { renderOrbScript, ORB_PALETTES } from './live-orb.js';
+export { renderAudioScript, renderCaptureWorkletSource, TARGET_RATE, OUTPUT_RATE } from './live-audio.js';
 export {
   ChamberVoiceLogger,
   getLogger,
@@ -125,6 +127,18 @@ export {
 } from './roster.js';
 export { ToolExecutor, UI_ACTIONS } from './tool-executor.js';
 export { resolveProjectDirectory } from './config.js';
+export { SessionReader } from './session-reader.js';
+export {
+  formatDurationHuman,
+  formatRelativeTime,
+  formatRunningSince,
+  formatLastActive,
+} from '../shared/duration.js';
+export { buildStartSessionRequest } from '../shared/session-request.js';
+export { formatTranscriptForClipboard } from '../shared/transcript-export.js';
+export { TaskboardReader, isTaskboardInstalled, buildLiveSystemPrompt, TASKBOARD_TOOL_DECLARATION, getToolDeclarations } from './taskboard.js';
+export { TOOL_DECLARATIONS } from './tools.js';
+export * from './cost.js';
 export * from './cost.js';
 
 // If executed directly, run the server

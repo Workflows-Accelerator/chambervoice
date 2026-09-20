@@ -2,9 +2,9 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 
-import { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from '../service/live-session.js';
-import { renderLivePage } from '../service/live-page.js';
-import { ChamberVoiceLiveServer } from '../service/live-server.js';
+import { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from '../service/main.js';
+import { renderLivePage } from '../service/main.js';
+import { ChamberVoiceLiveServer } from '../service/main.js';
 
 describe('LiveSessionTokens', () => {
   test('mints a high-entropy token', () => {

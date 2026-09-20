@@ -10,7 +10,7 @@ import {
   formatRelativeTime,
   formatRunningSince,
   formatLastActive,
-} from '../service/session-reader.js';
+} from '../service/main.js';
 
 test('formatDurationHuman and relative time formatters', () => {
   assert.equal(formatDurationHuman(0), 'just now');

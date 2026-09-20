@@ -1,2 +1,8 @@
 node_modules/
 .DS_Store
+
+# Compiled service modules. Only service/main.js is a real build output (the
+# manifest entry); per-module .js files shadow their .ts sources when esbuild
+# resolves a ./name.js import, which silently builds stale code.
+service/*.js
+!service/main.js

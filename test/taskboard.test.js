@@ -8,7 +8,7 @@ import {
   getToolDeclarations,
   buildLiveSystemPrompt,
   TaskboardReader,
-} from '../service/taskboard.js';
+} from '../service/main.js';
 
 test('Task Board Integration Isolation & Zero Token Overhead', async (t) => {
   await t.test('getToolDeclarations includes list_task_board_tasks only when enabled', () => {

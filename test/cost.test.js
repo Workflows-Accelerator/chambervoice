@@ -5,7 +5,7 @@ import {
   calculateLiveSessionCost,
   LiveCostTracker,
   formatUsd,
-} from '../service/cost.js';
+} from '../service/main.js';
 
 describe('Gemini Live Pricing & Cost Engine', () => {
   describe('Pricing schedule rates', () => {

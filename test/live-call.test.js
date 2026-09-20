@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { ChamberVoiceServer, GeminiLiveSession, ChamberVoiceLiveServer } from '../service/main.js';
-import { renderLivePage } from '../service/live-page.js';
+import { renderLivePage } from '../service/main.js';
 
 /**
  * Regression tests for the faults reported from a real call:
@@ -270,8 +270,8 @@ describe('Voice window contents', () => {
     assert.match(html, /id="btnHangUp"/);
   });
 
-  test('shows a transcript and a session list', () => {
-    assert.match(html, /id="transcriptBox"/);
+  test('shows captions and a session list', () => {
+    assert.match(html, /id="captions"/);
     assert.match(html, /id="sessionList"/);
   });
 
@@ -280,10 +280,10 @@ describe('Voice window contents', () => {
     assert.match(html, /window\.close/);
   });
 
-  test('uses the OpenChamber token palette', () => {
+  test('uses the call palette', () => {
     assert.match(html, /--surf-muted/);
     assert.match(html, /--txt-muted/);
-    assert.match(html, /status-badge/);
+    assert.match(html, /pill/);
   });
 
   test('plays output at 24kHz and captures at 16kHz', () => {
@@ -302,35 +302,51 @@ describe('Voice window contents', () => {
 
 describe('Voice window session display', () => {
   const page = renderLivePage({ token: 'x' });
-  const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = page.match(/<script>([\s\S]*?)<\/script>/g).join('\n');
 
-  test('renders idle duration, creation age and last outcome', () => {
+  test('renders session state, worktree and idle duration', () => {
     assert.match(page, /idleMs/);
-    assert.match(page, /createdAgoMs/);
-    assert.match(page, /outcome-completed/);
-    assert.match(page, /session-field-label/);
+    assert.match(page, /worktree/);
+    assert.match(page, /needs you/);
   });
 
-  test('shows the voice tool list', () => {
-    assert.match(page, /tool-chip/);
-    assert.match(page, /function renderTools/);
+  test('highlights blocked sessions', () => {
+    assert.match(page, /s-waiting-permission/);
+    assert.match(page, /s-waiting-question/);
   });
 
-  test('formats long idle as days without a zero-hour suffix', () => {
-    assert.ok(!/days \+ 'd ' \+ \(hours % 24\) \+ 'h'/.test(page), 'bad format must not return');
-    assert.match(page, /hours % 24 > 0/);
+  test('user speech renders as a user caption', () => {
+    assert.match(script, /caption ' \+ cls/);
+    assert.match(script, /msg\.data\.role === 'user'/);
   });
 
-  test('user speech renders as a user bubble', () => {
-    assert.match(script, /message-row ' \+ role/);
-    assert.match(script, /role === 'user'/);
+  test('mutes by toggling a state class on a circular button', () => {
+    assert.match(script, /btnMute\.classList\.toggle\('on', muted\)/);
   });
 
-  test('mutes with a prominent primary-coloured button', () => {
-    assert.match(script, /btnMute.className = muted \? 'btn btn-primary' : 'btn'/);
+  test('call controls are large enough to hit mid conversation', () => {
+    assert.match(page, /\.cbtn \{[\s\S]*?width: 64px; height: 64px;/);
   });
 
-  test('mute and hang up are large enough to hit mid conversation', () => {
-    assert.match(page, /padding: 9px 18px/);
+  test('keeps controls clear of the notch and home indicator', () => {
+    assert.match(page, /safe-area-inset-bottom/);
+    assert.match(page, /safe-area-inset-top/);
+  });
+
+  test('the orb is the stage centre piece', () => {
+    assert.match(page, /id="orb"/);
+    assert.match(page, /ChamberVoiceOrb\.create/);
+  });
+
+  test('the page is installable as a standalone app', () => {
+    assert.match(page, /manifest\+json/);
+    assert.match(page, /apple-mobile-web-app-capable/);
+    // The manifest itself is inline data, so verify its payload directly.
+    const manifest = JSON.parse(decodeURIComponent(
+      page.match(/manifest\+json,([^"]+)/)[1],
+    ));
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.orientation, 'portrait');
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length > 0);
   });
 });
