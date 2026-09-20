@@ -164,6 +164,7 @@ export class ChamberVoiceServer {
         });
         void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
           if (res.compacted && res.summary) {
+            this.allTranscriptEntries = res.verbatimEntries;
             this.geminiSession?.updateOptions({ compactedContext: res.summary });
             this.broadcastCompactionUpdate(res);
           }
@@ -454,6 +455,16 @@ export class ChamberVoiceServer {
       // A long standby must not grow without bound; the oldest alerts are the
       // least useful by the time the user wakes.
       if (this.pendingStandbyAlerts.length > 10) this.pendingStandbyAlerts.shift();
+
+      // Pre-connect Gemini in background while chime plays on client
+      if (this.geminiSession && !this.geminiSession.getConnected()) {
+        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+        if (apiKey) {
+          this.config.geminiApiKey = apiKey;
+          this.geminiSession.updateOptions({ apiKey });
+        }
+        this.geminiSession.connect();
+      }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
     }
@@ -627,6 +638,7 @@ export class ChamberVoiceServer {
             });
             void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
               if (res.compacted && res.summary) {
+                this.allTranscriptEntries = res.verbatimEntries;
                 this.geminiSession?.updateOptions({ compactedContext: res.summary });
                 this.broadcastCompactionUpdate(res);
               }
@@ -669,6 +681,7 @@ export class ChamberVoiceServer {
       // Compact in background if eligible
       void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
         if (res.compacted && res.summary) {
+          this.allTranscriptEntries = res.verbatimEntries;
           this.geminiSession?.updateOptions({
             compactedContext: res.summary,
           });

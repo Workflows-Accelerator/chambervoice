@@ -84,6 +84,11 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
     this._hangoverRemaining = 0;
     this._noiseFloor = 0.01;
 
+    // Buffer speech into ~150ms frames to prevent 375 postMessages/sec flood
+    this._chunkCapacity = Math.round(rate * 0.15);
+    this._chunkBuffer = new Float32Array(this._chunkCapacity);
+    this._chunkPos = 0;
+
     this.port.onmessage = (event) => {
       if (event.data && typeof event.data.muted === 'boolean') {
         this._muted = event.data.muted;
@@ -92,9 +97,27 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
           this._ringCount = 0;
           this._ringWritePos = 0;
           this._hangoverRemaining = 0;
+          this._chunkPos = 0;
         }
       }
     };
+  }
+
+  _flushChunk(rms) {
+    if (this._chunkPos > 0) {
+      const chunk = this._chunkBuffer.slice(0, this._chunkPos);
+      this.port.postMessage({ rms, muted: false, samples: chunk, isVoicing: true });
+      this._chunkPos = 0;
+    }
+  }
+
+  _appendChannel(channel, rms) {
+    for (let i = 0; i < channel.length; i++) {
+      this._chunkBuffer[this._chunkPos++] = channel[i];
+      if (this._chunkPos >= this._chunkCapacity) {
+        this._flushChunk(rms);
+      }
+    }
   }
 
   process(inputs) {
@@ -141,7 +164,7 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
           this._ringCount = 0;
         }
       }
-      this.port.postMessage({ rms, muted: false, samples: channel.slice(), isVoicing: true }, []);
+      this._appendChannel(channel, rms);
       return true;
     }
 
@@ -150,10 +173,11 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
       this._hangoverRemaining -= channel.length;
       if (this._hangoverRemaining > 0) {
         // In hangover period (short pause between words)
-        this.port.postMessage({ rms, muted: false, samples: channel.slice(), isVoicing: true }, []);
+        this._appendChannel(channel, rms);
         return true;
       }
-      // Hangover expired: return to silence
+      // Hangover expired: flush any pending audio and return to silence
+      this._flushChunk(rms);
       this._isVoicing = false;
       this._ringCount = 0;
       this._ringWritePos = 0;

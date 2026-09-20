@@ -983,7 +983,7 @@ export function renderLivePage(options: LivePageOptions): string {
   @media (min-width: 900px) and (min-height: 560px) {
     body { flex-direction: row; }
     .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-    .sheet {
+    #sheet {
       display: flex;
       position: static;
       width: 330px;
@@ -994,10 +994,32 @@ export function renderLivePage(options: LivePageOptions): string {
       height: 100%;
       animation: none;
     }
-    .sheet-grip { display: none; }
-    .sheet-close { display: none; }
-    .sheet-handle { display: none; }
-    .scrim { display: none; }
+    #sheet .sheet-grip { display: none; }
+    #sheet .sheet-close { display: none; }
+    #sheet .sheet-handle { display: none; }
+
+    #taskSheet, #costSheet {
+      position: fixed;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: min(440px, 90vw);
+      height: 100% !important;
+      max-height: none;
+      border-radius: 0;
+      border-left: 1px solid var(--border-col);
+      transform: translateX(100%);
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 100;
+      display: flex;
+    }
+    #taskSheet.open, #costSheet.open {
+      transform: translateX(0);
+    }
+    #taskSheet.open ~ .scrim, #costSheet.open ~ .scrim {
+      display: block;
+      z-index: 90;
+    }
     .orb-wrap { width: min(34vw, 300px); height: min(34vw, 300px); }
   }
 

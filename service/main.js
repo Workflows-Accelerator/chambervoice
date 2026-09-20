@@ -1925,6 +1925,11 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
     this._hangoverRemaining = 0;
     this._noiseFloor = 0.01;
 
+    // Buffer speech into ~150ms frames to prevent 375 postMessages/sec flood
+    this._chunkCapacity = Math.round(rate * 0.15);
+    this._chunkBuffer = new Float32Array(this._chunkCapacity);
+    this._chunkPos = 0;
+
     this.port.onmessage = (event) => {
       if (event.data && typeof event.data.muted === 'boolean') {
         this._muted = event.data.muted;
@@ -1933,9 +1938,27 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
           this._ringCount = 0;
           this._ringWritePos = 0;
           this._hangoverRemaining = 0;
+          this._chunkPos = 0;
         }
       }
     };
+  }
+
+  _flushChunk(rms) {
+    if (this._chunkPos > 0) {
+      const chunk = this._chunkBuffer.slice(0, this._chunkPos);
+      this.port.postMessage({ rms, muted: false, samples: chunk, isVoicing: true });
+      this._chunkPos = 0;
+    }
+  }
+
+  _appendChannel(channel, rms) {
+    for (let i = 0; i < channel.length; i++) {
+      this._chunkBuffer[this._chunkPos++] = channel[i];
+      if (this._chunkPos >= this._chunkCapacity) {
+        this._flushChunk(rms);
+      }
+    }
   }
 
   process(inputs) {
@@ -1982,7 +2005,7 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
           this._ringCount = 0;
         }
       }
-      this.port.postMessage({ rms, muted: false, samples: channel.slice(), isVoicing: true }, []);
+      this._appendChannel(channel, rms);
       return true;
     }
 
@@ -1991,10 +2014,11 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
       this._hangoverRemaining -= channel.length;
       if (this._hangoverRemaining > 0) {
         // In hangover period (short pause between words)
-        this.port.postMessage({ rms, muted: false, samples: channel.slice(), isVoicing: true }, []);
+        this._appendChannel(channel, rms);
         return true;
       }
-      // Hangover expired: return to silence
+      // Hangover expired: flush any pending audio and return to silence
+      this._flushChunk(rms);
       this._isVoicing = false;
       this._ringCount = 0;
       this._ringWritePos = 0;
@@ -3420,7 +3444,7 @@ function renderLivePage(options) {
   @media (min-width: 900px) and (min-height: 560px) {
     body { flex-direction: row; }
     .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-    .sheet {
+    #sheet {
       display: flex;
       position: static;
       width: 330px;
@@ -3431,10 +3455,32 @@ function renderLivePage(options) {
       height: 100%;
       animation: none;
     }
-    .sheet-grip { display: none; }
-    .sheet-close { display: none; }
-    .sheet-handle { display: none; }
-    .scrim { display: none; }
+    #sheet .sheet-grip { display: none; }
+    #sheet .sheet-close { display: none; }
+    #sheet .sheet-handle { display: none; }
+
+    #taskSheet, #costSheet {
+      position: fixed;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: min(440px, 90vw);
+      height: 100% !important;
+      max-height: none;
+      border-radius: 0;
+      border-left: 1px solid var(--border-col);
+      transform: translateX(100%);
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 100;
+      display: flex;
+    }
+    #taskSheet.open, #costSheet.open {
+      transform: translateX(0);
+    }
+    #taskSheet.open ~ .scrim, #costSheet.open ~ .scrim {
+      display: block;
+      z-index: 90;
+    }
     .orb-wrap { width: min(34vw, 300px); height: min(34vw, 300px); }
   }
 
@@ -7225,6 +7271,7 @@ var ChamberVoiceServer = class {
         });
         void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
           if (res.compacted && res.summary) {
+            this.allTranscriptEntries = res.verbatimEntries;
             this.geminiSession?.updateOptions({ compactedContext: res.summary });
             this.broadcastCompactionUpdate(res);
           }
@@ -7463,6 +7510,14 @@ var ChamberVoiceServer = class {
     if (this.clientStandby) {
       this.pendingStandbyAlerts.push(alertText);
       if (this.pendingStandbyAlerts.length > 10) this.pendingStandbyAlerts.shift();
+      if (this.geminiSession && !this.geminiSession.getConnected()) {
+        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+        if (apiKey) {
+          this.config.geminiApiKey = apiKey;
+          this.geminiSession.updateOptions({ apiKey });
+        }
+        this.geminiSession.connect();
+      }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
     }
@@ -7612,6 +7667,7 @@ var ChamberVoiceServer = class {
             });
             void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
               if (res.compacted && res.summary) {
+                this.allTranscriptEntries = res.verbatimEntries;
                 this.geminiSession?.updateOptions({ compactedContext: res.summary });
                 this.broadcastCompactionUpdate(res);
               }
@@ -7649,6 +7705,7 @@ var ChamberVoiceServer = class {
       this.standbyStartedAt = Date.now();
       void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
         if (res.compacted && res.summary) {
+          this.allTranscriptEntries = res.verbatimEntries;
           this.geminiSession?.updateOptions({
             compactedContext: res.summary
           });
