@@ -188,4 +188,10 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
     assert.ok(html.includes('function openCostSheet'), 'must define openCostSheet');
     assert.ok(html.includes('function closeCostSheet'), 'must define closeCostSheet');
   });
+
+  test('renderLivePage guards standby state so cold-disconnect does not end call or show error', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('msg.standby === true'), 'must check msg.standby on status messages');
+    assert.ok(html.includes("msg.reason !== 'Client requested disconnect'"), 'must not treat requested disconnect as error');
+  });
 });

@@ -404,7 +404,12 @@ export class ChamberVoiceServer {
       if (prev) {
         const prevActivity = prev.activity;
         const isFinished =
-          (prevActivity === 'busy' || prevActivity === 'running' || prevActivity === 'retrying') &&
+          (prevActivity === 'busy' ||
+            prevActivity === 'running' ||
+            prevActivity === 'retrying' ||
+            prevActivity === 'waiting-permission' ||
+            prevActivity === 'waiting-question' ||
+            prevActivity === 'working') &&
           currActivity === 'idle';
         const isQuestion =
           currActivity === 'waiting-question' &&
@@ -545,6 +550,13 @@ export class ChamberVoiceServer {
       }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
+    } else if (this.geminiSession && !this.geminiSession.getConnected()) {
+      this.geminiSession.sendProactivePrompt(alertText);
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.geminiSession.updateOptions({ apiKey });
+      }
+      this.geminiSession.connect();
     }
 
     // 3. Broadcast session alert event
@@ -568,13 +580,37 @@ export class ChamberVoiceServer {
     }
     if (!this.activeDirectory) return;
     try {
-      const [sessions, activityMap] = await Promise.all([
-        this.hostClient.listSessions(this.activeDirectory),
+      const [sessions, globalSessions, activityMap] = await Promise.all([
+        this.hostClient.listSessions(this.activeDirectory).catch(() => []),
+        this.hostClient.request<any[]>('GET', '/api/session').catch(() => []),
         this.hostClient.getSessionActivity(this.activeDirectory).catch(() => ({} as Record<string, any>)),
       ]);
 
+      const sessionMap = new Map<string, any>();
+      if (Array.isArray(globalSessions)) {
+        for (const s of globalSessions) {
+          if (s && s.id) {
+            sessionMap.set(String(s.id), {
+              id: String(s.id),
+              title: typeof s.title === 'string' && s.title.trim() ? s.title : String(s.id),
+              directory: typeof s.directory === 'string' ? s.directory : null,
+              createdAt: typeof s?.time?.created === 'number' ? s.time.created : null,
+              updatedAt: typeof s?.time?.updated === 'number' ? s.time.updated : null,
+            });
+          }
+        }
+      }
+      if (Array.isArray(sessions)) {
+        for (const s of sessions) {
+          if (s && s.id) {
+            sessionMap.set(s.id, s);
+          }
+        }
+      }
+
+      const allSessionsList = Array.from(sessionMap.values());
       const existingMap = new Map(this.latestSessions.map((s) => [s.id, s]));
-      const merged = sessions.map((s) => {
+      const merged = allSessionsList.map((s) => {
         const existing = existingMap.get(s.id);
         return {
           id: s.id,
@@ -1075,8 +1111,9 @@ export class ChamberVoiceServer {
           timestamp: Date.now(),
         });
       }
-      this.liveServer?.broadcast({ type: 'status', connected: false, reason: info.reason, standby: this.clientStandby });
-      this.broadcastWs({ type: 'status', connected: false, reason: info.reason, standby: this.clientStandby });
+      const broadcastReason = this.clientStandby ? 'standby' : info.reason;
+      this.liveServer?.broadcast({ type: 'status', connected: false, reason: broadcastReason, standby: this.clientStandby });
+      this.broadcastWs({ type: 'status', connected: false, reason: broadcastReason, standby: this.clientStandby });
       this.notifyPollers();
     });
 
@@ -1670,7 +1707,7 @@ export class ChamberVoiceServer {
   public startSessionMonitor(intervalMs = 5000): void {
     if (this.sessionMonitorTimer) return;
     this.sessionMonitorTimer = setInterval(() => {
-      const hasListener = this.geminiSession?.getConnected() || this.liveServer?.isLinked();
+      const hasListener = this.geminiSession?.getConnected() || this.liveServer?.isLinked() || this.clientStandby;
       if (hasListener) void this.pollSessionActivity();
     }, intervalMs);
     // The monitor must never hold the process open on its own.

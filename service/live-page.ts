@@ -2211,11 +2211,18 @@ export function renderLivePage(options: LivePageOptions): string {
           setStatus('connecting', 'Connecting...');
           setStage('Connecting to Gemini...', 'Holding call while Gemini connects');
         } else {
+          if (standby || msg.standby === true) {
+            orb.setStatus('paused');
+            setStatus('standby', 'Standby');
+            setStage('Standby', 'Waiting for a session to finish or need attention');
+            hideError();
+            return;
+          }
           orb.setStatus('paused');
           setStatus('', 'Disconnected');
           var detail = msg.error || msg.reason || 'Gemini disconnected';
           setStage('Call ended', detail);
-          if (msg.error || (msg.reason && msg.reason !== 'client ended' && msg.reason !== 'normal closure')) {
+          if (msg.error || (msg.reason && msg.reason !== 'client ended' && msg.reason !== 'normal closure' && msg.reason !== 'Client requested disconnect' && msg.reason !== 'standby')) {
             showError('Gemini disconnected', detail);
           }
           showReconnect(detail);

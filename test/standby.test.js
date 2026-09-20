@@ -161,4 +161,25 @@ describe('Server standby holds spoken alerts until wake', () => {
     assert.ok(hello.compaction, 'buildLiveHello must report compaction telemetry');
     assert.equal(typeof hello.compaction.standbySavedSeconds, 'number');
   });
+
+  test('notifies when session transitions from waiting-permission or waiting-question to idle', async () => {
+    sent.length = 0;
+    server.handleLiveLinkChange(true);
+    server.handleLiveControl('wake', {});
+
+    // Session was waiting for permission, now idle (completed)
+    server.checkSessionTransitions([{ id: 'sb_perm', title: 'Perm Task', activity: 'waiting-permission' }]);
+    server.checkSessionTransitions([{ id: 'sb_perm', title: 'Perm Task', activity: 'idle' }]);
+
+    // Wait for the 1500ms settling timer
+    await new Promise((r) => setTimeout(r, 1600));
+
+    assert.ok(sent.some((text) => text.includes('Perm Task') && text.includes('has finished working')), 'Must alert when session finishes after waiting-permission');
+  });
+
+  test('session monitor keeps polling while in standby even if Gemini is disconnected', async () => {
+    server.handleLiveControl('standby', {});
+    const hasListener = (server.geminiSession?.getConnected() || server.liveServer?.isLinked() || server.clientStandby) === true;
+    assert.equal(hasListener, true, 'hasListener must be true during standby');
+  });
 });

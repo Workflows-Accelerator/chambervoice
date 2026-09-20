@@ -4676,11 +4676,18 @@ function renderLivePage(options) {
           setStatus('connecting', 'Connecting...');
           setStage('Connecting to Gemini...', 'Holding call while Gemini connects');
         } else {
+          if (standby || msg.standby === true) {
+            orb.setStatus('paused');
+            setStatus('standby', 'Standby');
+            setStage('Standby', 'Waiting for a session to finish or need attention');
+            hideError();
+            return;
+          }
           orb.setStatus('paused');
           setStatus('', 'Disconnected');
           var detail = msg.error || msg.reason || 'Gemini disconnected';
           setStage('Call ended', detail);
-          if (msg.error || (msg.reason && msg.reason !== 'client ended' && msg.reason !== 'normal closure')) {
+          if (msg.error || (msg.reason && msg.reason !== 'client ended' && msg.reason !== 'normal closure' && msg.reason !== 'Client requested disconnect' && msg.reason !== 'standby')) {
             showError('Gemini disconnected', detail);
           }
           showReconnect(detail);
@@ -7549,7 +7556,7 @@ var ChamberVoiceServer = class {
       const currActivity = s.activity || "unknown";
       if (prev) {
         const prevActivity = prev.activity;
-        const isFinished = (prevActivity === "busy" || prevActivity === "running" || prevActivity === "retrying") && currActivity === "idle";
+        const isFinished = (prevActivity === "busy" || prevActivity === "running" || prevActivity === "retrying" || prevActivity === "waiting-permission" || prevActivity === "waiting-question" || prevActivity === "working") && currActivity === "idle";
         const isQuestion = currActivity === "waiting-question" && this.activeAlertedActivities.get(s.id) !== "waiting-question";
         const isPermission = currActivity === "waiting-permission" && this.activeAlertedActivities.get(s.id) !== "waiting-permission";
         const isError = currActivity === "retrying" && prevActivity !== "retrying";
@@ -7656,6 +7663,13 @@ var ChamberVoiceServer = class {
       }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
+    } else if (this.geminiSession && !this.geminiSession.getConnected()) {
+      this.geminiSession.sendProactivePrompt(alertText);
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.geminiSession.updateOptions({ apiKey });
+      }
+      this.geminiSession.connect();
     }
     this.liveServer?.broadcast({ type: "sessionAlert", sessionId, activity, alertText });
     this.broadcastWs({ type: "sessionAlert", sessionId, activity, alertText });
@@ -7676,12 +7690,35 @@ var ChamberVoiceServer = class {
     }
     if (!this.activeDirectory) return;
     try {
-      const [sessions, activityMap] = await Promise.all([
-        this.hostClient.listSessions(this.activeDirectory),
+      const [sessions, globalSessions, activityMap] = await Promise.all([
+        this.hostClient.listSessions(this.activeDirectory).catch(() => []),
+        this.hostClient.request("GET", "/api/session").catch(() => []),
         this.hostClient.getSessionActivity(this.activeDirectory).catch(() => ({}))
       ]);
+      const sessionMap = /* @__PURE__ */ new Map();
+      if (Array.isArray(globalSessions)) {
+        for (const s of globalSessions) {
+          if (s && s.id) {
+            sessionMap.set(String(s.id), {
+              id: String(s.id),
+              title: typeof s.title === "string" && s.title.trim() ? s.title : String(s.id),
+              directory: typeof s.directory === "string" ? s.directory : null,
+              createdAt: typeof s?.time?.created === "number" ? s.time.created : null,
+              updatedAt: typeof s?.time?.updated === "number" ? s.time.updated : null
+            });
+          }
+        }
+      }
+      if (Array.isArray(sessions)) {
+        for (const s of sessions) {
+          if (s && s.id) {
+            sessionMap.set(s.id, s);
+          }
+        }
+      }
+      const allSessionsList = Array.from(sessionMap.values());
       const existingMap = new Map(this.latestSessions.map((s) => [s.id, s]));
-      const merged = sessions.map((s) => {
+      const merged = allSessionsList.map((s) => {
         const existing = existingMap.get(s.id);
         return {
           id: s.id,
@@ -8100,8 +8137,9 @@ var ChamberVoiceServer = class {
           timestamp: Date.now()
         });
       }
-      this.liveServer?.broadcast({ type: "status", connected: false, reason: info.reason, standby: this.clientStandby });
-      this.broadcastWs({ type: "status", connected: false, reason: info.reason, standby: this.clientStandby });
+      const broadcastReason = this.clientStandby ? "standby" : info.reason;
+      this.liveServer?.broadcast({ type: "status", connected: false, reason: broadcastReason, standby: this.clientStandby });
+      this.broadcastWs({ type: "status", connected: false, reason: broadcastReason, standby: this.clientStandby });
       this.notifyPollers();
     });
     this.geminiSession.on("usage", (usageData) => {
@@ -8602,7 +8640,7 @@ var ChamberVoiceServer = class {
   startSessionMonitor(intervalMs = 5e3) {
     if (this.sessionMonitorTimer) return;
     this.sessionMonitorTimer = setInterval(() => {
-      const hasListener = this.geminiSession?.getConnected() || this.liveServer?.isLinked();
+      const hasListener = this.geminiSession?.getConnected() || this.liveServer?.isLinked() || this.clientStandby;
       if (hasListener) void this.pollSessionActivity();
     }, intervalMs);
     this.sessionMonitorTimer.unref?.();
