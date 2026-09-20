@@ -2754,7 +2754,35 @@ function renderLivePage(options) {
     padding: 16px 16px calc(var(--safe-bottom) + 18px);
   }
 
-  .control-row { display: flex; align-items: center; justify-content: center; gap: 26px; }
+  .control-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 20px;
+    width: 100%;
+  }
+
+  /* Pill actions for the stopped state. They are display:none until needed,
+     so they never occupy space in the active call row. */
+  .action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 13px 20px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surf-muted);
+    color: var(--txt);
+    cursor: pointer;
+    transition: transform 140ms ease, background 140ms ease, border-color 140ms ease;
+  }
+  .action-btn:active { transform: scale(0.96); }
+  .action-btn svg { width: 17px; height: 17px; }
+  .action-btn.primary { background: var(--prim); border-color: var(--prim); color: #fff; }
 
   /* 64px targets: a call control missed on a phone is a call dropped. */
   .cbtn {
@@ -2852,12 +2880,16 @@ function renderLivePage(options) {
     display: none;
     height: 75vh;
     height: 75dvh;
-    max-height: 85dvh;
+    max-height: 95dvh;
     flex-direction: column;
     padding-bottom: var(--safe-bottom);
     box-shadow: 0 -10px 40px rgba(0,0,0,0.5);
+    /* The height transition makes a snap point land smoothly; a finger drag
+       removes it so the sheet tracks the touch one-to-one. */
+    transition: height 240ms cubic-bezier(0.32, 0.72, 0, 1);
   }
   .sheet.open { display: flex; animation: sheetIn 280ms cubic-bezier(0.32, 0.72, 0, 1) forwards; }
+  .sheet.dragging { transition: none; }
 
   @keyframes sheetIn { from { transform: translateY(100%); } to { transform: none; } }
 
@@ -2866,12 +2898,17 @@ function renderLivePage(options) {
     background: var(--border);
     margin: 10px auto 4px;
     flex-shrink: 0;
+    /* The grip and header are the drag handles, so the browser must not
+       claim those touches for page scroll. */
+    touch-action: none;
+    cursor: grab;
   }
 
   .sheet-head {
     display: flex; align-items: center; justify-content: space-between;
     padding: 8px 18px 12px;
     flex-shrink: 0;
+    touch-action: none;
   }
   .sheet-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--txt-muted); }
   .sheet-close {
@@ -2892,22 +2929,51 @@ function renderLivePage(options) {
     display: flex; flex-direction: column; gap: 9px;
   }
 
-  .task-item {
-    padding: 13px 14px;
+  /* ---------- task cards (mirrors the GitHub Task Board) ---------- */
+
+  .task-card {
+    padding: 13px 14px 12px;
     border-radius: var(--rad);
     background: var(--surf-muted);
     border: 1px solid var(--border-subtle);
     border-left: 3px solid var(--prim);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: background 150ms ease, border-color 150ms ease;
   }
-  .task-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-  .task-title { font-size: 14px; font-weight: 600; min-width: 0; }
-  .task-num { font-size: 12px; font-weight: 700; color: var(--prim); font-family: var(--mono); flex-shrink: 0; }
-  .task-labels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  .task-label {
-    font-size: 11px; font-family: var(--mono);
-    padding: 2px 8px; border-radius: 999px;
-    background: var(--surf); border: 1px solid var(--border);
+  .task-card:hover { background: var(--surf); border-color: var(--border); }
+  .task-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .task-id-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .task-num { font-size: 11.5px; font-weight: 700; color: var(--prim); font-family: var(--mono); flex-shrink: 0; }
+  .task-repo {
+    font-size: 10.5px; font-family: var(--mono);
+    padding: 1px 8px; border-radius: 999px;
+    background: rgba(88, 166, 255, 0.12);
+    color: #58a6ff;
+    border: 1px solid rgba(88, 166, 255, 0.28);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .task-state {
+    font-size: 10px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.05em;
+    padding: 2px 8px; border-radius: 999px; flex-shrink: 0;
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--succ);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+  }
+  .task-state.closed {
+    background: rgba(148, 163, 184, 0.12);
     color: var(--txt-muted);
+    border-color: var(--border);
+  }
+  .task-title { font-size: 14px; font-weight: 600; line-height: 1.35; word-break: break-word; }
+  .task-labels { display: flex; flex-wrap: wrap; gap: 6px; }
+  .task-label {
+    font-size: 10.5px; font-weight: 600;
+    padding: 2px 9px; border-radius: 999px;
+    font-family: var(--mono);
+    /* background / colour / border are set inline per label colour */
   }
 
   .session {
@@ -3052,7 +3118,6 @@ function renderLivePage(options) {
       <div class="stage-text">
         <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
         <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
-        <button id="btnReconnect" class="btn-reconnect" type="button" style="display:none;">Start Voice Session</button>
       </div>
     </div>
 
@@ -3101,7 +3166,7 @@ function renderLivePage(options) {
         <span class="cbtn-label" id="muteLabel">Mute</span>
       </div>
 
-      <div class="cbtn-cell">
+      <div class="cbtn-cell" id="hangCell">
         <button class="cbtn hang" id="btnHangUp" type="button" disabled aria-label="End call">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
@@ -3111,14 +3176,21 @@ function renderLivePage(options) {
         <span class="cbtn-label">End</span>
       </div>
 
-      <div class="cbtn-cell">
-        <button class="cbtn warn" id="btnStopAudio" type="button" style="visibility:hidden;" aria-label="Stop assistant audio">
-          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
-            <rect x="6" y="6" width="12" height="12" rx="2"/>
-          </svg>
-        </button>
-        <span class="cbtn-label" id="stopLabel" style="visibility:hidden;">Stop</span>
-      </div>
+      <button class="action-btn" id="btnReset" type="button" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 2v6h6"/>
+          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L3 8"/>
+        </svg>
+        Reset Conversation
+      </button>
+      <button class="action-btn primary" id="btnResume" type="button" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+          <path d="M23 1l-9 9"/>
+          <path d="M17 1h6v6"/>
+        </svg>
+        Resume Call
+      </button>
     </div>
   </div>
 </div>
@@ -3181,15 +3253,16 @@ function renderLivePage(options) {
   var sessionCount = document.getElementById('sessionCount');
   var btnMute = document.getElementById('btnMute');
   var muteLabel = document.getElementById('muteLabel');
+  var muteCell = document.getElementById('muteCell');
   var btnHangUp = document.getElementById('btnHangUp');
-  var btnStopAudio = document.getElementById('btnStopAudio');
-  var stopLabel = document.getElementById('stopLabel');
+  var hangCell = document.getElementById('hangCell');
+  var btnReset = document.getElementById('btnReset');
+  var btnResume = document.getElementById('btnResume');
   var sheet = document.getElementById('sheet');
   var scrim = document.getElementById('scrim');
   var noticeEl = document.getElementById('notice');
 
   var projectSelect = document.getElementById('projectSelect');
-  var btnReconnect = document.getElementById('btnReconnect');
   var btnCloseWindow = document.getElementById('btnCloseWindow');
   var authModal = document.getElementById('authModal');
   var authPassword = document.getElementById('authPassword');
@@ -3239,6 +3312,28 @@ function renderLivePage(options) {
   function setStage(state, hint) {
     voiceState.textContent = state;
     if (hint !== undefined) voiceHint.textContent = hint;
+  }
+
+  /**
+   * The call row holds two mutually exclusive sets: the live call controls
+   * (mute / end) while connected, and the stopped actions (reset / resume)
+   * after a call ends. Only one set is display:flex at a time, so the row
+   * always has exactly the visible children it centres.
+   */
+  function setCallControls(mode) {
+    var active = mode !== 'stopped';
+    if (muteCell) muteCell.style.display = active ? 'flex' : 'none';
+    if (hangCell) hangCell.style.display = active ? 'flex' : 'none';
+    if (btnReset) btnReset.style.display = active ? 'none' : 'inline-flex';
+    if (btnResume) btnResume.style.display = active ? 'none' : 'inline-flex';
+  }
+
+  /** Wipe the on-screen conversation so a fresh call starts visually clean. */
+  function resetTranscript() {
+    turns = {};
+    captions.innerHTML = '';
+    captions.scrollTop = 0;
+    document.body.classList.remove('has-captions');
   }
 
   function copyText(text, onCopied) {
@@ -3450,6 +3545,7 @@ function renderLivePage(options) {
 
   function openSheet() {
     closeTaskSheet();
+    sheet.style.height = '';
     sheet.classList.add('open');
     scrim.classList.add('open');
   }
@@ -3462,7 +3558,10 @@ function renderLivePage(options) {
 
   function openTaskSheet() {
     closeSheet();
-    if (taskSheet) taskSheet.classList.add('open');
+    if (taskSheet) {
+      taskSheet.style.height = '';
+      taskSheet.classList.add('open');
+    }
     scrim.classList.add('open');
     loadTasks();
   }
@@ -3488,6 +3587,104 @@ function renderLivePage(options) {
     closeTaskSheet();
   });
 
+  // ---------- sheet drag (touch) ----------
+
+  // Three snap heights. 75dvh is the CSS default, so an un-dragged sheet
+  // lands exactly where it always did; 35 is a glance and 95 is full.
+  var SHEET_SNAPS = ['35dvh', '75dvh', '95dvh'];
+
+  function attachSheetDrag(el) {
+    if (!el) return;
+    var grip = el.querySelector('.sheet-grip');
+    var head = el.querySelector('.sheet-head');
+    var startY = 0;
+    var startH = 0;
+    var lastY = 0;
+    var lastT = 0;
+    var velocity = 0;
+    var dragging = false;
+
+    function onStart(e) {
+      if (!el.classList.contains('open')) return;
+      // Let the Done button receive its own tap.
+      if (e.target && e.target.closest && e.target.closest('button')) return;
+      var t = e.touches && e.touches[0];
+      if (!t) return;
+      dragging = true;
+      startY = t.clientY;
+      lastY = t.clientY;
+      lastT = Date.now();
+      velocity = 0;
+      startH = el.getBoundingClientRect().height;
+      el.classList.add('dragging');
+      el.style.height = startH + 'px';
+    }
+
+    function onMove(e) {
+      if (!dragging) return;
+      var t = e.touches && e.touches[0];
+      if (!t) return;
+      var next = startH + (startY - t.clientY);
+      var max = window.innerHeight;
+      if (next < 90) next = 90;
+      if (next > max) next = max;
+      el.style.height = next + 'px';
+      var now = Date.now();
+      var dt = now - lastT;
+      if (dt > 0) velocity = (lastY - t.clientY) / dt;
+      lastY = t.clientY;
+      lastT = now;
+      if (e.cancelable) e.preventDefault();
+    }
+
+    function onEnd() {
+      if (!dragging) return;
+      dragging = false;
+      el.classList.remove('dragging');
+      var vh = window.innerHeight / 100;
+      var current = el.getBoundingClientRect().height / vh;
+      // A deliberate downward flick below the compact point dismisses.
+      if (current < 25 && velocity < -0.35) {
+        el.style.height = '';
+        if (el === taskSheet) closeTaskSheet(); else closeSheet();
+        return;
+      }
+      var projected = current + velocity * 90;
+      var snap = SHEET_SNAPS[1];
+      var best = Infinity;
+      for (var i = 0; i < SHEET_SNAPS.length; i++) {
+        var d = Math.abs(parseFloat(SHEET_SNAPS[i]) - projected);
+        if (d < best) { best = d; snap = SHEET_SNAPS[i]; }
+      }
+      el.style.height = snap;
+    }
+
+    function onDoubleTap(e) {
+      if (e.target && e.target.closest && e.target.closest('button')) return;
+      var vh = window.innerHeight / 100;
+      var current = el.getBoundingClientRect().height / vh;
+      var idx = 0;
+      for (var i = 0; i < SHEET_SNAPS.length; i++) {
+        if (parseFloat(SHEET_SNAPS[i]) <= current + 2) idx = i;
+      }
+      el.style.height = SHEET_SNAPS[(idx + 1) % SHEET_SNAPS.length];
+    }
+
+    var handles = grip ? [grip, head] : [head];
+    for (var h = 0; h < handles.length; h++) {
+      var node = handles[h];
+      if (!node) continue;
+      node.addEventListener('touchstart', onStart, { passive: true });
+      node.addEventListener('touchmove', onMove, { passive: false });
+      node.addEventListener('touchend', onEnd);
+      node.addEventListener('touchcancel', onEnd);
+      node.addEventListener('dblclick', onDoubleTap);
+    }
+  }
+
+  attachSheetDrag(sheet);
+  attachSheetDrag(taskSheet);
+
   function loadTasks() {
     if (!taskList) return;
     taskList.innerHTML = '<div class="empty">Loading tasks...</div>';
@@ -3500,6 +3697,51 @@ function renderLivePage(options) {
       .catch(function (err) {
         taskList.innerHTML = '<div class="empty">Unable to load tasks: ' + (err.message || 'Error') + '</div>';
       });
+  }
+
+  // /live/tasks ships label names, not GitHub colours, so the labels people
+  // actually use are mapped, and a hash keeps unknown labels distinct instead
+  // of all sharing one grey.
+  var TASK_LABEL_COLORS = {
+    bug: '#f85149',
+    critical: '#f85149',
+    urgent: '#f85149',
+    'priority:critical': '#f85149',
+    feature: '#58a6ff',
+    enhancement: '#58a6ff',
+    'priority:high': '#f0883e',
+    high: '#f0883e',
+    'priority:medium': '#d29922',
+    priority: '#d29922',
+    good: '#3fb950',
+    documentation: '#3fb950',
+    docs: '#3fb950',
+    question: '#a371f7',
+    design: '#db61a2',
+    frontend: '#39c5cf'
+  };
+  var TASK_FALLBACK_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#db61a2', '#39c5cf'];
+
+  function taskLabelColor(name) {
+    var key = String(name || '').toLowerCase().trim();
+    if (TASK_LABEL_COLORS[key]) return TASK_LABEL_COLORS[key];
+    var hash = 0;
+    for (var i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    return TASK_FALLBACK_COLORS[hash % TASK_FALLBACK_COLORS.length];
+  }
+
+  function taskLabelName(label) {
+    if (!label) return '';
+    return typeof label === 'string' ? label : (label.name || '');
+  }
+
+  function taskLabelHex(label) {
+    if (label && typeof label === 'object' && label.color) {
+      var raw = String(label.color).replace('#', '').trim();
+      if (/^[0-9a-fA-F]{6}$/.test(raw)) return '#' + raw;
+      if (/^[0-9a-fA-F]{3}$/.test(raw)) return '#' + raw;
+    }
+    return taskLabelColor(taskLabelName(label));
   }
 
   function renderTasks(tasks, repo) {
@@ -3519,37 +3761,60 @@ function renderLivePage(options) {
 
     for (var i = 0; i < tasks.length; i++) {
       var t = tasks[i];
-      var item = document.createElement('div');
-      item.className = 'task-item';
+      var card = document.createElement('div');
+      card.className = 'task-card';
 
       var top = document.createElement('div');
-      top.className = 'task-top';
+      top.className = 'task-card-top';
 
-      var title = document.createElement('div');
-      title.className = 'task-title';
-      title.textContent = t.title;
+      var idWrap = document.createElement('div');
+      idWrap.className = 'task-id-wrap';
 
       var num = document.createElement('span');
       num.className = 'task-num';
       num.textContent = '#' + t.number;
+      idWrap.appendChild(num);
 
-      top.appendChild(title);
-      top.appendChild(num);
-      item.appendChild(top);
+      if (repo) {
+        var repoTag = document.createElement('span');
+        repoTag.className = 'task-repo';
+        repoTag.textContent = repo;
+        idWrap.appendChild(repoTag);
+      }
+
+      var state = document.createElement('span');
+      var isClosed = String(t.state || '').toLowerCase() === 'closed';
+      state.className = 'task-state' + (isClosed ? ' closed' : '');
+      state.textContent = isClosed ? 'CLOSED' : 'OPEN';
+
+      top.appendChild(idWrap);
+      top.appendChild(state);
+      card.appendChild(top);
+
+      var title = document.createElement('div');
+      title.className = 'task-title';
+      title.textContent = t.title;
+      card.appendChild(title);
 
       if (Array.isArray(t.labels) && t.labels.length) {
         var labelsWrap = document.createElement('div');
         labelsWrap.className = 'task-labels';
         for (var j = 0; j < t.labels.length; j++) {
-          var tag = document.createElement('span');
-          tag.className = 'task-label';
-          tag.textContent = t.labels[j];
-          labelsWrap.appendChild(tag);
+          var name = taskLabelName(t.labels[j]);
+          if (!name) continue;
+          var hex = taskLabelHex(t.labels[j]);
+          var chip = document.createElement('span');
+          chip.className = 'task-label';
+          chip.textContent = name;
+          chip.style.background = hex + '22';
+          chip.style.color = hex;
+          chip.style.border = '1px solid ' + hex + '55';
+          labelsWrap.appendChild(chip);
         }
-        item.appendChild(labelsWrap);
+        if (labelsWrap.children.length) card.appendChild(labelsWrap);
       }
 
-      taskList.appendChild(item);
+      taskList.appendChild(card);
     }
   }
 
@@ -3571,15 +3836,11 @@ function renderLivePage(options) {
       if (isPlaying) {
         orb.setSpeaker('model');
         orb.setVolume(0.55);
-        btnStopAudio.style.visibility = 'visible';
-        stopLabel.style.visibility = 'visible';
         setStatus('speaking', 'Speaking');
         setStage('Speaking', 'Interrupt any time by talking');
       } else {
         orb.setSpeaker('none');
         orb.setVolume(0);
-        btnStopAudio.style.visibility = 'hidden';
-        stopLabel.style.visibility = 'hidden';
         if (stopped) return;
         if (muted) {
           setStatus('muted', 'Muted');
@@ -3625,7 +3886,7 @@ function renderLivePage(options) {
     ws.onopen = function () {
       btnMute.disabled = false;
       btnHangUp.disabled = false;
-      if (btnReconnect) btnReconnect.style.display = 'none';
+      setCallControls('active');
       if (!audio.isUsingWorklet()) {
         notify('This browser uses the older audio path. Keep the page open during the call.', 'warn');
       }
@@ -3639,6 +3900,7 @@ function renderLivePage(options) {
       if (msg.type === 'ready') {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
         if (msg.cost) updateCost(msg.cost);
+        setCallControls('active');
         if (msg.connected) {
           orb.setStatus('connected');
           setStatus('live', 'Listening');
@@ -3696,7 +3958,7 @@ function renderLivePage(options) {
       if (stopped) return;
       orb.setStatus('paused');
       setStatus('', 'Disconnected');
-      setStage('Call ended', event.reason || 'Tap Reconnect Voice to start again');
+      setStage('Call ended', event.reason || 'Tap Resume Call to start again');
       teardown();
       showReconnect(event.reason);
     };
@@ -3723,16 +3985,12 @@ function renderLivePage(options) {
     }
     btnMute.disabled = true;
     btnHangUp.disabled = true;
-    btnStopAudio.style.visibility = 'hidden';
-    stopLabel.style.visibility = 'hidden';
+    setCallControls('stopped');
   }
 
   function showReconnect(reason) {
-    if (btnReconnect) {
-      btnReconnect.style.display = 'inline-block';
-      btnReconnect.textContent = 'Reconnect Voice';
-    }
-    setStage('Call ended', reason || 'Tap Reconnect Voice to start again');
+    setCallControls('stopped');
+    setStage('Call ended', reason || 'Tap Resume Call to start again');
   }
 
   function endCall(reason) {
@@ -3782,14 +4040,25 @@ function renderLivePage(options) {
     });
   }
 
-  if (btnReconnect) {
-    btnReconnect.addEventListener('click', function () {
-      btnReconnect.style.display = 'none';
+  if (btnResume) {
+    btnResume.addEventListener('click', function () {
+      hideError();
+      reconnectCall();
+    });
+  }
+
+  if (btnReset) {
+    btnReset.addEventListener('click', function () {
+      resetTranscript();
+      hideError();
+      teardown();
+      notify('Conversation reset');
       reconnectCall();
     });
   }
 
   function reconnectCall() {
+    setCallControls('active');
     var savedAuth = localStorage.getItem('chambervoice_password');
     var audioPromise = audio.start();
 
@@ -3878,8 +4147,7 @@ function renderLivePage(options) {
     audio.setMuted(muted);
     btnMute.classList.toggle('muted-active', muted);
     btnMute.classList.toggle('on', muted);
-    var cell = document.getElementById('muteCell');
-    if (cell) cell.classList.toggle('is-muted', muted);
+    if (muteCell) muteCell.classList.toggle('is-muted', muted);
     muteLabel.textContent = muted ? 'Muted' : 'Mute';
     btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
     send({ type: 'control', action: 'mute', payload: { muted: muted } });
@@ -3887,11 +4155,6 @@ function renderLivePage(options) {
       if (muted) { setStatus('muted', 'Muted'); setStage('Muted', 'Tap the microphone to speak again'); }
       else { setStatus('live', 'Listening'); setStage('Listening', 'Say what you need'); }
     }
-  });
-
-  btnStopAudio.addEventListener('click', function () {
-    audio.stopPlayback();
-    send({ type: 'control', action: 'interrupt' });
   });
 
   btnHangUp.addEventListener('click', function () {
@@ -3903,6 +4166,10 @@ function renderLivePage(options) {
     send({ type: 'control', action: 'disconnect' });
     teardown();
   });
+
+  // Until a call is live, the row shows the live controls disabled. A failed
+  // connection flips it to the reset/resume pair.
+  setCallControls('active');
 
   if (NEEDS_AUTH || !TOKEN) {
     var stored = localStorage.getItem('chambervoice_password');
@@ -3922,11 +4189,8 @@ function renderLivePage(options) {
             openSocket();
           }).catch(function () {
             setStatus('error', 'Microphone standby');
-            setStage('Ready to connect', 'Tap Start Voice Session to allow microphone');
-            if (btnReconnect) {
-              btnReconnect.style.display = 'inline-block';
-              btnReconnect.textContent = 'Start Voice Session';
-            }
+            setStage('Ready to connect', 'Tap Resume Call and allow microphone access');
+            setCallControls('stopped');
           });
         } else {
           showAuthModal();
@@ -3943,12 +4207,9 @@ function renderLivePage(options) {
       var name = (err && err.name) || (err && err.message) || 'Error';
       orb.setStatus('paused');
       setStatus('error', 'Blocked');
-      if (btnReconnect) {
-        btnReconnect.style.display = 'inline-block';
-        btnReconnect.textContent = 'Start Voice Session';
-      }
+      setCallControls('stopped');
       if (name === 'NotAllowedError') {
-        setStage('Microphone blocked', 'Tap Start Voice Session and allow microphone access');
+        setStage('Microphone blocked', 'Tap Resume Call and allow microphone access');
       } else if (name === 'NotFoundError') {
         setStage('No microphone', 'This device has no microphone available');
       } else if (name === 'NO_MEDIA_DEVICES') {

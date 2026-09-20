@@ -37,10 +37,10 @@ describe('PWA & Live Voice Enhancements', () => {
     assert.equal(manifest.display, 'standalone');
   });
 
-  test('renderLivePage includes project selector, reconnect button, taskboard link, and close button', () => {
+  test('renderLivePage includes project selector, resume control, taskboard link, and close button', () => {
     const html = renderLivePage({ token: 'test-token' });
     assert.ok(html.includes('projectSelect'), 'HTML should contain project selector');
-    assert.ok(html.includes('btnReconnect'), 'HTML should contain reconnect button');
+    assert.ok(html.includes('btnResume'), 'HTML should contain resume call control');
     assert.ok(html.includes('linkTaskboard'), 'HTML should contain taskboard link');
     assert.ok(html.includes('btnCloseWindow'), 'HTML should contain close window button');
   });
@@ -131,5 +131,48 @@ describe('PWA & Live Voice Enhancements', () => {
     assert.ok(html.includes('id="btnDismissError"'), 'HTML must contain dismiss error button');
     assert.ok(html.includes('.error-card {'), 'CSS must define error-card layout');
     assert.ok(html.includes('.error-card.visible'), 'CSS must define visible state for error-card');
+  });
+});
+
+describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
+  test('control row drops the ghost Stop button and stays centered', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(!html.includes('btnStopAudio'), 'Stop button must be removed entirely');
+    assert.ok(!html.includes('stopLabel'), 'Stop label must be removed entirely');
+    assert.match(html, /\.control-row\s*\{[^}]*justify-content:\s*center/, '.control-row must center its visible children');
+  });
+
+  test('renderLivePage includes Reset Conversation and Resume Call controls', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('id="btnReset"'), 'HTML must contain reset button');
+    assert.ok(html.includes('id="btnResume"'), 'HTML must contain resume button');
+    assert.ok(html.includes('Reset Conversation'), 'Reset button must be labelled');
+    assert.ok(html.includes('Resume Call'), 'Resume button must be labelled');
+  });
+
+  test('renderLivePage reset control clears the transcript and reconnects fresh', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('function resetTranscript'), 'must define resetTranscript');
+    assert.ok(html.includes("btnReset.addEventListener"), 'reset button needs a click handler');
+    assert.ok(html.includes('setCallControls'), 'controls must switch between active and stopped states');
+  });
+
+  test('renderLivePage keeps full-height sheet and adds touch snap gestures', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('height: 75vh') || html.includes('height: 75dvh'), 'Sheet must keep an explicit default height');
+    assert.ok(html.includes('35dvh'), 'must define a compact snap point');
+    assert.ok(html.includes('95dvh'), 'must define an expanded snap point');
+    assert.ok(html.includes("addEventListener('touchstart'"), 'must listen for touchstart');
+    assert.ok(html.includes("addEventListener('touchmove'"), 'must listen for touchmove');
+    assert.ok(html.includes("addEventListener('touchend'"), 'must listen for touchend');
+  });
+
+  test('renderLivePage styles rich task cards with repo, state, and colored labels', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('.task-card'), 'task card container must be styled');
+    assert.ok(html.includes('.task-repo'), 'repo tag must be styled');
+    assert.ok(html.includes('.task-state'), 'state pill must be styled');
+    assert.ok(html.includes('.task-label'), 'label chip must be styled');
+    assert.ok(html.includes('function taskLabelColor'), 'label colors must be derived client-side');
   });
 });

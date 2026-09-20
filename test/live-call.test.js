@@ -264,10 +264,13 @@ describe('Voice window contents', () => {
     assert.match(html, /echoCancellation/);
   });
 
-  test('offers mute, stop audio and hang up', () => {
+  test('offers mute, hang up, and stopped-state reset/resume controls', () => {
     assert.match(html, /id="btnMute"/);
-    assert.match(html, /id="btnStopAudio"/);
     assert.match(html, /id="btnHangUp"/);
+    assert.match(html, /id="btnReset"/);
+    assert.match(html, /id="btnResume"/);
+    // Speaking already interrupts, so the conditional Stop button is gone.
+    assert.ok(!/id="btnStopAudio"/.test(html), 'Stop button must be removed');
   });
 
   test('shows captions and a session list', () => {
