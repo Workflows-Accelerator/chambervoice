@@ -280,6 +280,29 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
       required: ['session_id'],
     },
   },
+  {
+    name: 'enter_standby',
+    description:
+      'Put the voice call into standby: the microphone stops listening, so room speech and side conversations trigger nothing, while the call stays connected. Use this when the developer is finished for now and wants to wait for running sessions. A session finishing, asking a question, needing permission, or erroring wakes the call automatically. Prefer this over hanging up while work is still running.',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: {
+          type: 'string',
+          description: 'Short note on why the call is going idle, shown to the developer.',
+        },
+      },
+    },
+  },
+  {
+    name: 'resume_standby',
+    description:
+      'Leave standby and start listening to the developer again. Only needed to come back before a session event wakes the call.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
 ];
 
 export interface PendingToolExecution {

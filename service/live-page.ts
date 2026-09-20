@@ -629,6 +629,7 @@ export function renderLivePage(options: LivePageOptions): string {
   .cbtn.on { background: var(--txt); color: var(--bg); border-color: var(--txt); }
   .cbtn.hang { background: var(--err); border-color: var(--err); color: #fff; }
   .cbtn.warn { background: var(--warn); border-color: var(--warn); color: #1a1205; }
+  .cbtn.go { background: var(--succ); border-color: var(--succ); color: #04231a; }
   .cbtn .mic-slash { display: none; }
   .cbtn.muted-active {
     background: rgba(245, 158, 11, 0.18) !important;
@@ -1003,6 +1004,26 @@ export function renderLivePage(options: LivePageOptions): string {
         <span class="cbtn-label">End</span>
       </div>
 
+      <div class="cbtn-cell" id="standbyCell">
+        <button class="cbtn" id="btnStandby" type="button" aria-label="Enter standby">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">Standby</span>
+      </div>
+
+      <div class="cbtn-cell" id="wakeCell" style="display:none;">
+        <button class="cbtn go" id="btnWake" type="button" aria-label="Wake the call">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">Wake</span>
+      </div>
+
       <button class="action-btn" id="btnReset" type="button" style="display:none;">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 2v6h6"/>
@@ -1083,6 +1104,10 @@ export function renderLivePage(options: LivePageOptions): string {
   var muteCell = document.getElementById('muteCell');
   var btnHangUp = document.getElementById('btnHangUp');
   var hangCell = document.getElementById('hangCell');
+  var standbyCell = document.getElementById('standbyCell');
+  var btnStandby = document.getElementById('btnStandby');
+  var wakeCell = document.getElementById('wakeCell');
+  var btnWake = document.getElementById('btnWake');
   var btnReset = document.getElementById('btnReset');
   var btnResume = document.getElementById('btnResume');
   var sheet = document.getElementById('sheet');
@@ -1122,6 +1147,7 @@ export function renderLivePage(options: LivePageOptions): string {
   var ws = null;
   var muted = false;
   var stopped = false;
+  var standby = false;
   var speaking = false;
   var turns = {};
   var noticeTimer = null;
@@ -1148,11 +1174,15 @@ export function renderLivePage(options: LivePageOptions): string {
    * always has exactly the visible children it centres.
    */
   function setCallControls(mode) {
-    var active = mode !== 'stopped';
+    var active = mode === 'active';
+    var sleeping = mode === 'standby';
+    var stoppedMode = mode === 'stopped';
     if (muteCell) muteCell.style.display = active ? 'flex' : 'none';
-    if (hangCell) hangCell.style.display = active ? 'flex' : 'none';
-    if (btnReset) btnReset.style.display = active ? 'none' : 'inline-flex';
-    if (btnResume) btnResume.style.display = active ? 'none' : 'inline-flex';
+    if (hangCell) hangCell.style.display = (active || sleeping) ? 'flex' : 'none';
+    if (standbyCell) standbyCell.style.display = active ? 'flex' : 'none';
+    if (wakeCell) wakeCell.style.display = sleeping ? 'flex' : 'none';
+    if (btnReset) btnReset.style.display = stoppedMode ? 'inline-flex' : 'none';
+    if (btnResume) btnResume.style.display = stoppedMode ? 'inline-flex' : 'none';
   }
 
   /** Wipe the on-screen conversation so a fresh call starts visually clean. */
@@ -1161,6 +1191,54 @@ export function renderLivePage(options: LivePageOptions): string {
     captions.innerHTML = '';
     captions.scrollTop = 0;
     document.body.classList.remove('has-captions');
+  }
+
+  function setMuteVisual(isMuted) {
+    if (btnMute) {
+      btnMute.classList.toggle('muted-active', isMuted);
+      btnMute.classList.toggle('on', isMuted);
+    }
+    if (muteCell) muteCell.classList.toggle('is-muted', isMuted);
+    if (muteLabel) muteLabel.textContent = isMuted ? 'Muted' : 'Mute';
+  }
+
+  /**
+   * Standby keeps the call connected but mutes the microphone, so room speech
+   * and side conversations trigger nothing. The server holds spoken alerts
+   * until wakeFromStandby reports the chime has played, so the agent never
+   * talks over the cue.
+   */
+  function enterStandby(reason) {
+    if (standby || stopped) return;
+    standby = true;
+    muted = true;
+    audio.setMuted(true);
+    setMuteVisual(true);
+    orb.setStatus('paused');
+    setStatus('standby', 'Standby');
+    setStage('Standby', reason || 'Waiting for a session to finish or need attention');
+    setCallControls('standby');
+    send({ type: 'control', action: 'standby' });
+  }
+
+  function wakeFromStandby(source) {
+    if (!standby) return;
+    standby = false;
+    setStage('Waking up...', '');
+    var finish = function () {
+      if (stopped) return;
+      muted = false;
+      audio.setMuted(false);
+      setMuteVisual(false);
+      orb.setStatus('connected');
+      setStatus('live', 'Listening');
+      setStage('Listening', 'Say what you need');
+      setCallControls('active');
+      send({ type: 'control', action: 'wake' });
+      if (source === 'alert') notify('A session needs attention');
+    };
+    if (typeof audio.playWakeChime === 'function') audio.playWakeChime(finish);
+    else finish();
   }
 
   function copyText(text, onCopied) {
@@ -1748,6 +1826,17 @@ export function renderLivePage(options: LivePageOptions): string {
         return;
       }
       if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
+      if (msg.type === 'sessionAlert') {
+        // A session finished or needs attention: wake first, so the chime
+        // plays and the mic comes back before the agent starts talking.
+        if (standby) wakeFromStandby('alert');
+        return;
+      }
+      if (msg.type === 'control') {
+        if (msg.action === 'standby') enterStandby((msg.payload && msg.payload.reason) || '');
+        else if (msg.action === 'wake') wakeFromStandby('agent');
+        return;
+      }
       if (msg.type === 'status') {
         if (msg.connected === true) {
           orb.setStatus('connected');
@@ -1813,6 +1902,9 @@ export function renderLivePage(options: LivePageOptions): string {
     }
     btnMute.disabled = true;
     btnHangUp.disabled = true;
+    standby = false;
+    muted = false;
+    setMuteVisual(false);
     setCallControls('stopped');
   }
 
@@ -1973,10 +2065,7 @@ export function renderLivePage(options: LivePageOptions): string {
   btnMute.addEventListener('click', function () {
     muted = !muted;
     audio.setMuted(muted);
-    btnMute.classList.toggle('muted-active', muted);
-    btnMute.classList.toggle('on', muted);
-    if (muteCell) muteCell.classList.toggle('is-muted', muted);
-    muteLabel.textContent = muted ? 'Muted' : 'Mute';
+    setMuteVisual(muted);
     btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
     send({ type: 'control', action: 'mute', payload: { muted: muted } });
     if (!speaking) {
@@ -1989,6 +2078,18 @@ export function renderLivePage(options: LivePageOptions): string {
     send({ type: 'control', action: 'disconnect' });
     endCall('You ended the call');
   });
+
+  if (btnStandby) {
+    btnStandby.addEventListener('click', function () {
+      enterStandby('Standing by. Waiting for a session to finish or need attention');
+    });
+  }
+
+  if (btnWake) {
+    btnWake.addEventListener('click', function () {
+      wakeFromStandby('manual');
+    });
+  }
 
   window.addEventListener('pagehide', function () {
     send({ type: 'control', action: 'disconnect' });

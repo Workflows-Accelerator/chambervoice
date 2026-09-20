@@ -267,6 +267,27 @@ var TOOL_DECLARATIONS = [
       },
       required: ["session_id"]
     }
+  },
+  {
+    name: "enter_standby",
+    description: "Put the voice call into standby: the microphone stops listening, so room speech and side conversations trigger nothing, while the call stays connected. Use this when the developer is finished for now and wants to wait for running sessions. A session finishing, asking a question, needing permission, or erroring wakes the call automatically. Prefer this over hanging up while work is still running.",
+    parameters: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "Short note on why the call is going idle, shown to the developer."
+        }
+      }
+    }
+  },
+  {
+    name: "resume_standby",
+    description: "Leave standby and start listening to the developer again. Only needed to come back before a session event wakes the call.",
+    parameters: {
+      type: "object",
+      properties: {}
+    }
   }
 ];
 
@@ -1997,6 +2018,43 @@ function renderAudioScript() {
       onPlaybackState(false);
     }
 
+    /**
+     * A short rising two-tone chime that says "I'm back" before the agent
+     * speaks. Synthesized here so the page stays one self-contained document
+     * with no asset to serve. onDone fires once the cue has finished, which is
+     * what lets the page unmute and wake the call after the sound, not before.
+     */
+    function playWakeChime(onDone) {
+      function after(ms) {
+        setTimeout(function () { if (onDone) onDone(); }, ms);
+      }
+      if (stopped) { after(0); return; }
+      var ctx;
+      try { ctx = ensurePlayCtx(); } catch (e) { after(0); return; }
+
+      var now = ctx.currentTime;
+      var notes = [
+        { freq: 659.25, at: 0.00, dur: 0.16 },
+        { freq: 880.00, at: 0.18, dur: 0.30 }
+      ];
+      var total = 0.18 + 0.30;
+      for (var i = 0; i < notes.length; i++) {
+        var note = notes[i];
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(note.freq, now + note.at);
+        gain.gain.setValueAtTime(0.0001, now + note.at);
+        gain.gain.exponentialRampToValueAtTime(0.22, now + note.at + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + note.at + note.dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + note.at);
+        osc.stop(now + note.at + note.dur + 0.03);
+      }
+      after(Math.round((total + 0.05) * 1000));
+    }
+
     // ---------- capture ----------
 
     function handleSamples(samples, rms) {
@@ -2216,6 +2274,7 @@ function renderAudioScript() {
       setMuted: setMuted,
       playPcmChunk: playPcmChunk,
       stopPlayback: stopPlayback,
+      playWakeChime: playWakeChime,
       teardown: teardown,
       isUsingWorklet: function () { return usingWorklet; },
       hasWakeLock: function () { return Boolean(wakeLock); }
@@ -2802,6 +2861,7 @@ function renderLivePage(options) {
   .cbtn.on { background: var(--txt); color: var(--bg); border-color: var(--txt); }
   .cbtn.hang { background: var(--err); border-color: var(--err); color: #fff; }
   .cbtn.warn { background: var(--warn); border-color: var(--warn); color: #1a1205; }
+  .cbtn.go { background: var(--succ); border-color: var(--succ); color: #04231a; }
   .cbtn .mic-slash { display: none; }
   .cbtn.muted-active {
     background: rgba(245, 158, 11, 0.18) !important;
@@ -3176,6 +3236,26 @@ function renderLivePage(options) {
         <span class="cbtn-label">End</span>
       </div>
 
+      <div class="cbtn-cell" id="standbyCell">
+        <button class="cbtn" id="btnStandby" type="button" aria-label="Enter standby">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">Standby</span>
+      </div>
+
+      <div class="cbtn-cell" id="wakeCell" style="display:none;">
+        <button class="cbtn go" id="btnWake" type="button" aria-label="Wake the call">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">Wake</span>
+      </div>
+
       <button class="action-btn" id="btnReset" type="button" style="display:none;">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 2v6h6"/>
@@ -3256,6 +3336,10 @@ function renderLivePage(options) {
   var muteCell = document.getElementById('muteCell');
   var btnHangUp = document.getElementById('btnHangUp');
   var hangCell = document.getElementById('hangCell');
+  var standbyCell = document.getElementById('standbyCell');
+  var btnStandby = document.getElementById('btnStandby');
+  var wakeCell = document.getElementById('wakeCell');
+  var btnWake = document.getElementById('btnWake');
   var btnReset = document.getElementById('btnReset');
   var btnResume = document.getElementById('btnResume');
   var sheet = document.getElementById('sheet');
@@ -3295,6 +3379,7 @@ function renderLivePage(options) {
   var ws = null;
   var muted = false;
   var stopped = false;
+  var standby = false;
   var speaking = false;
   var turns = {};
   var noticeTimer = null;
@@ -3321,11 +3406,15 @@ function renderLivePage(options) {
    * always has exactly the visible children it centres.
    */
   function setCallControls(mode) {
-    var active = mode !== 'stopped';
+    var active = mode === 'active';
+    var sleeping = mode === 'standby';
+    var stoppedMode = mode === 'stopped';
     if (muteCell) muteCell.style.display = active ? 'flex' : 'none';
-    if (hangCell) hangCell.style.display = active ? 'flex' : 'none';
-    if (btnReset) btnReset.style.display = active ? 'none' : 'inline-flex';
-    if (btnResume) btnResume.style.display = active ? 'none' : 'inline-flex';
+    if (hangCell) hangCell.style.display = (active || sleeping) ? 'flex' : 'none';
+    if (standbyCell) standbyCell.style.display = active ? 'flex' : 'none';
+    if (wakeCell) wakeCell.style.display = sleeping ? 'flex' : 'none';
+    if (btnReset) btnReset.style.display = stoppedMode ? 'inline-flex' : 'none';
+    if (btnResume) btnResume.style.display = stoppedMode ? 'inline-flex' : 'none';
   }
 
   /** Wipe the on-screen conversation so a fresh call starts visually clean. */
@@ -3334,6 +3423,54 @@ function renderLivePage(options) {
     captions.innerHTML = '';
     captions.scrollTop = 0;
     document.body.classList.remove('has-captions');
+  }
+
+  function setMuteVisual(isMuted) {
+    if (btnMute) {
+      btnMute.classList.toggle('muted-active', isMuted);
+      btnMute.classList.toggle('on', isMuted);
+    }
+    if (muteCell) muteCell.classList.toggle('is-muted', isMuted);
+    if (muteLabel) muteLabel.textContent = isMuted ? 'Muted' : 'Mute';
+  }
+
+  /**
+   * Standby keeps the call connected but mutes the microphone, so room speech
+   * and side conversations trigger nothing. The server holds spoken alerts
+   * until wakeFromStandby reports the chime has played, so the agent never
+   * talks over the cue.
+   */
+  function enterStandby(reason) {
+    if (standby || stopped) return;
+    standby = true;
+    muted = true;
+    audio.setMuted(true);
+    setMuteVisual(true);
+    orb.setStatus('paused');
+    setStatus('standby', 'Standby');
+    setStage('Standby', reason || 'Waiting for a session to finish or need attention');
+    setCallControls('standby');
+    send({ type: 'control', action: 'standby' });
+  }
+
+  function wakeFromStandby(source) {
+    if (!standby) return;
+    standby = false;
+    setStage('Waking up...', '');
+    var finish = function () {
+      if (stopped) return;
+      muted = false;
+      audio.setMuted(false);
+      setMuteVisual(false);
+      orb.setStatus('connected');
+      setStatus('live', 'Listening');
+      setStage('Listening', 'Say what you need');
+      setCallControls('active');
+      send({ type: 'control', action: 'wake' });
+      if (source === 'alert') notify('A session needs attention');
+    };
+    if (typeof audio.playWakeChime === 'function') audio.playWakeChime(finish);
+    else finish();
   }
 
   function copyText(text, onCopied) {
@@ -3921,6 +4058,17 @@ function renderLivePage(options) {
         return;
       }
       if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
+      if (msg.type === 'sessionAlert') {
+        // A session finished or needs attention: wake first, so the chime
+        // plays and the mic comes back before the agent starts talking.
+        if (standby) wakeFromStandby('alert');
+        return;
+      }
+      if (msg.type === 'control') {
+        if (msg.action === 'standby') enterStandby((msg.payload && msg.payload.reason) || '');
+        else if (msg.action === 'wake') wakeFromStandby('agent');
+        return;
+      }
       if (msg.type === 'status') {
         if (msg.connected === true) {
           orb.setStatus('connected');
@@ -3986,6 +4134,9 @@ function renderLivePage(options) {
     }
     btnMute.disabled = true;
     btnHangUp.disabled = true;
+    standby = false;
+    muted = false;
+    setMuteVisual(false);
     setCallControls('stopped');
   }
 
@@ -4146,10 +4297,7 @@ function renderLivePage(options) {
   btnMute.addEventListener('click', function () {
     muted = !muted;
     audio.setMuted(muted);
-    btnMute.classList.toggle('muted-active', muted);
-    btnMute.classList.toggle('on', muted);
-    if (muteCell) muteCell.classList.toggle('is-muted', muted);
-    muteLabel.textContent = muted ? 'Muted' : 'Mute';
+    setMuteVisual(muted);
     btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
     send({ type: 'control', action: 'mute', payload: { muted: muted } });
     if (!speaking) {
@@ -4162,6 +4310,18 @@ function renderLivePage(options) {
     send({ type: 'control', action: 'disconnect' });
     endCall('You ended the call');
   });
+
+  if (btnStandby) {
+    btnStandby.addEventListener('click', function () {
+      enterStandby('Standing by. Waiting for a session to finish or need attention');
+    });
+  }
+
+  if (btnWake) {
+    btnWake.addEventListener('click', function () {
+      wakeFromStandby('manual');
+    });
+  }
 
   window.addEventListener('pagehide', function () {
     send({ type: 'control', action: 'disconnect' });
@@ -5822,6 +5982,13 @@ var ChamberVoiceServer = class {
   pendingIdleTimers = /* @__PURE__ */ new Map();
   sessionMonitorTimer = null;
   /**
+   * Standby: the voice window is muted and not triggering the model, but the
+   * call stays connected. Spoken alerts are held here until the window wakes,
+   * so the wake chime is always heard before the agent starts talking.
+   */
+  clientStandby = false;
+  pendingStandbyAlerts = [];
+  /**
    * When each pending tool call was dispatched, keyed by call id.
    *
    * A tool that never comes back is the failure that leaves the user listening
@@ -6046,7 +6213,10 @@ var ChamberVoiceServer = class {
     });
     this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: transcriptText, timestamp: now } });
     this.broadcastWs({ type: "transcript", data: { role: "tool", text: transcriptText, timestamp: now } });
-    if (this.geminiSession && this.geminiSession.getConnected()) {
+    if (this.clientStandby) {
+      this.pendingStandbyAlerts.push(alertText);
+      if (this.pendingStandbyAlerts.length > 10) this.pendingStandbyAlerts.shift();
+    } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
     }
     this.liveServer?.broadcast({ type: "sessionAlert", sessionId, activity, alertText });
@@ -6120,6 +6290,14 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
       return;
     }
+    if (action === "standby") {
+      this.setClientStandby(true);
+      return;
+    }
+    if (action === "wake") {
+      this.setClientStandby(false);
+      return;
+    }
     if (action === "mute") {
       const muted = payload.muted === true;
       this.broadcastWs({ type: "micMuted", muted });
@@ -6129,6 +6307,28 @@ var ChamberVoiceServer = class {
         timestamp: Date.now()
       });
       this.notifyPollers();
+    }
+  }
+  /**
+   * One place flips the standby state. Entering records a notice so the
+   * transcript explains the silence; leaving flushes any alerts that arrived
+   * while the window was asleep, so none are lost.
+   */
+  setClientStandby(on) {
+    if (this.clientStandby === on) return;
+    this.clientStandby = on;
+    this.pendingTranscripts.push({
+      role: "model",
+      text: on ? "[Notice] Standby: microphone idle until a session needs attention." : "[Notice] Listening again.",
+      timestamp: Date.now()
+    });
+    this.broadcastWs({ type: "standby", active: on });
+    this.notifyPollers();
+    if (!on && this.pendingStandbyAlerts.length > 0) {
+      const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
+      for (const text of pending) {
+        this.geminiSession?.sendProactivePrompt(text);
+      }
     }
   }
   handleLiveLinkChange(linked) {
@@ -6144,6 +6344,10 @@ var ChamberVoiceServer = class {
         this.geminiSession.updateOptions({ apiKey });
       }
       this.geminiSession.connect();
+    }
+    if (!linked) {
+      this.clientStandby = false;
+      this.pendingStandbyAlerts = [];
     }
     this.pendingTranscripts.push({
       role: "model",
@@ -6193,6 +6397,25 @@ var ChamberVoiceServer = class {
         directory: this.activeDirectory
       });
       this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
+      if (call.name === "enter_standby" || call.name === "resume_standby") {
+        if (!this.liveServer?.isLinked()) {
+          this.toolCallStarts.delete(call.callId);
+          this.geminiSession?.sendToolResponse(call.callId, {
+            error: "Standby is only available while the voice window is connected."
+          });
+          return;
+        }
+        const entering = call.name === "enter_standby";
+        this.setClientStandby(entering);
+        this.liveServer?.broadcast({
+          type: "control",
+          action: entering ? "standby" : "wake",
+          payload: { reason: call.args?.reason || "", source: "agent" }
+        });
+        this.toolCallStarts.delete(call.callId);
+        this.geminiSession?.sendToolResponse(call.callId, entering ? { status: "standby", note: "Microphone is idle. You will be woken when a session needs attention." } : { status: "active", note: "Listening again." });
+        return;
+      }
       void this.toolExecutor.execute(
         call.name,
         call.args ?? {},

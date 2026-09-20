@@ -291,6 +291,43 @@ export function renderAudioScript(): string {
       onPlaybackState(false);
     }
 
+    /**
+     * A short rising two-tone chime that says "I'm back" before the agent
+     * speaks. Synthesized here so the page stays one self-contained document
+     * with no asset to serve. onDone fires once the cue has finished, which is
+     * what lets the page unmute and wake the call after the sound, not before.
+     */
+    function playWakeChime(onDone) {
+      function after(ms) {
+        setTimeout(function () { if (onDone) onDone(); }, ms);
+      }
+      if (stopped) { after(0); return; }
+      var ctx;
+      try { ctx = ensurePlayCtx(); } catch (e) { after(0); return; }
+
+      var now = ctx.currentTime;
+      var notes = [
+        { freq: 659.25, at: 0.00, dur: 0.16 },
+        { freq: 880.00, at: 0.18, dur: 0.30 }
+      ];
+      var total = 0.18 + 0.30;
+      for (var i = 0; i < notes.length; i++) {
+        var note = notes[i];
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(note.freq, now + note.at);
+        gain.gain.setValueAtTime(0.0001, now + note.at);
+        gain.gain.exponentialRampToValueAtTime(0.22, now + note.at + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + note.at + note.dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + note.at);
+        osc.stop(now + note.at + note.dur + 0.03);
+      }
+      after(Math.round((total + 0.05) * 1000));
+    }
+
     // ---------- capture ----------
 
     function handleSamples(samples, rms) {
@@ -510,6 +547,7 @@ export function renderAudioScript(): string {
       setMuted: setMuted,
       playPcmChunk: playPcmChunk,
       stopPlayback: stopPlayback,
+      playWakeChime: playWakeChime,
       teardown: teardown,
       isUsingWorklet: function () { return usingWorklet; },
       hasWakeLock: function () { return Boolean(wakeLock); }

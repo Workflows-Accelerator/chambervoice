@@ -341,7 +341,9 @@ describe('Voice window session display', () => {
   });
 
   test('mutes by toggling a state class on a circular button', () => {
-    assert.match(script, /btnMute\.classList\.toggle\('on', muted\)/);
+    // Mute visuals now flow through one helper so standby can reuse them.
+    assert.match(script, /function setMuteVisual/);
+    assert.match(script, /btnMute\.classList\.toggle\('on', isMuted\)/);
   });
 
   test('call controls are large enough to hit mid conversation', () => {

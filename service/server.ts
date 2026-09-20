@@ -58,6 +58,14 @@ export class ChamberVoiceServer {
   private sessionMonitorTimer: NodeJS.Timeout | null = null;
 
   /**
+   * Standby: the voice window is muted and not triggering the model, but the
+   * call stays connected. Spoken alerts are held here until the window wakes,
+   * so the wake chime is always heard before the agent starts talking.
+   */
+  private clientStandby = false;
+  private pendingStandbyAlerts: string[] = [];
+
+  /**
    * When each pending tool call was dispatched, keyed by call id.
    *
    * A tool that never comes back is the failure that leaves the user listening
@@ -318,8 +326,16 @@ export class ChamberVoiceServer {
     this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: transcriptText, timestamp: now } });
     this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: transcriptText, timestamp: now } });
 
-    // 2. Dispatch to Gemini Live (queued if currently speaking)
-    if (this.geminiSession && this.geminiSession.getConnected()) {
+    // 2. Dispatch to Gemini Live (queued if currently speaking). While the
+    // window is in standby the alert is held instead: the broadcast above has
+    // already told the window to wake, and it sends 'wake' once its chime has
+    // played, at which point setClientStandby flushes what is queued here.
+    if (this.clientStandby) {
+      this.pendingStandbyAlerts.push(alertText);
+      // A long standby must not grow without bound; the oldest alerts are the
+      // least useful by the time the user wakes.
+      if (this.pendingStandbyAlerts.length > 10) this.pendingStandbyAlerts.shift();
+    } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
     }
 
@@ -403,6 +419,16 @@ export class ChamberVoiceServer {
       return;
     }
 
+    if (action === 'standby') {
+      this.setClientStandby(true);
+      return;
+    }
+
+    if (action === 'wake') {
+      this.setClientStandby(false);
+      return;
+    }
+
     if (action === 'mute') {
       const muted = payload.muted === true;
       this.broadcastWs({ type: 'micMuted', muted });
@@ -412,6 +438,32 @@ export class ChamberVoiceServer {
         timestamp: Date.now(),
       });
       this.notifyPollers();
+    }
+  }
+
+  /**
+   * One place flips the standby state. Entering records a notice so the
+   * transcript explains the silence; leaving flushes any alerts that arrived
+   * while the window was asleep, so none are lost.
+   */
+  private setClientStandby(on: boolean): void {
+    if (this.clientStandby === on) return;
+    this.clientStandby = on;
+    this.pendingTranscripts.push({
+      role: 'model',
+      text: on
+        ? '[Notice] Standby: microphone idle until a session needs attention.'
+        : '[Notice] Listening again.',
+      timestamp: Date.now(),
+    });
+    this.broadcastWs({ type: 'standby', active: on });
+    this.notifyPollers();
+
+    if (!on && this.pendingStandbyAlerts.length > 0) {
+      const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
+      for (const text of pending) {
+        this.geminiSession?.sendProactivePrompt(text);
+      }
     }
   }
 
@@ -428,6 +480,13 @@ export class ChamberVoiceServer {
         this.geminiSession.updateOptions({ apiKey });
       }
       this.geminiSession.connect();
+    }
+    if (!linked) {
+      // A window that went away can never send 'wake', so standby ends with
+      // it. Dropping held alerts beats holding them forever for a microphone
+      // that is no longer there; the next window starts active.
+      this.clientStandby = false;
+      this.pendingStandbyAlerts = [];
     }
     this.pendingTranscripts.push({
       role: 'model',
@@ -492,6 +551,32 @@ export class ChamberVoiceServer {
       });
 
       this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
+
+      // Standby is a voice-window control, not a host action: route it to the
+      // window and answer the model here. Without a linked window there is no
+      // microphone to idle, so the call is refused rather than holding alerts
+      // that nothing can ever wake.
+      if (call.name === 'enter_standby' || call.name === 'resume_standby') {
+        if (!this.liveServer?.isLinked()) {
+          this.toolCallStarts.delete(call.callId);
+          this.geminiSession?.sendToolResponse(call.callId, {
+            error: 'Standby is only available while the voice window is connected.',
+          });
+          return;
+        }
+        const entering = call.name === 'enter_standby';
+        this.setClientStandby(entering);
+        this.liveServer?.broadcast({
+          type: 'control',
+          action: entering ? 'standby' : 'wake',
+          payload: { reason: call.args?.reason || '', source: 'agent' },
+        });
+        this.toolCallStarts.delete(call.callId);
+        this.geminiSession?.sendToolResponse(call.callId, entering
+          ? { status: 'standby', note: 'Microphone is idle. You will be woken when a session needs attention.' }
+          : { status: 'active', note: 'Listening again.' });
+        return;
+      }
 
       // The service executes the tool itself. It is always running, so a call
       // from a phone with no panel open is answered exactly like one from the
