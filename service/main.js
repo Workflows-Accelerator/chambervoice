@@ -3510,6 +3510,8 @@ function renderLivePage(options) {
         <span id="statusText">Starting</span>
       </div>
       <button id="btnCostDetails" class="cost-pill-btn" type="button" aria-label="View Cost & Usage Details">
+        <span class="call-duration" id="callDuration" style="font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--txt-muted);">00:00</span>
+        <span class="pill-divider" id="pillDivider" style="opacity: 0.4; margin: 0 4px; font-family: var(--mono); font-size: 11px; color: var(--txt-muted);">\xB7</span>
         <span class="cost" id="cost"></span>
       </button>
     </div>
@@ -3678,6 +3680,14 @@ function renderLivePage(options) {
       <div class="cost-summary-sub" id="csModelName">Gemini 3.8 Live</div>
     </div>
 
+    <div class="cost-grid" style="margin-bottom: 2px;">
+      <div class="cost-grid-item" style="grid-column: 1 / -1;">
+        <div class="cost-item-label">Call Duration</div>
+        <div class="cost-item-val" id="csCallDurationVal">00:00</div>
+        <div class="cost-item-sub" id="csCallDurationSub">0s active</div>
+      </div>
+    </div>
+
     <div class="cost-grid">
       <div class="cost-grid-item">
         <div class="cost-item-label">Input Audio</div>
@@ -3748,6 +3758,19 @@ function renderLivePage(options) {
   var voiceHint = document.getElementById('voiceHint');
   var captions = document.getElementById('captions');
   var costEl = document.getElementById('cost');
+  var callDurationEl = document.getElementById('callDuration');
+  var callStartedAtClient = 0;
+  var standbySavedSecondsClient = 0;
+
+  function formatDurationClock(totalSecs) {
+    if (!totalSecs || totalSecs <= 0 || isNaN(totalSecs)) return '00:00';
+    var sec = Math.max(0, Math.floor(totalSecs));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    var mm = m < 10 ? '0' + m : '' + m;
+    var ss = s < 10 ? '0' + s : '' + s;
+    return mm + ':' + ss;
+  }
   var sessionList = document.getElementById('sessionList');
   var sessionCount = document.getElementById('sessionCount');
   var btnMute = document.getElementById('btnMute');
@@ -4490,6 +4513,23 @@ function renderLivePage(options) {
         var secs = Math.round(costData.standbySavedSeconds % 60);
         elStandbyTime.textContent = (mins > 0 ? mins + 'm ' : '') + secs + 's cold sleep ($0 token burn)';
       }
+
+      if (typeof costData.callStartedAt === 'number' && costData.callStartedAt > 0) {
+        callStartedAtClient = costData.callStartedAt;
+      }
+      if (typeof costData.standbySavedSeconds === 'number') {
+        standbySavedSecondsClient = costData.standbySavedSeconds;
+      }
+      var durSecs = typeof costData.callDurationSeconds === 'number' ? costData.callDurationSeconds : (callStartedAtClient > 0 ? (Date.now() - callStartedAtClient) / 1000 : 0);
+      var clockText = formatDurationClock(durSecs);
+      if (callDurationEl) callDurationEl.textContent = clockText;
+      var elCsCallDurVal = document.getElementById('csCallDurationVal');
+      if (elCsCallDurVal) elCsCallDurVal.textContent = clockText;
+      var elCsCallDurSub = document.getElementById('csCallDurationSub');
+      if (elCsCallDurSub) {
+        var actSecs = typeof costData.activeCallSeconds === 'number' ? costData.activeCallSeconds : Math.max(0, durSecs - standbySavedSecondsClient);
+        elCsCallDurSub.textContent = formatDurationClock(actSecs) + ' active';
+      }
     }
 
     if (usageData) {
@@ -4515,6 +4555,21 @@ function renderLivePage(options) {
       }
     }
   }
+
+  setInterval(function () {
+    if (callStartedAtClient > 0 && ws && ws.readyState === WebSocket.OPEN) {
+      var elapsed = (Date.now() - callStartedAtClient) / 1000;
+      var clock = formatDurationClock(elapsed);
+      if (callDurationEl) callDurationEl.textContent = clock;
+      var elCsCallDurVal = document.getElementById('csCallDurationVal');
+      if (elCsCallDurVal) elCsCallDurVal.textContent = clock;
+      var elCsCallDurSub = document.getElementById('csCallDurationSub');
+      if (elCsCallDurSub) {
+        var act = Math.max(0, elapsed - standbySavedSecondsClient);
+        elCsCallDurSub.textContent = formatDurationClock(act) + ' active';
+      }
+    }
+  }, 1000);
 
   var heartbeatTimer = null;
   function startHeartbeat() {
@@ -7199,6 +7254,7 @@ var ChamberVoiceServer = class {
   allTranscriptEntries = [];
   standbyStartedAt = 0;
   totalStandbySavedSeconds = 0;
+  callStartedAt = 0;
   inactivityTimer = null;
   muteTimer = null;
   /**
@@ -7330,6 +7386,44 @@ var ChamberVoiceServer = class {
       this.audioWindow = { chunks: 0, bytes: 0, since: now, lastChunkAt: now };
     }
   }
+  getEnrichedCost(baseCost = this.latestCost || this.geminiSession?.getCost() || null) {
+    const now = Date.now();
+    const callDurationSeconds = this.callStartedAt > 0 ? (now - this.callStartedAt) / 1e3 : 0;
+    const activeCallSeconds = Math.max(0, callDurationSeconds - this.totalStandbySavedSeconds);
+    const standbySavedUsd = this.totalStandbySavedSeconds / 60 * 576e-5;
+    if (!baseCost) {
+      return {
+        totalCost: 0,
+        inputTextCost: 0,
+        inputAudioCost: 0,
+        outputTextCost: 0,
+        outputAudioCost: 0,
+        groundingCost: 0,
+        currency: "USD",
+        formatted: {
+          total: "$0.0000",
+          inputText: "$0.0000",
+          inputAudio: "$0.0000",
+          outputText: "$0.0000",
+          outputAudio: "$0.0000",
+          grounding: "$0.0000"
+        },
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd,
+        callDurationSeconds: Math.round(callDurationSeconds),
+        activeCallSeconds: Math.round(activeCallSeconds),
+        callStartedAt: this.callStartedAt
+      };
+    }
+    return {
+      ...baseCost,
+      standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+      standbySavedUsd,
+      callDurationSeconds: Math.round(callDurationSeconds),
+      activeCallSeconds: Math.round(activeCallSeconds),
+      callStartedAt: this.callStartedAt
+    };
+  }
   /** Snapshot a voice window receives the moment it connects. */
   buildLiveHello() {
     return {
@@ -7339,7 +7433,7 @@ var ChamberVoiceServer = class {
       sessions: this.enrichedSessions(),
       tools: this.voiceToolNames(),
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-      cost: this.latestCost || this.geminiSession?.getCost() || null,
+      cost: this.getEnrichedCost(),
       standby: this.clientStandby,
       compaction: {
         compacted: Boolean(this.compactor.getActiveSummary()),
@@ -7642,6 +7736,8 @@ var ChamberVoiceServer = class {
       this.pendingToolCalls = [];
       this.broadcastWs({ type: "interrupted" });
       this.liveServer?.endCall();
+      this.callStartedAt = 0;
+      this.totalStandbySavedSeconds = 0;
       this.notifyPollers();
       return;
     }
@@ -7752,6 +7848,9 @@ var ChamberVoiceServer = class {
       pendingTools: this.pendingToolCalls.length
     });
     if (linked && this.geminiSession) {
+      if (this.callStartedAt === 0) {
+        this.callStartedAt = Date.now();
+      }
       this.clientStandby = false;
       if (!this.geminiSession.getConnected()) {
         const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
@@ -7969,12 +8068,7 @@ var ChamberVoiceServer = class {
       this.latestUsage = usageData;
       this.latestCost = this.geminiSession?.getCost() || this.latestCost;
       this.pendingTelemetryUpdate = true;
-      const standbySavedUsd = this.totalStandbySavedSeconds / 60 * 576e-5;
-      const enrichedCost = {
-        ...this.latestCost,
-        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
-        standbySavedUsd
-      };
+      const enrichedCost = this.getEnrichedCost(this.latestCost);
       this.broadcastWs({ type: "usage", usage: this.latestUsage, cost: enrichedCost });
       this.liveServer?.broadcast({ type: "usage", usage: this.latestUsage, cost: enrichedCost });
       this.notifyPollers();
@@ -7987,12 +8081,7 @@ var ChamberVoiceServer = class {
         this.latestUsage = this.geminiSession?.getUsage();
       }
       this.pendingTelemetryUpdate = true;
-      const standbySavedUsd = this.totalStandbySavedSeconds / 60 * 576e-5;
-      const enrichedCost = {
-        ...this.latestCost,
-        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
-        standbySavedUsd
-      };
+      const enrichedCost = this.getEnrichedCost(this.latestCost);
       this.broadcastWs({ type: "cost", cost: enrichedCost, usage: this.latestUsage });
       this.liveServer?.broadcast({ type: "cost", cost: enrichedCost, usage: this.latestUsage });
       this.notifyPollers();
@@ -8086,7 +8175,7 @@ var ChamberVoiceServer = class {
               transcripts,
               toolCalls,
               usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-              cost: this.latestCost || this.geminiSession?.getCost() || null,
+              cost: this.getEnrichedCost(),
               connected: this.geminiSession?.getConnected() || false
             });
           } catch (err) {
@@ -8122,7 +8211,7 @@ var ChamberVoiceServer = class {
             transcripts,
             toolCalls,
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-            cost: this.latestCost || this.geminiSession?.getCost() || null,
+            cost: this.getEnrichedCost(),
             connected: this.geminiSession?.getConnected() || false
           });
           return;
@@ -8193,6 +8282,9 @@ var ChamberVoiceServer = class {
               this.geminiSession?.resetUsage();
               this.latestUsage = null;
               this.latestCost = null;
+              this.callStartedAt = Date.now();
+              this.totalStandbySavedSeconds = 0;
+              this.standbyStartedAt = 0;
               this.geminiSession?.updateOptions({
                 apiKey,
                 model: payload?.model || this.config.model,
@@ -8209,6 +8301,9 @@ var ChamberVoiceServer = class {
               this.geminiSession?.disconnect();
               this.pendingAudioChunks = [];
               this.pendingToolCalls = [];
+              this.callStartedAt = 0;
+              this.totalStandbySavedSeconds = 0;
+              this.standbyStartedAt = 0;
               this.broadcastWs({ type: "interrupted" });
               this.liveServer?.endCall();
               this.notifyPollers();
@@ -8398,7 +8493,7 @@ var ChamberVoiceServer = class {
             livePageVersion: LIVE_PAGE_VERSION,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-            cost: this.latestCost || this.geminiSession?.getCost() || null,
+            cost: this.getEnrichedCost(),
             taskboard: {
               installed: isTaskboardInstalled(),
               enabled: this.taskboardReader.getEnabled()

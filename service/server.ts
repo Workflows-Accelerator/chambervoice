@@ -82,6 +82,7 @@ export class ChamberVoiceServer {
   private allTranscriptEntries: TranscriptEntry[] = [];
   private standbyStartedAt = 0;
   private totalStandbySavedSeconds = 0;
+  private callStartedAt = 0;
   private inactivityTimer: NodeJS.Timeout | null = null;
   private muteTimer: NodeJS.Timeout | null = null;
 
@@ -226,6 +227,45 @@ export class ChamberVoiceServer {
     }
   }
 
+  public getEnrichedCost(baseCost: any = this.latestCost || this.geminiSession?.getCost() || null): any {
+    const now = Date.now();
+    const callDurationSeconds = this.callStartedAt > 0 ? (now - this.callStartedAt) / 1000 : 0;
+    const activeCallSeconds = Math.max(0, callDurationSeconds - this.totalStandbySavedSeconds);
+    const standbySavedUsd = (this.totalStandbySavedSeconds / 60) * 0.00576;
+    if (!baseCost) {
+      return {
+        totalCost: 0,
+        inputTextCost: 0,
+        inputAudioCost: 0,
+        outputTextCost: 0,
+        outputAudioCost: 0,
+        groundingCost: 0,
+        currency: 'USD',
+        formatted: {
+          total: '$0.0000',
+          inputText: '$0.0000',
+          inputAudio: '$0.0000',
+          outputText: '$0.0000',
+          outputAudio: '$0.0000',
+          grounding: '$0.0000',
+        },
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd,
+        callDurationSeconds: Math.round(callDurationSeconds),
+        activeCallSeconds: Math.round(activeCallSeconds),
+        callStartedAt: this.callStartedAt,
+      };
+    }
+    return {
+      ...baseCost,
+      standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+      standbySavedUsd,
+      callDurationSeconds: Math.round(callDurationSeconds),
+      activeCallSeconds: Math.round(activeCallSeconds),
+      callStartedAt: this.callStartedAt,
+    };
+  }
+
   /** Snapshot a voice window receives the moment it connects. */
   public buildLiveHello(): Record<string, unknown> {
     return {
@@ -235,7 +275,7 @@ export class ChamberVoiceServer {
       sessions: this.enrichedSessions(),
       tools: this.voiceToolNames(),
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-      cost: this.latestCost || this.geminiSession?.getCost() || null,
+      cost: this.getEnrichedCost(),
       standby: this.clientStandby,
       compaction: {
         compacted: Boolean(this.compactor.getActiveSummary()),
@@ -604,6 +644,8 @@ export class ChamberVoiceServer {
       this.pendingToolCalls = [];
       this.broadcastWs({ type: 'interrupted' });
       this.liveServer?.endCall();
+      this.callStartedAt = 0;
+      this.totalStandbySavedSeconds = 0;
       this.notifyPollers();
       return;
     }
@@ -727,6 +769,9 @@ export class ChamberVoiceServer {
       pendingTools: this.pendingToolCalls.length,
     });
     if (linked && this.geminiSession) {
+      if (this.callStartedAt === 0) {
+        this.callStartedAt = Date.now();
+      }
       this.clientStandby = false;
       if (!this.geminiSession.getConnected()) {
         const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
@@ -997,12 +1042,7 @@ export class ChamberVoiceServer {
       this.latestUsage = usageData;
       this.latestCost = this.geminiSession?.getCost() || this.latestCost;
       this.pendingTelemetryUpdate = true;
-      const standbySavedUsd = (this.totalStandbySavedSeconds / 60) * 0.00576;
-      const enrichedCost = {
-        ...this.latestCost,
-        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
-        standbySavedUsd,
-      };
+      const enrichedCost = this.getEnrichedCost(this.latestCost);
       this.broadcastWs({ type: 'usage', usage: this.latestUsage, cost: enrichedCost });
       this.liveServer?.broadcast({ type: 'usage', usage: this.latestUsage, cost: enrichedCost });
       this.notifyPollers();
@@ -1016,12 +1056,7 @@ export class ChamberVoiceServer {
         this.latestUsage = this.geminiSession?.getUsage();
       }
       this.pendingTelemetryUpdate = true;
-      const standbySavedUsd = (this.totalStandbySavedSeconds / 60) * 0.00576;
-      const enrichedCost = {
-        ...this.latestCost,
-        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
-        standbySavedUsd,
-      };
+      const enrichedCost = this.getEnrichedCost(this.latestCost);
       this.broadcastWs({ type: 'cost', cost: enrichedCost, usage: this.latestUsage });
       this.liveServer?.broadcast({ type: 'cost', cost: enrichedCost, usage: this.latestUsage });
       this.notifyPollers();
@@ -1131,7 +1166,7 @@ export class ChamberVoiceServer {
               transcripts,
               toolCalls,
               usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-              cost: this.latestCost || this.geminiSession?.getCost() || null,
+              cost: this.getEnrichedCost(),
               connected: this.geminiSession?.getConnected() || false,
             });
           } catch (err: any) {
@@ -1180,7 +1215,7 @@ export class ChamberVoiceServer {
             transcripts,
             toolCalls,
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-            cost: this.latestCost || this.geminiSession?.getCost() || null,
+            cost: this.getEnrichedCost(),
             connected: this.geminiSession?.getConnected() || false,
           });
           return;
@@ -1258,6 +1293,9 @@ export class ChamberVoiceServer {
               this.geminiSession?.resetUsage();
               this.latestUsage = null;
               this.latestCost = null;
+              this.callStartedAt = Date.now();
+              this.totalStandbySavedSeconds = 0;
+              this.standbyStartedAt = 0;
               this.geminiSession?.updateOptions({
                 apiKey,
                 model: payload?.model || this.config.model,
@@ -1278,6 +1316,9 @@ export class ChamberVoiceServer {
               // Disconnect, so the assistant carries on speaking.
               this.pendingAudioChunks = [];
               this.pendingToolCalls = [];
+              this.callStartedAt = 0;
+              this.totalStandbySavedSeconds = 0;
+              this.standbyStartedAt = 0;
               this.broadcastWs({ type: 'interrupted' });
               this.liveServer?.endCall();
               this.notifyPollers();
@@ -1504,7 +1545,7 @@ export class ChamberVoiceServer {
             livePageVersion: LIVE_PAGE_VERSION,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-            cost: this.latestCost || this.geminiSession?.getCost() || null,
+            cost: this.getEnrichedCost(),
             taskboard: {
               installed: isTaskboardInstalled(),
               enabled: this.taskboardReader.getEnabled(),

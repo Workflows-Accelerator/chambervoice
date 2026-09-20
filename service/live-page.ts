@@ -1045,6 +1045,8 @@ export function renderLivePage(options: LivePageOptions): string {
         <span id="statusText">Starting</span>
       </div>
       <button id="btnCostDetails" class="cost-pill-btn" type="button" aria-label="View Cost & Usage Details">
+        <span class="call-duration" id="callDuration" style="font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--txt-muted);">00:00</span>
+        <span class="pill-divider" id="pillDivider" style="opacity: 0.4; margin: 0 4px; font-family: var(--mono); font-size: 11px; color: var(--txt-muted);">·</span>
         <span class="cost" id="cost"></span>
       </button>
     </div>
@@ -1213,6 +1215,14 @@ export function renderLivePage(options: LivePageOptions): string {
       <div class="cost-summary-sub" id="csModelName">Gemini 3.8 Live</div>
     </div>
 
+    <div class="cost-grid" style="margin-bottom: 2px;">
+      <div class="cost-grid-item" style="grid-column: 1 / -1;">
+        <div class="cost-item-label">Call Duration</div>
+        <div class="cost-item-val" id="csCallDurationVal">00:00</div>
+        <div class="cost-item-sub" id="csCallDurationSub">0s active</div>
+      </div>
+    </div>
+
     <div class="cost-grid">
       <div class="cost-grid-item">
         <div class="cost-item-label">Input Audio</div>
@@ -1283,6 +1293,19 @@ export function renderLivePage(options: LivePageOptions): string {
   var voiceHint = document.getElementById('voiceHint');
   var captions = document.getElementById('captions');
   var costEl = document.getElementById('cost');
+  var callDurationEl = document.getElementById('callDuration');
+  var callStartedAtClient = 0;
+  var standbySavedSecondsClient = 0;
+
+  function formatDurationClock(totalSecs) {
+    if (!totalSecs || totalSecs <= 0 || isNaN(totalSecs)) return '00:00';
+    var sec = Math.max(0, Math.floor(totalSecs));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    var mm = m < 10 ? '0' + m : '' + m;
+    var ss = s < 10 ? '0' + s : '' + s;
+    return mm + ':' + ss;
+  }
   var sessionList = document.getElementById('sessionList');
   var sessionCount = document.getElementById('sessionCount');
   var btnMute = document.getElementById('btnMute');
@@ -2025,6 +2048,23 @@ export function renderLivePage(options: LivePageOptions): string {
         var secs = Math.round(costData.standbySavedSeconds % 60);
         elStandbyTime.textContent = (mins > 0 ? mins + 'm ' : '') + secs + 's cold sleep ($0 token burn)';
       }
+
+      if (typeof costData.callStartedAt === 'number' && costData.callStartedAt > 0) {
+        callStartedAtClient = costData.callStartedAt;
+      }
+      if (typeof costData.standbySavedSeconds === 'number') {
+        standbySavedSecondsClient = costData.standbySavedSeconds;
+      }
+      var durSecs = typeof costData.callDurationSeconds === 'number' ? costData.callDurationSeconds : (callStartedAtClient > 0 ? (Date.now() - callStartedAtClient) / 1000 : 0);
+      var clockText = formatDurationClock(durSecs);
+      if (callDurationEl) callDurationEl.textContent = clockText;
+      var elCsCallDurVal = document.getElementById('csCallDurationVal');
+      if (elCsCallDurVal) elCsCallDurVal.textContent = clockText;
+      var elCsCallDurSub = document.getElementById('csCallDurationSub');
+      if (elCsCallDurSub) {
+        var actSecs = typeof costData.activeCallSeconds === 'number' ? costData.activeCallSeconds : Math.max(0, durSecs - standbySavedSecondsClient);
+        elCsCallDurSub.textContent = formatDurationClock(actSecs) + ' active';
+      }
     }
 
     if (usageData) {
@@ -2050,6 +2090,21 @@ export function renderLivePage(options: LivePageOptions): string {
       }
     }
   }
+
+  setInterval(function () {
+    if (callStartedAtClient > 0 && ws && ws.readyState === WebSocket.OPEN) {
+      var elapsed = (Date.now() - callStartedAtClient) / 1000;
+      var clock = formatDurationClock(elapsed);
+      if (callDurationEl) callDurationEl.textContent = clock;
+      var elCsCallDurVal = document.getElementById('csCallDurationVal');
+      if (elCsCallDurVal) elCsCallDurVal.textContent = clock;
+      var elCsCallDurSub = document.getElementById('csCallDurationSub');
+      if (elCsCallDurSub) {
+        var act = Math.max(0, elapsed - standbySavedSecondsClient);
+        elCsCallDurSub.textContent = formatDurationClock(act) + ' active';
+      }
+    }
+  }, 1000);
 
   var heartbeatTimer = null;
   function startHeartbeat() {

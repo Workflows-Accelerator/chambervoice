@@ -13,7 +13,7 @@ const waitFor = async (predicate, timeoutMs = 3000) => {
 
 describe('ChamberVoice Companion Service', () => {
   let server;
-  let testPort = 33888;
+  let testPort = 0;
   const testToken = 'test-secret-token-12345';
 
   before(async () => {
@@ -108,7 +108,7 @@ describe('ChamberVoice Companion Service', () => {
     assert.equal(body.hasApiKey, true);
   });
 
-  test('GET /status and GET /audio/events include real-time usage and cost telemetry', async () => {
+  test('GET /status and GET /audio/events include real-time usage and cost telemetry with duration', async () => {
     // Check initial /status has usage and cost fields
     const statusRes = await fetch(`http://127.0.0.1:${testPort}/status`, {
       headers: {
@@ -119,6 +119,7 @@ describe('ChamberVoice Companion Service', () => {
     const statusBody = await statusRes.json();
     assert.ok('usage' in statusBody);
     assert.ok('cost' in statusBody);
+    assert.ok(statusBody.cost && typeof statusBody.cost.callDurationSeconds === 'number', 'cost must include callDurationSeconds');
 
     // Check /audio/events has usage and cost fields
     const eventsRes = await fetch(`http://127.0.0.1:${testPort}/audio/events`, {
@@ -130,6 +131,7 @@ describe('ChamberVoice Companion Service', () => {
     const eventsBody = await eventsRes.json();
     assert.ok('usage' in eventsBody);
     assert.ok('cost' in eventsBody);
+    assert.ok(eventsBody.cost && typeof eventsBody.cost.callDurationSeconds === 'number', 'events cost must include callDurationSeconds');
   });
 
   test('POST /control action: get_session_details returns session details', async () => {
