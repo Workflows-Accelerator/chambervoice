@@ -284,6 +284,7 @@ export function renderLivePage(options: LivePageOptions): string {
   .btn-reconnect:active { transform: scale(0.96); }
 
   .error-card {
+    display: none;
     margin: 12px auto 0;
     max-width: 480px;
     width: 92%;
@@ -296,6 +297,15 @@ export function renderLivePage(options: LivePageOptions): string {
     -webkit-backdrop-filter: blur(16px);
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
     box-sizing: border-box;
+    flex-shrink: 0;
+  }
+  .error-card.visible {
+    display: block;
+    animation: error-card-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes error-card-in {
+    from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
   }
   .error-card-header {
     display: flex;
@@ -1156,11 +1166,11 @@ export function renderLivePage(options: LivePageOptions): string {
         p.classList.add('err');
         p.title = 'Tap to copy error';
         p.addEventListener('click', function () {
-          copyText(text.replace(/^\[Error\]\s*/, ''), function () {
+          copyText(text.slice(7).trim(), function () {
             notify('Copied error to clipboard');
           });
         });
-        showError('Tool error', text.replace(/^\[Error\]\s*/, ''));
+        showError('Tool error', text.slice(7).trim());
       }
       else if (text.indexOf('[Success]') === 0 || text.indexOf('[Connected]') === 0) p.classList.add('ok');
     }

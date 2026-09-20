@@ -123,4 +123,13 @@ describe('PWA & Live Voice Enhancements', () => {
     assert.ok(html.includes('mic-slash') || html.includes('line-strike'), 'Mute icon must include visual slash/strike element');
     assert.ok(html.includes('muted-active') || html.includes('cbtn.muted'), 'Mute button must have dedicated muted style state');
   });
+
+  test('renderLivePage includes responsive error card with copy button and dismiss action', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('id="errorCard"'), 'HTML must contain errorCard element');
+    assert.ok(html.includes('id="btnCopyError"'), 'HTML must contain copy error button');
+    assert.ok(html.includes('id="btnDismissError"'), 'HTML must contain dismiss error button');
+    assert.ok(html.includes('.error-card {'), 'CSS must define error-card layout');
+    assert.ok(html.includes('.error-card.visible'), 'CSS must define visible state for error-card');
+  });
 });
