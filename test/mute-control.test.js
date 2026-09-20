@@ -29,14 +29,15 @@ function makeServer() {
   const relayedToPanels = [];
 
   const server = new ChamberVoiceServer({
-    config: {
-      port: 0,
-      token: 'test-token',
-      geminiApiKey: 'test-key',
-      model: 'models/gemini-3.8-live',
-      voice: 'Puck',
-      systemPromptContext: '',
-    },
+    port: 0,
+    token: 'test-token',
+    geminiApiKey: 'test-key',
+    model: 'models/gemini-3.8-live',
+    voice: 'Puck',
+    systemPromptContext: '',
+    livePort: 0,
+    livePublicOrigin: null,
+    taskboardEnabled: false,
   });
 
   server.setLiveServer({
