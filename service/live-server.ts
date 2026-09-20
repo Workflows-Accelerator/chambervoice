@@ -1,8 +1,68 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 
 import { LiveSessionTokens } from './live-session.js';
 import { renderLivePage } from './live-page.js';
+
+export function reclaimStalePort(port: number): boolean {
+  if (process.platform !== 'linux' || !port || port <= 0) return false;
+  try {
+    const hexPort = port.toString(16).toUpperCase().padStart(4, '0');
+    let targetInode: string | null = null;
+
+    const parseTcp = (filePath: string) => {
+      if (!fs.existsSync(filePath)) return;
+      const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n').slice(1);
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        const local = parts[1];
+        const state = parts[3];
+        if (state === '0A' && local.endsWith(':' + hexPort)) {
+          targetInode = parts[9];
+          break;
+        }
+      }
+    };
+
+    parseTcp('/proc/net/tcp');
+    if (!targetInode) parseTcp('/proc/net/tcp6');
+    if (!targetInode) return false;
+
+    let reclaimed = false;
+    const pids = fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p));
+    for (const pidStr of pids) {
+      if (pidStr === String(process.pid) || pidStr === '1') continue;
+      const pid = parseInt(pidStr, 10);
+      try {
+        const fds = fs.readdirSync(`/proc/${pid}/fd`);
+        for (const fd of fds) {
+          try {
+            const link = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+            if (link === `socket:[${targetInode}]`) {
+              const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+              if (
+                cmdline.includes('service/main.js') ||
+                cmdline.includes('chambervoice') ||
+                cmdline.includes('gemini-live')
+              ) {
+                console.log(`[ChamberVoice Service] Terminating stale instance PID ${pid} holding port ${port}...`);
+                process.kill(pid, 'SIGTERM');
+                setTimeout(() => {
+                  try { process.kill(pid, 'SIGKILL'); } catch {}
+                }, 200);
+                reclaimed = true;
+              }
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+    return reclaimed;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The public-origin voice listener.
@@ -414,10 +474,16 @@ export class ChamberVoiceLiveServer {
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
+        if (this.options.port > 0) {
+          reclaimStalePort(this.options.port);
+        }
         return await this.start();
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         await this.discardServer();
+        if (code === 'EADDRINUSE' && this.options.port > 0) {
+          reclaimStalePort(this.options.port);
+        }
         if (attempt === attempts) {
           throw err;
         }

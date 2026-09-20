@@ -1,7 +1,7 @@
 import { loadInitialConfig } from './config.js';
 import { GeminiLiveSession } from './gemini-live.js';
 import { ChamberVoiceServer } from './server.js';
-import { ChamberVoiceLiveServer } from './live-server.js';
+import { ChamberVoiceLiveServer, reclaimStalePort } from './live-server.js';
 
 async function main() {
   const config = loadInitialConfig();
@@ -39,6 +39,9 @@ async function main() {
   try {
     const boundPort = await server.start();
     console.log(`[ChamberVoice Service] Ready and listening on 127.0.0.1:${boundPort}`);
+
+    // Reclaim port if held by a previous stale instance
+    reclaimStalePort(config.livePort);
 
     // Taking the port is retried in the background. A restart can leave the
     // previous process holding it for a moment, and a listener that lost that
