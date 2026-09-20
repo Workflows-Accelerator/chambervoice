@@ -9,8 +9,8 @@ describe('ChamberVoice Extension Manifest', () => {
     const raw = fs.readFileSync('package.json', 'utf8');
     const result = parseManifestJson(raw);
     assert.equal(result.ok, true, `Parse failed: ${JSON.stringify(result)}`);
-    assert.equal(result.version, '1.0.2');
-    assert.equal(result.manifest.contributes.panel.id, 'gemini-live');
+    assert.equal(result.version, '1.1.0');
+    assert.equal(result.manifest.contributes.panel.id, 'chambervoice');
     assert.equal(result.manifest.contributes.panel.name, 'ChamberVoice');
     assert.equal(result.manifest.contributes.panel.icon, 'icon.svg');
     assert.equal(result.manifest.contributes.service?.entry, 'service/main.js');
@@ -21,7 +21,7 @@ describe('ChamberVoice Extension Manifest', () => {
   test('OpenChamber inspectGuestPackage verifies built package on disk', async () => {
     const inspected = await inspectGuestPackage('.', { openchamberVersion: '1.24.2' });
     assert.equal(inspected.ok, true, `Package inspection failed: ${JSON.stringify(inspected)}`);
-    assert.equal(inspected.guest.id, 'gemini-live');
+    assert.equal(inspected.guest.id, 'chambervoice');
     assert.equal(inspected.guest.entry, 'panel/index.html');
     assert.equal(inspected.guest.service.entry, 'service/main.js');
     assert.equal(inspected.guest.integration.name, 'Google Gemini');

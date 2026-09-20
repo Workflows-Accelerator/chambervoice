@@ -1,6 +1,6 @@
 {
-  "name": "openchamber-gemini-live",
-  "version": "1.0.2",
+  "name": "chambervoice",
+  "version": "1.1.0",
   "description": "Ambient, real-time voice supervisor for OpenChamber powered by Gemini Multimodal Live API",
   "type": "module",
   "scripts": {
@@ -22,7 +22,7 @@
         "files"
       ],
       "panel": {
-        "id": "gemini-live",
+        "id": "chambervoice",
         "name": "ChamberVoice",
         "icon": "icon.svg",
         "entry": "panel/index.html"

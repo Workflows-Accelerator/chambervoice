@@ -111,7 +111,10 @@ export function resolveHostPassword(): string | null {
   if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim();
 
   try {
-    const storagePath = path.join(resolveDataDir(), 'guest-storage', 'gemini-live.json');
+    const dataDir = resolveDataDir();
+    const primaryPath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
+    const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const storagePath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
     if (!fs.existsSync(storagePath)) return null;
     const parsed = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
     const value = parsed?.host_password;
@@ -126,7 +129,10 @@ export function resolveHostOrigin(): string {
   if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim().replace(/\/+$/, '');
 
   try {
-    const storagePath = path.join(resolveDataDir(), 'guest-storage', 'gemini-live.json');
+    const dataDir = resolveDataDir();
+    const primaryPath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
+    const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const storagePath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
     if (fs.existsSync(storagePath)) {
       const parsed = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
       const value = parsed?.host_origin;

@@ -77,7 +77,10 @@ export const DEFAULT_LIVE_PORT = 3009;
  */
 function readLiveSetting(key: string): string | null {
   try {
-    const guestStoragePath = path.join(resolveDataDir(), 'guest-storage', 'gemini-live.json');
+    const dataDir = resolveDataDir();
+    const primaryPath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
+    const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const guestStoragePath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
     if (!fs.existsSync(guestStoragePath)) return null;
     const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
     const value = parsed?.[key];
@@ -145,10 +148,12 @@ export function resolveGeminiApiKey(inMemoryOverride?: string | null): string | 
     return process.env.GEMINI_API_KEY.trim();
   }
 
-  // Look in guest-storage/gemini-live.json
+  // Look in guest-storage/chambervoice.json or gemini-live.json
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const primaryPath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
+    const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const guestStoragePath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
     if (fs.existsSync(guestStoragePath)) {
       const raw = fs.readFileSync(guestStoragePath, 'utf8');
       const parsed = JSON.parse(raw);
@@ -167,7 +172,7 @@ export function resolveGeminiApiKey(inMemoryOverride?: string | null): string | 
     if (fs.existsSync(guestAuthPath)) {
       const raw = fs.readFileSync(guestAuthPath, 'utf8');
       const parsed = JSON.parse(raw);
-      const guestEntry = parsed.guests?.['gemini-live'];
+      const guestEntry = parsed.guests?.['chambervoice'] || parsed.guests?.['gemini-live'];
       if (guestEntry?.accessToken) {
         return guestEntry.accessToken.trim();
       }
