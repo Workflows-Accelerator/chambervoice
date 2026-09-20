@@ -99,6 +99,15 @@ export { ChamberVoiceServer } from './server.js';
 export { ChamberVoiceLiveServer } from './live-server.js';
 export { LiveSessionTokens } from './live-session.js';
 export { renderLivePage } from './live-page.js';
+export {
+  ChamberVoiceLogger,
+  getLogger,
+  setLogger,
+  sanitizeLogValue,
+  LOG_MAX_BYTES,
+  LOG_MAX_FILES,
+  REDACTED,
+} from './logger.js';
 export * from './cost.js';
 
 // If executed directly, run the server

@@ -1296,6 +1296,215 @@ var SessionReader = class {
   }
 };
 
+// service/logger.js
+import fs22 from "node:fs";
+import path22 from "node:path";
+import fs5 from "node:fs";
+import path5 from "node:path";
+import os4 from "node:os";
+function resolveDataDir3() {
+  if (process.env.OPENCHAMBER_DATA_DIR) {
+    return process.env.OPENCHAMBER_DATA_DIR;
+  }
+  const workspaceData = path5.join(process.cwd(), ".openchamber-data");
+  if (fs5.existsSync(workspaceData)) {
+    return workspaceData;
+  }
+  const parentWorkspaceData = "/workspace/.openchamber-data";
+  if (fs5.existsSync(parentWorkspaceData)) {
+    return parentWorkspaceData;
+  }
+  return path5.join(os4.homedir(), ".openchamber");
+}
+var LOG_MAX_BYTES = 1024 * 1024;
+var LOG_MAX_FILES = 5;
+var LEVEL_ORDER = {
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40
+};
+var REDACTED_KEY = /(api[-_]?key|token|secret|password|authorization|bearer|cookie)/i;
+var REDACTED = "[redacted]";
+var MEDIA_KEY = /^(pcmbase64|audiochunks?|data|audio)$/i;
+var MAX_STRING = 600;
+var MAX_ARRAY = 20;
+var MAX_DEPTH = 4;
+function sanitizeLogValue(value, depth = 0) {
+  if (value === null || value === void 0) return value;
+  if (typeof value === "string") {
+    return value.length > MAX_STRING ? `${value.slice(0, MAX_STRING)}...[+${value.length - MAX_STRING} chars]` : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "bigint") return String(value);
+  if (typeof value === "function" || typeof value === "symbol") return void 0;
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message, stack: value.stack?.split("\n").slice(0, 4).join("\n") };
+  }
+  if (depth >= MAX_DEPTH) return "[depth-limit]";
+  if (Array.isArray(value)) {
+    const head = value.slice(0, MAX_ARRAY).map((entry) => sanitizeLogValue(entry, depth + 1));
+    if (value.length > MAX_ARRAY) head.push(`[+${value.length - MAX_ARRAY} more]`);
+    return head;
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (REDACTED_KEY.test(key)) {
+        out[key] = REDACTED;
+        continue;
+      }
+      if (MEDIA_KEY.test(key)) {
+        if (typeof entry === "string") out[key] = `[${entry.length} b64 chars]`;
+        else if (Array.isArray(entry)) out[key] = `[${entry.length} chunks]`;
+        else out[key] = "[media]";
+        continue;
+      }
+      const cleaned = sanitizeLogValue(entry, depth + 1);
+      if (cleaned !== void 0) out[key] = cleaned;
+    }
+    return out;
+  }
+  return String(value);
+}
+var ChamberVoiceLogger = class {
+  dir;
+  file;
+  level;
+  maxBytes;
+  maxFiles;
+  now;
+  size = 0;
+  disabled = false;
+  constructor(options = {}) {
+    this.dir = options.dir ?? path22.join(resolveDataDir3(), "logs", "chambervoice");
+    this.level = options.level ?? "info";
+    this.maxBytes = options.maxBytes ?? LOG_MAX_BYTES;
+    this.maxFiles = Math.max(1, options.maxFiles ?? LOG_MAX_FILES);
+    this.now = options.now ?? Date.now;
+    this.file = path22.join(this.dir, "chambervoice.log");
+    try {
+      fs22.mkdirSync(this.dir, { recursive: true });
+      this.size = fs22.existsSync(this.file) ? fs22.statSync(this.file).size : 0;
+    } catch {
+      this.disabled = true;
+    }
+  }
+  getFilePath() {
+    return this.file;
+  }
+  isEnabled() {
+    return !this.disabled;
+  }
+  setLevel(level) {
+    this.level = level;
+  }
+  /**
+   * Roll `chambervoice.log` to `.1`, `.1` to `.2`, and drop whatever falls off
+   * the end. Oldest is deleted first so the total footprint stays bounded at
+   * maxBytes * maxFiles no matter how long a call runs.
+   */
+  rotate() {
+    try {
+      const oldest = `${this.file}.${this.maxFiles - 1}`;
+      if (fs22.existsSync(oldest)) fs22.unlinkSync(oldest);
+      for (let index = this.maxFiles - 2; index >= 0; index--) {
+        const from = index === 0 ? this.file : `${this.file}.${index}`;
+        const to = `${this.file}.${index + 1}`;
+        if (fs22.existsSync(from)) fs22.renameSync(from, to);
+      }
+      this.size = 0;
+    } catch {
+    }
+  }
+  write(level, event, payload) {
+    if (this.disabled) return;
+    if (LEVEL_ORDER[level] < LEVEL_ORDER[this.level]) return;
+    let line;
+    try {
+      const record = {
+        ts: new Date(this.now()).toISOString(),
+        level,
+        event
+      };
+      if (payload && Object.keys(payload).length > 0) {
+        record.data = sanitizeLogValue(payload);
+      }
+      line = `${JSON.stringify(record)}
+`;
+    } catch {
+      line = `${JSON.stringify({ ts: new Date(this.now()).toISOString(), level, event, data: "[unserializable]" })}
+`;
+    }
+    const bytes = Buffer.byteLength(line);
+    if (this.size + bytes > this.maxBytes) this.rotate();
+    try {
+      fs22.appendFileSync(this.file, line);
+      this.size += bytes;
+    } catch {
+      this.disabled = true;
+    }
+  }
+  debug(event, payload) {
+    this.write("debug", event, payload);
+  }
+  info(event, payload) {
+    this.write("info", event, payload);
+  }
+  warn(event, payload) {
+    this.write("warn", event, payload);
+  }
+  error(event, payload) {
+    this.write("error", event, payload);
+  }
+  /** Files currently on disk, newest first. Used by the diagnostics endpoint. */
+  listFiles() {
+    if (this.disabled) return [];
+    try {
+      return fs22.readdirSync(this.dir).filter((name) => name.startsWith("chambervoice.log")).map((name) => {
+        let bytes = 0;
+        try {
+          bytes = fs22.statSync(path22.join(this.dir, name)).size;
+        } catch {
+          bytes = 0;
+        }
+        return { name, bytes };
+      }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return [];
+    }
+  }
+  /**
+   * Last `limit` lines across the rotation, oldest first.
+   *
+   * Reads the current file and walks back through older ones only while more
+   * lines are still needed, so asking for a handful never loads the full cap
+   * into memory.
+   */
+  tail(limit = 200) {
+    if (this.disabled) return [];
+    const lines = [];
+    for (let index = 0; index < this.maxFiles && lines.length < limit; index++) {
+      const target = index === 0 ? this.file : `${this.file}.${index}`;
+      try {
+        if (!fs22.existsSync(target)) continue;
+        const contents = fs22.readFileSync(target, "utf8").split("\n").filter(Boolean);
+        lines.unshift(...contents.slice(Math.max(0, contents.length - (limit - lines.length))));
+      } catch {
+      }
+    }
+    return lines.slice(-limit);
+  }
+};
+var shared = null;
+function getLogger() {
+  if (!shared) shared = new ChamberVoiceLogger();
+  return shared;
+}
+function setLogger(logger) {
+  shared = logger;
+}
+
 // service/server.ts
 var ChamberVoiceServer = class {
   config;
@@ -1313,10 +1522,28 @@ var ChamberVoiceServer = class {
   liveServer = null;
   sessionReader;
   taskboardReader;
+  log = getLogger();
+  /**
+   * When each pending tool call was dispatched, keyed by call id.
+   *
+   * A tool that never comes back is the failure that leaves the user listening
+   * to silence, so the wait itself has to be measurable: without this, a call
+   * that hung for ten minutes and one that answered instantly look identical
+   * afterwards.
+   */
+  toolCallStarts = /* @__PURE__ */ new Map();
   constructor(config) {
     this.config = config;
     this.sessionReader = new SessionReader();
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
+    this.log.info("service.start", {
+      port: config.port,
+      model: config.model,
+      voice: config.voice,
+      livePort: config.livePort,
+      liveOriginConfigured: Boolean(config.livePublicOrigin),
+      taskboardEnabled: config.taskboardEnabled
+    });
   }
   /**
    * Attach the public-origin voice listener. Audio captured by the voice window
@@ -1327,7 +1554,40 @@ var ChamberVoiceServer = class {
     this.liveServer = liveServer;
   }
   handleLiveAudioChunk(pcmBase64) {
+    this.trackInboundAudio(pcmBase64.length);
     this.geminiSession?.sendRealtimeAudio(pcmBase64);
+  }
+  /**
+   * Summarise the inbound microphone stream on a fixed cadence.
+   *
+   * A chunk arrives roughly every 250ms, so logging each one would bury every
+   * other event and burn the retention budget on noise. A periodic summary
+   * still answers the question that matters: a gap in these lines is the phone
+   * suspending capture, which is exactly what a locked screen looks like.
+   */
+  audioWindow = { chunks: 0, bytes: 0, since: 0, lastChunkAt: 0 };
+  trackInboundAudio(b64Length) {
+    const now = Date.now();
+    if (this.audioWindow.since === 0) this.audioWindow.since = now;
+    const gap = this.audioWindow.lastChunkAt ? now - this.audioWindow.lastChunkAt : 0;
+    if (gap > 3e3) {
+      this.log.warn("audio.gap", {
+        gapMs: gap,
+        geminiConnected: this.geminiSession?.getConnected() ?? false,
+        liveLinked: this.liveServer?.isLinked() ?? false
+      });
+    }
+    this.audioWindow.lastChunkAt = now;
+    this.audioWindow.chunks += 1;
+    this.audioWindow.bytes += b64Length;
+    if (now - this.audioWindow.since >= 15e3) {
+      this.log.debug("audio.in", {
+        chunks: this.audioWindow.chunks,
+        b64Chars: this.audioWindow.bytes,
+        windowMs: now - this.audioWindow.since
+      });
+      this.audioWindow = { chunks: 0, bytes: 0, since: now, lastChunkAt: now };
+    }
   }
   /** Snapshot a voice window receives the moment it connects. */
   buildLiveHello() {
@@ -1399,6 +1659,11 @@ var ChamberVoiceServer = class {
     }
   }
   handleLiveLinkChange(linked) {
+    this.log.info(linked ? "voice.linked" : "voice.unlinked", {
+      geminiConnected: this.geminiSession?.getConnected() ?? false,
+      rosterSize: this.latestSessions.length,
+      pendingTools: this.pendingToolCalls.length
+    });
     this.pendingTranscripts.push({
       role: "model",
       text: linked ? "[Notice] Voice window connected. Microphone is live." : "[Notice] Voice window disconnected. Microphone stopped.",
@@ -1419,6 +1684,12 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("transcript", (evt) => {
+      this.log.info("transcript", {
+        role: evt.role,
+        text: evt.text,
+        turnId: evt.turnId,
+        final: evt.final === true
+      });
       this.pendingTranscripts.push(evt);
       this.liveServer?.broadcast({ type: "transcript", data: evt });
       this.broadcastWs({ type: "transcript", data: evt });
@@ -1431,6 +1702,17 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("toolCall", (call) => {
+      this.log.info("tool.requested", {
+        callId: call.callId,
+        name: call.name,
+        args: call.args,
+        // A tool queued for the panel while no panel is attached is the exact
+        // shape of the mobile hang, so the executor is recorded at dispatch.
+        executor: call.name === "list_active_sessions" ? "service" : "panel",
+        panelAttached: (this.wss?.clients.size ?? 0) > 0,
+        pollersWaiting: this.pollResolvers.length,
+        liveLinked: this.liveServer?.isLinked() ?? false
+      });
       if (call.name === "list_active_sessions") {
         const result = {
           sessions: this.latestSessions.map((s) => ({
@@ -1442,8 +1724,19 @@ var ChamberVoiceServer = class {
           }))
         };
         this.geminiSession?.sendToolResponse(call.callId, result);
+        this.log.info("tool.completed", {
+          callId: call.callId,
+          name: call.name,
+          executor: "service",
+          durationMs: 0,
+          sessionCount: result.sessions.length,
+          // The roster is pushed by the panel, so an empty list here means the
+          // supervisor is answering from no data rather than from an idle host.
+          rosterStale: this.latestSessions.length === 0
+        });
         return;
       }
+      this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
       this.pendingToolCalls.push({
         callId: call.callId,
         name: call.name,
@@ -1454,6 +1747,12 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("connected", () => {
+      this.log.info("gemini.connected", {
+        model: this.config.model,
+        voice: this.config.voice,
+        rosterSize: this.latestSessions.length,
+        liveLinked: this.liveServer?.isLinked() ?? false
+      });
       this.pendingTranscripts.push({
         role: "model",
         text: `[Connected] Gemini Live session active (${this.config.model})`,
@@ -1464,6 +1763,7 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("error", (err) => {
+      this.log.error("gemini.error", { err, pendingTools: this.pendingToolCalls.length });
       this.pendingTranscripts.push({
         role: "model",
         text: `[Error] ${err.message || "Gemini Live error"}`,
@@ -1473,6 +1773,20 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("disconnected", (info) => {
+      this.log.info("gemini.disconnected", {
+        code: info.code,
+        reason: info.reason,
+        clean: info.code === 1e3,
+        // Tools still outstanding at disconnect never received a response, so
+        // the model was left waiting on them when the socket went away.
+        abandonedTools: Array.from(this.toolCallStarts.values()).map((entry) => ({
+          name: entry.name,
+          waitedMs: Date.now() - entry.startedAt
+        })),
+        usage: this.latestUsage,
+        cost: this.latestCost?.formatted?.total ?? null
+      });
+      this.toolCallStarts.clear();
       if (info.code !== 1e3) {
         this.pendingTranscripts.push({
           role: "model",
@@ -1728,6 +2042,12 @@ var ChamberVoiceServer = class {
                 return;
               }
               const minted = this.liveServer.mintSessionPath();
+              this.log.info("voice.linkMinted", {
+                origin: this.config.livePublicOrigin,
+                expiresAt: minted.expiresAt,
+                geminiConnected: this.geminiSession?.getConnected() ?? false,
+                rosterSize: this.latestSessions.length
+              });
               this.sendJson(res, 200, {
                 status: "ok",
                 url: `${this.config.livePublicOrigin}${minted.path}`,
@@ -1742,14 +2062,34 @@ var ChamberVoiceServer = class {
             }
             if (action === "tool_result") {
               const { callId, output } = payload;
+              const started = callId ? this.toolCallStarts.get(callId) : void 0;
+              if (callId) this.toolCallStarts.delete(callId);
               if (callId && this.geminiSession) {
                 this.geminiSession.sendToolResponse(callId, output || {});
               }
+              this.log.info("tool.completed", {
+                callId,
+                name: started?.name ?? "unknown",
+                executor: "panel",
+                durationMs: started ? Date.now() - started.startedAt : null,
+                failed: Boolean(output?.error),
+                error: output?.error,
+                // A result arriving with no recorded dispatch means the panel
+                // answered a call this process never queued (a reconnect, or a
+                // second panel), which would otherwise look like a normal reply.
+                orphaned: !started,
+                delivered: Boolean(this.geminiSession)
+              });
               this.sendJson(res, 200, { status: "ok" });
               return;
             }
             if (action === "session_snapshot") {
               if (Array.isArray(payload?.sessions)) {
+                this.log.debug("roster.updated", {
+                  source: "panel",
+                  count: payload.sessions.length,
+                  previousCount: this.latestSessions.length
+                });
                 this.latestSessions = payload.sessions;
                 this.pushSessionsToLive();
               }
@@ -1821,6 +2161,17 @@ var ChamberVoiceServer = class {
           } catch (err) {
             this.sendJson(res, 400, { error: err.message || "Invalid control payload" });
           }
+          return;
+        }
+        if (pathname === "/logs" && req.method === "GET") {
+          const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "200", 10) || 200, 1), 2e3);
+          this.sendJson(res, 200, {
+            status: "ok",
+            file: this.log.getFilePath(),
+            enabled: this.log.isEnabled(),
+            files: this.log.listFiles(),
+            lines: this.log.tail(limit)
+          });
           return;
         }
         if (pathname === "/status" && req.method === "GET") {
@@ -4025,18 +4376,25 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 }
 export {
   ChamberVoiceLiveServer,
+  ChamberVoiceLogger,
   ChamberVoiceServer,
   DEFAULT_LIVE_PORT,
   DEFAULT_MODEL_PRICING,
   GeminiLiveSession,
+  LOG_MAX_BYTES,
+  LOG_MAX_FILES,
   LiveCostTracker,
   LiveSessionTokens2 as LiveSessionTokens,
   PRICING_SCHEDULE,
+  REDACTED,
   calculateLiveSessionCost,
   formatUsd,
+  getLogger,
   loadInitialConfig,
   renderLivePage2 as renderLivePage,
   resolveLivePort,
   resolveLivePublicOrigin,
-  resolvePricing
+  resolvePricing,
+  sanitizeLogValue,
+  setLogger
 };

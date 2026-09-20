@@ -6,6 +6,7 @@ import { ChamberVoiceLiveServer } from './live-server.js';
 import { TOOL_DECLARATIONS } from './tools.js';
 import { SessionReader, formatDurationHuman, formatRunningSince, formatLastActive } from './session-reader.js';
 import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
+import { getLogger } from './logger.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -31,11 +32,30 @@ export class ChamberVoiceServer {
   private liveServer: ChamberVoiceLiveServer | null = null;
   private sessionReader: SessionReader;
   private taskboardReader: TaskboardReader;
+  private log = getLogger();
+
+  /**
+   * When each pending tool call was dispatched, keyed by call id.
+   *
+   * A tool that never comes back is the failure that leaves the user listening
+   * to silence, so the wait itself has to be measurable: without this, a call
+   * that hung for ten minutes and one that answered instantly look identical
+   * afterwards.
+   */
+  private toolCallStarts = new Map<string, { name: string; startedAt: number }>();
 
   constructor(config: ServiceConfig) {
     this.config = config;
     this.sessionReader = new SessionReader();
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
+    this.log.info('service.start', {
+      port: config.port,
+      model: config.model,
+      voice: config.voice,
+      livePort: config.livePort,
+      liveOriginConfigured: Boolean(config.livePublicOrigin),
+      taskboardEnabled: config.taskboardEnabled,
+    });
   }
 
   /**
@@ -48,7 +68,46 @@ export class ChamberVoiceServer {
   }
 
   public handleLiveAudioChunk(pcmBase64: string): void {
+    this.trackInboundAudio(pcmBase64.length);
     this.geminiSession?.sendRealtimeAudio(pcmBase64);
+  }
+
+  /**
+   * Summarise the inbound microphone stream on a fixed cadence.
+   *
+   * A chunk arrives roughly every 250ms, so logging each one would bury every
+   * other event and burn the retention budget on noise. A periodic summary
+   * still answers the question that matters: a gap in these lines is the phone
+   * suspending capture, which is exactly what a locked screen looks like.
+   */
+  private audioWindow = { chunks: 0, bytes: 0, since: 0, lastChunkAt: 0 };
+
+  private trackInboundAudio(b64Length: number): void {
+    const now = Date.now();
+    if (this.audioWindow.since === 0) this.audioWindow.since = now;
+
+    const gap = this.audioWindow.lastChunkAt ? now - this.audioWindow.lastChunkAt : 0;
+    // A gap far beyond the normal cadence is a stall, not a pause between
+    // words, and it is worth its own line the moment it happens.
+    if (gap > 3000) {
+      this.log.warn('audio.gap', {
+        gapMs: gap,
+        geminiConnected: this.geminiSession?.getConnected() ?? false,
+        liveLinked: this.liveServer?.isLinked() ?? false,
+      });
+    }
+    this.audioWindow.lastChunkAt = now;
+    this.audioWindow.chunks += 1;
+    this.audioWindow.bytes += b64Length;
+
+    if (now - this.audioWindow.since >= 15000) {
+      this.log.debug('audio.in', {
+        chunks: this.audioWindow.chunks,
+        b64Chars: this.audioWindow.bytes,
+        windowMs: now - this.audioWindow.since,
+      });
+      this.audioWindow = { chunks: 0, bytes: 0, since: now, lastChunkAt: now };
+    }
   }
 
   /** Snapshot a voice window receives the moment it connects. */
@@ -128,6 +187,11 @@ export class ChamberVoiceServer {
   }
 
   public handleLiveLinkChange(linked: boolean): void {
+    this.log.info(linked ? 'voice.linked' : 'voice.unlinked', {
+      geminiConnected: this.geminiSession?.getConnected() ?? false,
+      rosterSize: this.latestSessions.length,
+      pendingTools: this.pendingToolCalls.length,
+    });
     this.pendingTranscripts.push({
       role: 'model',
       text: linked
@@ -156,6 +220,15 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('transcript', (evt: TranscriptEvent) => {
+      // Transcripts are recorded so a call can be replayed afterwards: "it
+      // started to talk but never got to the answer" is only diagnosable if
+      // what was actually said survives the call.
+      this.log.info('transcript', {
+        role: evt.role,
+        text: evt.text,
+        turnId: (evt as any).turnId,
+        final: (evt as any).final === true,
+      });
       this.pendingTranscripts.push(evt);
       this.liveServer?.broadcast({ type: 'transcript', data: evt });
       this.broadcastWs({ type: 'transcript', data: evt });
@@ -170,6 +243,18 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('toolCall', (call: { callId: string; name: string; args: any }) => {
+      this.log.info('tool.requested', {
+        callId: call.callId,
+        name: call.name,
+        args: call.args,
+        // A tool queued for the panel while no panel is attached is the exact
+        // shape of the mobile hang, so the executor is recorded at dispatch.
+        executor: call.name === 'list_active_sessions' ? 'service' : 'panel',
+        panelAttached: (this.wss?.clients.size ?? 0) > 0,
+        pollersWaiting: this.pollResolvers.length,
+        liveLinked: this.liveServer?.isLinked() ?? false,
+      });
+
       // If list_active_sessions can be answered directly from cached session snapshot:
       if (call.name === 'list_active_sessions') {
         const result = {
@@ -182,10 +267,21 @@ export class ChamberVoiceServer {
           })),
         };
         this.geminiSession?.sendToolResponse(call.callId, result);
+        this.log.info('tool.completed', {
+          callId: call.callId,
+          name: call.name,
+          executor: 'service',
+          durationMs: 0,
+          sessionCount: result.sessions.length,
+          // The roster is pushed by the panel, so an empty list here means the
+          // supervisor is answering from no data rather than from an idle host.
+          rosterStale: this.latestSessions.length === 0,
+        });
         return;
       }
 
       // Otherwise queue for panel execution:
+      this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
       this.pendingToolCalls.push({
         callId: call.callId,
         name: call.name,
@@ -197,6 +293,12 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('connected', () => {
+      this.log.info('gemini.connected', {
+        model: this.config.model,
+        voice: this.config.voice,
+        rosterSize: this.latestSessions.length,
+        liveLinked: this.liveServer?.isLinked() ?? false,
+      });
       this.pendingTranscripts.push({
         role: 'model',
         text: `[Connected] Gemini Live session active (${this.config.model})`,
@@ -208,6 +310,7 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('error', (err: Error) => {
+      this.log.error('gemini.error', { err, pendingTools: this.pendingToolCalls.length });
       this.pendingTranscripts.push({
         role: 'model',
         text: `[Error] ${err.message || 'Gemini Live error'}`,
@@ -218,6 +321,20 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('disconnected', (info) => {
+      this.log.info('gemini.disconnected', {
+        code: info.code,
+        reason: info.reason,
+        clean: info.code === 1000,
+        // Tools still outstanding at disconnect never received a response, so
+        // the model was left waiting on them when the socket went away.
+        abandonedTools: Array.from(this.toolCallStarts.values()).map((entry) => ({
+          name: entry.name,
+          waitedMs: Date.now() - entry.startedAt,
+        })),
+        usage: this.latestUsage,
+        cost: this.latestCost?.formatted?.total ?? null,
+      });
+      this.toolCallStarts.clear();
       if (info.code !== 1000) {
         this.pendingTranscripts.push({
           role: 'model',
@@ -523,6 +640,12 @@ export class ChamberVoiceServer {
                 return;
               }
               const minted = this.liveServer.mintSessionPath();
+              this.log.info('voice.linkMinted', {
+                origin: this.config.livePublicOrigin,
+                expiresAt: minted.expiresAt,
+                geminiConnected: this.geminiSession?.getConnected() ?? false,
+                rosterSize: this.latestSessions.length,
+              });
               this.sendJson(res, 200, {
                 status: 'ok',
                 url: `${this.config.livePublicOrigin}${minted.path}`,
@@ -539,15 +662,41 @@ export class ChamberVoiceServer {
 
             if (action === 'tool_result') {
               const { callId, output } = payload;
+              const started = callId ? this.toolCallStarts.get(callId) : undefined;
+              if (callId) this.toolCallStarts.delete(callId);
+
               if (callId && this.geminiSession) {
                 this.geminiSession.sendToolResponse(callId, output || {});
               }
+
+              this.log.info('tool.completed', {
+                callId,
+                name: started?.name ?? 'unknown',
+                executor: 'panel',
+                durationMs: started ? Date.now() - started.startedAt : null,
+                failed: Boolean(output?.error),
+                error: output?.error,
+                // A result arriving with no recorded dispatch means the panel
+                // answered a call this process never queued (a reconnect, or a
+                // second panel), which would otherwise look like a normal reply.
+                orphaned: !started,
+                delivered: Boolean(this.geminiSession),
+              });
+
               this.sendJson(res, 200, { status: 'ok' });
               return;
             }
 
             if (action === 'session_snapshot') {
               if (Array.isArray(payload?.sessions)) {
+                // The roster only ever arrives from an attached panel. Logging
+                // the source makes the mobile gap explicit: with no panel there
+                // is no snapshot, so the supervisor talks about an empty world.
+                this.log.debug('roster.updated', {
+                  source: 'panel',
+                  count: payload.sessions.length,
+                  previousCount: this.latestSessions.length,
+                });
                 this.latestSessions = payload.sessions;
                 // The voice window has no subscription of its own, so session
                 // changes reach it through this push.
@@ -627,6 +776,21 @@ export class ChamberVoiceServer {
           } catch (err: any) {
             this.sendJson(res, 400, { error: err.message || 'Invalid control payload' });
           }
+          return;
+        }
+
+        // Diagnostics: recent log lines and the retained file sizes. Reading
+        // the record must not require shell access to the host, because the
+        // person debugging a bad call is often holding a phone.
+        if (pathname === '/logs' && req.method === 'GET') {
+          const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '200', 10) || 200, 1), 2000);
+          this.sendJson(res, 200, {
+            status: 'ok',
+            file: this.log.getFilePath(),
+            enabled: this.log.isEnabled(),
+            files: this.log.listFiles(),
+            lines: this.log.tail(limit),
+          });
           return;
         }
 
