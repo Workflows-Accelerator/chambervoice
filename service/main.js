@@ -857,12 +857,19 @@ function readLiveSetting(key) {
     const dataDir = resolveDataDir();
     const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
     const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
-    const guestStoragePath = fs3.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (!fs3.existsSync(guestStoragePath)) return null;
-    const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
-    const value = parsed?.[key];
-    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-  } catch {
+    for (const storagePath of [primaryPath, fallbackPath]) {
+      if (!fs3.existsSync(storagePath)) continue;
+      try {
+        const parsed = JSON.parse(fs3.readFileSync(storagePath, "utf8"));
+        const value = parsed?.[key];
+        if (typeof value === "string" && value.trim().length > 0) {
+          return value.trim();
+        }
+      } catch (err) {
+      }
+    }
+    return null;
+  } catch (err) {
     return null;
   }
 }
@@ -913,15 +920,18 @@ function resolveGeminiApiKey(inMemoryOverride) {
     const dataDir = resolveDataDir();
     const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
     const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
-    const guestStoragePath = fs3.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (fs3.existsSync(guestStoragePath)) {
-      const raw = fs3.readFileSync(guestStoragePath, "utf8");
-      const parsed = JSON.parse(raw);
-      if (parsed.gemini_api_key && typeof parsed.gemini_api_key === "string") {
-        return parsed.gemini_api_key.trim();
+    for (const storagePath of [primaryPath, fallbackPath]) {
+      if (!fs3.existsSync(storagePath)) continue;
+      try {
+        const raw = fs3.readFileSync(storagePath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed.gemini_api_key && typeof parsed.gemini_api_key === "string" && parsed.gemini_api_key.trim().length > 0) {
+          return parsed.gemini_api_key.trim();
+        }
+      } catch (err) {
       }
     }
-  } catch {
+  } catch (err) {
   }
   try {
     const dataDir = resolveDataDir();
@@ -955,38 +965,90 @@ function resolveGeminiApiKey(inMemoryOverride) {
 function resolveThinkingConfig() {
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
     const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
-    const targetPath = fs3.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
-    if (fs3.existsSync(targetPath)) {
-      const parsed = JSON.parse(fs3.readFileSync(targetPath, "utf8"));
-      const thinkingEnabled = parsed.gemini_thinking_enabled === true || parsed.gemini_thinking_enabled === "true";
-      const budgetParsed = parseInt(parsed.gemini_thinking_budget, 10);
-      const thinkingBudget = Number.isInteger(budgetParsed) && budgetParsed > 0 ? budgetParsed : 1024;
-      return { thinkingEnabled, thinkingBudget };
+    for (const targetPath of [primaryPath, fallbackPath]) {
+      if (!fs3.existsSync(targetPath)) continue;
+      try {
+        const parsed = JSON.parse(fs3.readFileSync(targetPath, "utf8"));
+        if (parsed.gemini_thinking_enabled !== void 0) {
+          const thinkingEnabled = parsed.gemini_thinking_enabled === true || parsed.gemini_thinking_enabled === "true";
+          const budgetParsed = parseInt(parsed.gemini_thinking_budget, 10);
+          const thinkingBudget = Number.isInteger(budgetParsed) && budgetParsed > 0 ? budgetParsed : 1024;
+          return { thinkingEnabled, thinkingBudget };
+        }
+      } catch (err) {
+      }
     }
   } catch (err) {
     getLogger().warn("settings.read_failed", { file: "thinking", message: err?.message });
   }
   return { thinkingEnabled: false, thinkingBudget: 1024 };
 }
+function migrateLegacyGuestStorage() {
+  try {
+    const dataDir = resolveDataDir();
+    const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    if (!fs3.existsSync(fallbackPath)) return;
+    let fallbackData = {};
+    try {
+      fallbackData = JSON.parse(fs3.readFileSync(fallbackPath, "utf8"));
+    } catch {
+      return;
+    }
+    if (!fs3.existsSync(primaryPath)) {
+      fs3.writeFileSync(primaryPath, JSON.stringify(fallbackData, null, 2), "utf8");
+      return;
+    }
+    let primaryData = {};
+    try {
+      primaryData = JSON.parse(fs3.readFileSync(primaryPath, "utf8"));
+    } catch {
+      primaryData = {};
+    }
+    let changed = false;
+    for (const [key, value] of Object.entries(fallbackData)) {
+      if (primaryData[key] === void 0 && value !== void 0) {
+        primaryData[key] = value;
+        changed = true;
+      }
+    }
+    if (changed) {
+      fs3.writeFileSync(primaryPath, JSON.stringify(primaryData, null, 2), "utf8");
+      getLogger().info("storage.migrated_legacy_settings", {
+        keys: Object.keys(primaryData)
+      });
+    }
+  } catch (err) {
+    getLogger().warn("storage.migration_failed", { message: err?.message });
+  }
+}
 function loadInitialConfig() {
+  migrateLegacyGuestStorage();
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
   let model = normalizeGeminiModel(process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL);
   let voice = process.env.GEMINI_VOICE || "Puck";
+  let modelSet = false;
+  let voiceSet = false;
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
     const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
-    const targetPath = fs3.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
-    if (fs3.existsSync(targetPath)) {
-      const parsed = JSON.parse(fs3.readFileSync(targetPath, "utf8"));
-      if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
-        model = normalizeGeminiModel(parsed.gemini_model);
-      }
-      if (parsed.gemini_voice && typeof parsed.gemini_voice === "string" && parsed.gemini_voice.trim()) {
-        voice = parsed.gemini_voice.trim();
+    for (const targetPath of [primaryPath, fallbackPath]) {
+      if (!fs3.existsSync(targetPath)) continue;
+      try {
+        const parsed = JSON.parse(fs3.readFileSync(targetPath, "utf8"));
+        if (!modelSet && parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
+          model = normalizeGeminiModel(parsed.gemini_model);
+          modelSet = true;
+        }
+        if (!voiceSet && parsed.gemini_voice && typeof parsed.gemini_voice === "string" && parsed.gemini_voice.trim()) {
+          voice = parsed.gemini_voice.trim();
+          voiceSet = true;
+        }
+      } catch (err) {
       }
     }
   } catch (err) {
@@ -1013,11 +1075,16 @@ function resolveTaskboardEnabled() {
   if (!installed) return false;
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path3.join(dataDir, "guest-storage", "gemini-live.json");
-    if (fs3.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
-      if (parsed.taskboard_enabled !== void 0) {
-        return parsed.taskboard_enabled === true || parsed.taskboard_enabled === "true";
+    const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    for (const guestStoragePath of [primaryPath, fallbackPath]) {
+      if (!fs3.existsSync(guestStoragePath)) continue;
+      try {
+        const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
+        if (parsed.taskboard_enabled !== void 0) {
+          return parsed.taskboard_enabled === true || parsed.taskboard_enabled === "true";
+        }
+      } catch (err) {
       }
     }
   } catch (err) {
@@ -1956,14 +2023,19 @@ function resolveHostPassword() {
     const dataDir = resolveDataDir();
     const primaryPath = path6.join(dataDir, "guest-storage", "chambervoice.json");
     const fallbackPath = path6.join(dataDir, "guest-storage", "gemini-live.json");
-    const storagePath = fs6.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (!fs6.existsSync(storagePath)) return null;
-    const parsed = JSON.parse(fs6.readFileSync(storagePath, "utf8"));
-    const value = parsed?.host_password;
-    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-  } catch {
+    for (const storagePath of [primaryPath, fallbackPath]) {
+      if (!fs6.existsSync(storagePath)) continue;
+      try {
+        const parsed = JSON.parse(fs6.readFileSync(storagePath, "utf8"));
+        const value = parsed?.host_password;
+        if (typeof value === "string" && value.trim().length > 0) return value.trim();
+      } catch (err) {
+      }
+    }
+  } catch (err) {
     return null;
   }
+  return null;
 }
 function resolveHostOrigin() {
   const fromEnv = process.env.OPENCHAMBER_HOST_ORIGIN;
@@ -1972,15 +2044,18 @@ function resolveHostOrigin() {
     const dataDir = resolveDataDir();
     const primaryPath = path6.join(dataDir, "guest-storage", "chambervoice.json");
     const fallbackPath = path6.join(dataDir, "guest-storage", "gemini-live.json");
-    const storagePath = fs6.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (fs6.existsSync(storagePath)) {
-      const parsed = JSON.parse(fs6.readFileSync(storagePath, "utf8"));
-      const value = parsed?.host_origin;
-      if (typeof value === "string" && value.trim().length > 0) {
-        return value.trim().replace(/\/+$/, "");
+    for (const storagePath of [primaryPath, fallbackPath]) {
+      if (!fs6.existsSync(storagePath)) continue;
+      try {
+        const parsed = JSON.parse(fs6.readFileSync(storagePath, "utf8"));
+        const value = parsed?.host_origin;
+        if (typeof value === "string" && value.trim().length > 0) {
+          return value.trim().replace(/\/+$/, "");
+        }
+      } catch (err) {
       }
     }
-  } catch {
+  } catch (err) {
   }
   return DEFAULT_HOST_ORIGIN;
 }
@@ -6071,6 +6146,7 @@ export {
   getToolDeclarations,
   isTaskboardInstalled,
   loadInitialConfig,
+  migrateLegacyGuestStorage,
   modelDisplayName,
   normalizeGeminiModel,
   readLiveMarkup,
@@ -6081,6 +6157,7 @@ export {
   renderRosterForPrompt,
   renderWebManifest,
   resolveDataDir,
+  resolveGeminiApiKey,
   resolveHostOrigin,
   resolveHostPassword,
   resolveLivePort,

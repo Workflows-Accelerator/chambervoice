@@ -160,14 +160,20 @@ export function resolveHostPassword(): string | null {
     const dataDir = resolveDataDir();
     const primaryPath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
     const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
-    const storagePath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (!fs.existsSync(storagePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
-    const value = parsed?.host_password;
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-  } catch {
+    for (const storagePath of [primaryPath, fallbackPath]) {
+      if (!fs.existsSync(storagePath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
+        const value = parsed?.host_password;
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+      } catch (err) {
+        // Ignore single-file parse error and continue to fallback
+      }
+    }
+  } catch (err) {
     return null;
   }
+  return null;
 }
 
 export function resolveHostOrigin(): string {
@@ -178,15 +184,19 @@ export function resolveHostOrigin(): string {
     const dataDir = resolveDataDir();
     const primaryPath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
     const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
-    const storagePath = fs.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (fs.existsSync(storagePath)) {
-      const parsed = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
-      const value = parsed?.host_origin;
-      if (typeof value === 'string' && value.trim().length > 0) {
-        return value.trim().replace(/\/+$/, '');
+    for (const storagePath of [primaryPath, fallbackPath]) {
+      if (!fs.existsSync(storagePath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
+        const value = parsed?.host_origin;
+        if (typeof value === 'string' && value.trim().length > 0) {
+          return value.trim().replace(/\/+$/, '');
+        }
+      } catch (err) {
+        // Ignore single-file parse error and continue to fallback
       }
     }
-  } catch {
+  } catch (err) {
     // fall through to the loopback default
   }
 

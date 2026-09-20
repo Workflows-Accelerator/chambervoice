@@ -104,6 +104,8 @@ export {
   resolveLivePublicOrigin,
   resolveLivePort,
   resolveDataDir,
+  resolveGeminiApiKey,
+  migrateLegacyGuestStorage,
   DEFAULT_LIVE_PORT,
 } from './config.js';
 export { GeminiLiveSession } from './gemini-live.js';

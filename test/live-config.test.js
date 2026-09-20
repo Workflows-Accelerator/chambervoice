@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { resolveLivePublicOrigin, resolveLivePort, DEFAULT_LIVE_PORT } from '../service/main.js';
+import {
+  resolveLivePublicOrigin,
+  resolveLivePort,
+  resolveGeminiApiKey,
+  migrateLegacyGuestStorage,
+  DEFAULT_LIVE_PORT,
+} from '../service/main.js';
 
 /**
  * The host spawns guest services with a small environment allowlist, so
@@ -99,5 +105,59 @@ describe('Live voice configuration', () => {
   test('rejects a non-numeric port', () => {
     writeStorage({ live_port: 'not-a-port' });
     assert.equal(resolveLivePort(), DEFAULT_LIVE_PORT);
+  });
+
+  test('falls back to gemini-live.json when chambervoice.json exists but misses key', () => {
+    const dir = path.join(dataDir, 'guest-storage');
+    fs.mkdirSync(dir, { recursive: true });
+    // Primary exists with some settings, but misses live_origin, live_port, gemini_api_key
+    fs.writeFileSync(path.join(dir, 'chambervoice.json'), JSON.stringify({ gemini_model: 'models/gemini-3.8-live' }));
+    // Fallback has live_origin, live_port, and gemini_api_key
+    fs.writeFileSync(path.join(dir, 'gemini-live.json'), JSON.stringify({
+      live_origin: 'https://fallback.example.com',
+      live_port: '8477',
+      gemini_api_key: 'test-fallback-key',
+    }));
+
+    assert.equal(resolveLivePublicOrigin(), 'https://fallback.example.com');
+    assert.equal(resolveLivePort(), 8477);
+    assert.equal(resolveGeminiApiKey(), 'test-fallback-key');
+  });
+
+  test('chambervoice.json overrides gemini-live.json when key is present in both', () => {
+    const dir = path.join(dataDir, 'guest-storage');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'chambervoice.json'), JSON.stringify({
+      live_origin: 'https://primary.example.com',
+      gemini_api_key: 'primary-key',
+    }));
+    fs.writeFileSync(path.join(dir, 'gemini-live.json'), JSON.stringify({
+      live_origin: 'https://fallback.example.com',
+      gemini_api_key: 'fallback-key',
+    }));
+
+    assert.equal(resolveLivePublicOrigin(), 'https://primary.example.com');
+    assert.equal(resolveGeminiApiKey(), 'primary-key');
+  });
+
+  test('migrateLegacyGuestStorage backfills missing keys into chambervoice.json', () => {
+    const dir = path.join(dataDir, 'guest-storage');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'chambervoice.json'), JSON.stringify({
+      gemini_model: 'models/gemini-3.8-live',
+    }));
+    fs.writeFileSync(path.join(dir, 'gemini-live.json'), JSON.stringify({
+      gemini_api_key: 'test-migrated-key',
+      host_password: 'test-password',
+      live_origin: 'https://test.example.com',
+    }));
+
+    migrateLegacyGuestStorage();
+
+    const merged = JSON.parse(fs.readFileSync(path.join(dir, 'chambervoice.json'), 'utf8'));
+    assert.equal(merged.gemini_model, 'models/gemini-3.8-live');
+    assert.equal(merged.gemini_api_key, 'test-migrated-key');
+    assert.equal(merged.host_password, 'test-password');
+    assert.equal(merged.live_origin, 'https://test.example.com');
   });
 });
