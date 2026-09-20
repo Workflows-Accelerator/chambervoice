@@ -3711,8 +3711,10 @@ function renderLivePage(options) {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    /* dvh follows the collapsing mobile browser chrome; vh does not, and
-       leaves the hang-up button under the address bar. */
+    /* 100vh first, 100dvh after: a browser without dvh support would discard
+       the dvh declaration entirely and the page would grow with its content,
+       pushing the call controls off the bottom of the screen. */
+    height: 100vh;
     height: 100dvh;
     -webkit-font-smoothing: antialiased;
     user-select: none;
@@ -3774,9 +3776,13 @@ function renderLivePage(options) {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    /* Centring is faked with margin:auto rather than justify-content, because
+       a centred flex container clips overflow at both ends and its scroll
+       area becomes unreachable. margin:auto collapses gracefully the moment
+       the content is taller than the stage, which is what keeps the captions
+       scrollable and the controls on screen. */
     padding: 0 20px;
-    gap: 18px;
+    gap: 14px;
     text-align: center;
   }
 
@@ -3789,7 +3795,27 @@ function renderLivePage(options) {
   }
   #orb { width: 100%; height: 100%; display: block; }
 
-  .stage-text { max-width: 30ch; }
+  .stage-text { max-width: 30ch; flex-shrink: 0; }
+
+  /* The orb and its status text sit in one group whose auto margins centre it
+     in an empty call. Once the conversation starts the hero parks at the top
+     and its free space belongs to the transcript, which grows instead of
+     being pinned against the controls. */
+  .stage-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    margin-block: auto;
+    flex-shrink: 1;
+    min-height: 160px;
+  }
+
+  body.has-captions .stage-hero {
+    margin-block: 18px 0;
+    flex-shrink: 0;
+    min-height: 0;
+  }
 
   .voice-state {
     font-size: 20px;
@@ -3805,13 +3831,16 @@ function renderLivePage(options) {
     min-height: 20px;
   }
 
-  /* Captions: only the last few turns, large enough to read at arm's length */
+  /* Captions take the remaining stage while the controls keep their fixed
+     ground: flex-basis grows the transcript area and min-height keeps a
+     readable window even mid-conversation. */
   .captions {
     width: 100%;
     max-width: 520px;
-    flex-shrink: 1;
-    min-height: 0;
+    flex: 1 1 0;
+    min-height: 84px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     display: flex;
     flex-direction: column;
@@ -3963,7 +3992,12 @@ function renderLivePage(options) {
   }
 
   .session-list {
+    /* min-height:0 is what lets the list scroll inside the sheet: a flex
+       child defaults to min-height:auto and grows the sheet instead. */
+    flex: 1 1 0;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     padding: 0 14px 18px;
     display: flex; flex-direction: column; gap: 9px;
@@ -4018,6 +4052,20 @@ function renderLivePage(options) {
   .notice.warn { border-color: rgba(245,158,11,0.4); color: #fcd34d; }
   .notice.err { border-color: rgba(239,68,68,0.4); color: #fca5a5; }
 
+  /* ---------- phone column ---------- */
+
+  /* The column holding the top bar, stage and controls must itself be the
+     flexed element that fills the screen: left unstated it sized to its
+     content, so the stage never received the screen's height and the
+     transcript squeezed the controls. */
+  .main-col {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
   /* ---------- wider screens ---------- */
 
   /* The phone layout is the design. A larger screen only gets more breathing
@@ -4067,13 +4115,15 @@ function renderLivePage(options) {
   </header>
 
   <main class="stage">
-    <div class="orb-wrap">
-      <canvas id="orb"></canvas>
-    </div>
+    <div class="stage-hero">
+      <div class="orb-wrap">
+        <canvas id="orb"></canvas>
+      </div>
 
-    <div class="stage-text">
-      <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
-      <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
+      <div class="stage-text">
+        <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
+        <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
+      </div>
     </div>
 
     <div class="captions" id="captions"></div>
@@ -4213,6 +4263,9 @@ function renderLivePage(options) {
     if (!text) return;
 
     clearEmpty(captions);
+    // The first caption switches the stage from a centred orb to a
+    // transcript-led layout, so the conversation gets the space.
+    document.body.classList.add('has-captions');
 
     var p = document.createElement('p');
     var cls = role === 'tool' ? 'log' : role;
