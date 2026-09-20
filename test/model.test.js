@@ -92,6 +92,40 @@ describe('modelDisplayName', () => {
   });
 });
 
+describe('test fixtures name real models', () => {
+  test('no fixture references a model id that does not exist', () => {
+    // A fixture of 'models/gemini-3.8-flash-live' once sat in three test files.
+    // No such model exists. It survived because the old normalizer rewrote any
+    // id containing "3.8" into the default, so the bogus value never reached a
+    // real API and the tests passed while asserting nothing.
+    // Assembled from parts so this file, which must name the id to ban it, does
+    // not trip its own check.
+    const KNOWN_FAKE = ['gemini-3.8-' + 'flash-live'];
+    const testDir = path.join(root, 'test');
+    const offenders = [];
+    const self = path.basename(fileURLToPath(import.meta.url));
+
+    for (const file of fs.readdirSync(testDir)) {
+      if (!file.endsWith('.test.js')) continue;
+      if (file === self) continue;
+      const src = fs.readFileSync(path.join(testDir, file), 'utf8');
+      for (const raw of src.split('\n')) {
+        // Comments may name the retired fixture to explain why it was wrong.
+        const line = raw.replace(/\/\/.*$/, '');
+        for (const fake of KNOWN_FAKE) {
+          if (line.includes(fake)) offenders.push(`${file}: ${fake}`);
+        }
+      }
+    }
+
+    assert.deepEqual(
+      offenders,
+      [],
+      `these fixtures name a model that does not exist:\n${offenders.join('\n')}`
+    );
+  });
+});
+
 describe('no stray hardcoded model ids', () => {
   test('source files reference the constant, not a literal model id', () => {
     const offenders = [];

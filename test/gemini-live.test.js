@@ -45,10 +45,12 @@ describe('Gemini Live Protocol & Framing', () => {
     }
   });
 
-  test('Setup handshake contains Gemini 3.8 flash live, voice, and tools', async () => {
+  test('Setup handshake carries the requested model, voice, and tools', async () => {
     const session = new GeminiLiveSession({
       apiKey: 'test-key-mock',
-      model: 'models/gemini-3.8-flash-live',
+      // A real non-default model, taken from the pricing schedule. The fixture
+      // used to be 'models/gemini-3.8-flash-live', which does not exist.
+      model: 'models/gemini-3.1-flash-live-preview',
       voice: 'Aoede',
       apiHost: `127.0.0.1:${mockPort}`,
     });
@@ -62,11 +64,11 @@ describe('Gemini Live Protocol & Framing', () => {
     }
 
     assert.ok(lastReceivedSetup, 'Setup message should have been received by mock server');
-    // The requested model must reach the wire unchanged. This previously
-    // asserted 'models/gemini-3.8-live': the old normalizer rewrote any id
-    // containing "3.8" to the default, so asking for flash silently connected
-    // to a different model and the test codified that substitution.
-    assert.equal(lastReceivedSetup.model, 'models/gemini-3.8-flash-live');
+    // The requested model must reach the wire unchanged. The old normalizer
+    // rewrote any id containing "3.8" to the default, so this assertion passed
+    // only because the bogus fixture happened to be rewritten into the real
+    // default - it proved nothing about pass-through.
+    assert.equal(lastReceivedSetup.model, 'models/gemini-3.1-flash-live-preview');
     assert.equal(lastReceivedSetup.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName, 'Aoede');
 
     const tools = lastReceivedSetup.tools?.[0]?.functionDeclarations;
@@ -100,7 +102,7 @@ describe('Gemini Live Protocol & Framing', () => {
     lastReceivedSetup = null;
     const session = new GeminiLiveSession({
       apiKey: 'test-key-mock',
-      model: 'models/gemini-3.8-flash-live',
+      model: 'models/gemini-3.8-live',
       voice: 'Puck',
       apiHost: `127.0.0.1:${mockPort}`,
       thinkingEnabled: true,

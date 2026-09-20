@@ -21,7 +21,7 @@ describe('ChamberVoice Companion Service', () => {
       port: testPort,
       token: testToken,
       geminiApiKey: null,
-      model: 'models/gemini-3.8-flash-live',
+      model: 'models/gemini-3.8-live',
       voice: 'Puck',
       systemPromptContext: '',
     };
@@ -83,7 +83,7 @@ describe('ChamberVoice Companion Service', () => {
       body: JSON.stringify({
         action: 'config',
         payload: {
-          model: 'models/gemini-3.8-flash-live',
+          model: 'models/gemini-3.8-live',
           voice: 'Aoede',
           apiKey: 'test-key-override',
         },
