@@ -283,6 +283,100 @@ export function renderLivePage(options: LivePageOptions): string {
   }
   .btn-reconnect:active { transform: scale(0.96); }
 
+  .error-card {
+    margin: 12px auto 0;
+    max-width: 480px;
+    width: 92%;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    border-radius: 12px;
+    padding: 12px 14px;
+    text-align: left;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+    box-sizing: border-box;
+  }
+  .error-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .error-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fca5a5;
+  }
+  .error-card-title svg {
+    width: 16px;
+    height: 16px;
+    stroke: #ef4444;
+  }
+  .btn-dismiss-error {
+    background: none;
+    border: none;
+    color: var(--txt-muted);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 4px;
+  }
+  .btn-dismiss-error:hover {
+    color: #fff;
+  }
+  .error-card-text {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: #fecaca;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(239, 68, 68, 0.25);
+    border-radius: 6px;
+    padding: 8px 10px;
+    max-height: 110px;
+    overflow-y: auto;
+    word-break: break-word;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .error-card-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 8px;
+  }
+  .btn-copy-error {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(239, 68, 68, 0.25);
+    border: 1px solid rgba(239, 68, 68, 0.5);
+    color: #fef2f2;
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .btn-copy-error:hover, .btn-copy-error:active {
+    background: rgba(239, 68, 68, 0.4);
+    border-color: rgba(239, 68, 68, 0.7);
+  }
+  .btn-copy-error svg {
+    width: 14px;
+    height: 14px;
+  }
+  .caption.log.err {
+    cursor: pointer;
+  }
+  .caption.log.err:hover {
+    background: rgba(239, 68, 68, 0.16);
+  }
+
   .auth-modal {
     position: fixed;
     inset: 0;
@@ -780,6 +874,30 @@ export function renderLivePage(options: LivePageOptions): string {
     </div>
 
     <div class="captions" id="captions"></div>
+
+    <div class="error-card" id="errorCard" role="alert" aria-live="assertive">
+      <div class="error-card-header">
+        <span class="error-card-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span id="errorTitle">Connection error</span>
+        </span>
+        <button class="btn-dismiss-error" id="btnDismissError" type="button" aria-label="Dismiss error">&times;</button>
+      </div>
+      <div class="error-card-text" id="errorText"></div>
+      <div class="error-card-actions">
+        <button class="btn-copy-error" id="btnCopyError" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span id="btnCopyErrorLabel">Copy error</span>
+        </button>
+      </div>
+    </div>
   </main>
 
   <div class="controls">
@@ -899,6 +1017,14 @@ export function renderLivePage(options: LivePageOptions): string {
   var taskSheetClose = document.getElementById('taskSheetClose');
   var linkTaskboard = document.getElementById('linkTaskboard');
 
+  var errorCard = document.getElementById('errorCard');
+  var errorTitle = document.getElementById('errorTitle');
+  var errorText = document.getElementById('errorText');
+  var btnDismissError = document.getElementById('btnDismissError');
+  var btnCopyError = document.getElementById('btnCopyError');
+  var btnCopyErrorLabel = document.getElementById('btnCopyErrorLabel');
+  var lastErrorDetail = '';
+
   var isDesktopWindow = Boolean(window.opener || (window.innerWidth > 800 && !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)));
   if (isDesktopWindow && btnCloseWindow) {
     btnCloseWindow.style.display = 'inline-flex';
@@ -930,6 +1056,60 @@ export function renderLivePage(options: LivePageOptions): string {
   function setStage(state, hint) {
     voiceState.textContent = state;
     if (hint !== undefined) voiceHint.textContent = hint;
+  }
+
+  function copyText(text, onCopied) {
+    if (!text) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(onCopied).catch(fallback);
+    } else {
+      fallback();
+    }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'absolute';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        onCopied();
+      } catch (e) {}
+    }
+  }
+
+  function showError(title, detail) {
+    if (!errorCard || !detail) return;
+    lastErrorDetail = String(detail);
+    if (errorTitle) errorTitle.textContent = title || 'Error';
+    if (errorText) errorText.textContent = lastErrorDetail;
+    if (btnCopyErrorLabel) btnCopyErrorLabel.textContent = 'Copy error';
+    errorCard.classList.add('visible');
+  }
+
+  function hideError() {
+    if (!errorCard) return;
+    errorCard.classList.remove('visible');
+    lastErrorDetail = '';
+  }
+
+  if (btnDismissError) {
+    btnDismissError.addEventListener('click', hideError);
+  }
+
+  if (btnCopyError) {
+    btnCopyError.addEventListener('click', function () {
+      copyText(lastErrorDetail, function () {
+        if (btnCopyErrorLabel) btnCopyErrorLabel.textContent = 'Copied';
+        notify('Copied error to clipboard');
+        setTimeout(function () {
+          if (btnCopyErrorLabel) btnCopyErrorLabel.textContent = 'Copy error';
+        }, 2000);
+      });
+    });
   }
 
   function notify(text, kind) {
@@ -972,7 +1152,16 @@ export function renderLivePage(options: LivePageOptions): string {
     var cls = role === 'tool' ? 'log' : role;
     p.className = 'caption ' + cls;
     if (role === 'tool') {
-      if (text.indexOf('[Error]') === 0) p.classList.add('err');
+      if (text.indexOf('[Error]') === 0) {
+        p.classList.add('err');
+        p.title = 'Tap to copy error';
+        p.addEventListener('click', function () {
+          copyText(text.replace(/^\[Error\]\s*/, ''), function () {
+            notify('Copied error to clipboard');
+          });
+        });
+        showError('Tool error', text.replace(/^\[Error\]\s*/, ''));
+      }
       else if (text.indexOf('[Success]') === 0 || text.indexOf('[Connected]') === 0) p.classList.add('ok');
     }
 
@@ -1291,6 +1480,7 @@ export function renderLivePage(options: LivePageOptions): string {
           orb.setStatus('connected');
           setStatus('live', 'Listening');
           setStage('Listening', 'Say what you need');
+          hideError();
         } else if (msg.connecting === true) {
           orb.setStatus('connecting');
           setStatus('connecting', 'Connecting...');
@@ -1298,16 +1488,22 @@ export function renderLivePage(options: LivePageOptions): string {
         } else {
           orb.setStatus('paused');
           setStatus('', 'Disconnected');
-          setStage('Call ended', msg.error || msg.reason || 'Gemini disconnected');
-          showReconnect(msg.error || msg.reason);
+          var detail = msg.error || msg.reason || 'Gemini disconnected';
+          setStage('Call ended', detail);
+          if (msg.error || (msg.reason && msg.reason !== 'client ended' && msg.reason !== 'normal closure')) {
+            showError('Gemini disconnected', detail);
+          }
+          showReconnect(detail);
         }
         return;
       }
       if (msg.type === 'error') {
         orb.setStatus('paused');
         setStatus('error', 'Error');
-        setStage('Gemini error', msg.error || 'Connection error');
-        showReconnect(msg.error);
+        var errDetail = msg.error || 'Connection error';
+        setStage('Gemini error', errDetail);
+        showError('Gemini error', errDetail);
+        showReconnect(errDetail);
         return;
       }
       if (msg.type === 'callEnded') { endCall('The call ended.'); return; }

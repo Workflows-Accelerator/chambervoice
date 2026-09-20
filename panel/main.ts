@@ -212,6 +212,39 @@ function appendTranscript(
 
   if (text.startsWith('[Error]')) {
     bubble.classList.add('error');
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'error-copy-btn';
+    copyBtn.type = 'button';
+    copyBtn.textContent = 'Copy';
+    copyBtn.title = 'Copy error text to clipboard';
+    copyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rawText = text.replace(/^\[Error\]\s*/, '');
+      const onCopied = () => {
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(rawText).then(onCopied).catch(fallbackCopy);
+      } else {
+        fallbackCopy();
+      }
+      function fallbackCopy() {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = rawText;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'absolute';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          onCopied();
+        } catch {}
+      }
+    });
+    bubble.appendChild(copyBtn);
   } else if (text.startsWith('[Notice]') || text.startsWith('[Supervisor]')) {
     bubble.classList.add('notice');
   } else if (text.startsWith('[Success]') || text.startsWith('[Connected]')) {

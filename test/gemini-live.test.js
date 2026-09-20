@@ -74,6 +74,17 @@ describe('Gemini Live Protocol & Framing', () => {
     assert.ok(toolNames.includes('send_session_message'));
     assert.ok(toolNames.includes('approve_permission'));
     assert.ok(toolNames.includes('get_session_details'));
+    assert.ok(toolNames.includes('answer_session_question'));
+    assert.ok(toolNames.includes('get_pending_question'));
+
+    // Validate that all array parameters include items schema so Gemini Live protocol doesn't disconnect with 1007
+    for (const tool of tools) {
+      for (const [propName, propDef] of Object.entries(tool.parameters?.properties || {})) {
+        if (propDef.type === 'array') {
+          assert.ok(propDef.items, `Tool ${tool.name} property ${propName} has type array but is missing items schema`);
+        }
+      }
+    }
 
     session.disconnect();
   });

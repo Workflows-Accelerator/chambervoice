@@ -3,6 +3,7 @@ export interface ToolProperty {
   description: string;
   enum?: string[];
   properties?: Record<string, ToolProperty>;
+  items?: ToolProperty;
 }
 
 export interface ToolFunctionDeclaration {
@@ -144,6 +145,10 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         answers: {
           type: 'array',
           description: 'Optional list of answers in order if the request contains multiple questions, or multiple selected choices for a multi-select question',
+          items: {
+            type: 'string',
+            description: 'Answer choice or label',
+          },
         },
         request_id: {
           type: 'string',

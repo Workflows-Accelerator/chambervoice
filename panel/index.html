@@ -507,9 +507,32 @@
     }
 
     .message-bubble.log.error {
-      background: rgba(239, 68, 68, 0.08);
-      border-color: rgba(239, 68, 68, 0.25);
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.4);
       color: #fca5a5;
+      position: relative;
+      padding-right: 68px;
+    }
+
+    .error-copy-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      background: rgba(239, 68, 68, 0.25);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fee2e2;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      line-height: 1.2;
+      font-family: var(--font-family);
+      transition: background 0.15s;
+    }
+
+    .error-copy-btn:hover {
+      background: rgba(239, 68, 68, 0.45);
     }
 
     .message-bubble.log.notice {
