@@ -465,7 +465,7 @@ export class HostClient {
     sessionId: string,
     text: string,
     directory: string,
-    model?: { providerID: string; modelID: string } | null,
+    model?: { providerID: string; modelID: string; agent?: string } | null,
   ): Promise<{ ok: boolean }> {
     const body: Record<string, unknown> = {
       parts: [{ type: 'text', text }],
@@ -493,11 +493,14 @@ export class HostClient {
     sessionId: string,
     text: string,
     directory: string,
-    model?: { providerID: string; modelID: string } | null,
+    model?: { providerID: string; modelID: string; agent?: string } | null,
   ): Promise<{ ok: boolean; itemId?: string }> {
-    const sendConfig = model && model.providerID && model.modelID
+    const sendConfig: Record<string, string> = model && model.providerID && model.modelID
       ? { providerID: model.providerID, modelID: model.modelID }
       : { providerID: 'openchamber', modelID: 'auto' };
+    if (model?.agent) {
+      sendConfig.agent = model.agent;
+    }
 
     const body = {
       directory,
@@ -524,14 +527,15 @@ export class HostClient {
   public async getSessionModel(
     sessionId: string,
     directory: string,
-  ): Promise<{ providerID: string; modelID: string } | null> {
+  ): Promise<{ providerID: string; modelID: string; agent?: string } | null> {
     try {
       const sessions = await this.listSessionsRaw(directory);
       const match = sessions.find((entry) => entry?.id === sessionId);
       const providerID = match?.model?.providerID;
       const modelID = match?.model?.id ?? match?.model?.modelID;
       if (typeof providerID === 'string' && typeof modelID === 'string') {
-        return { providerID, modelID };
+        const agent = typeof match?.agent === 'string' && match.agent ? match.agent : undefined;
+        return { providerID, modelID, ...(agent ? { agent } : {}) };
       }
     } catch {
       // A missing model is not fatal: the host falls back to its default.

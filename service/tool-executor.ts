@@ -294,8 +294,13 @@ export class ToolExecutor {
             if (!sessionId || !text || !String(text).trim()) {
               return { result: { error: 'Both sessionId and prompt/text are required for session.send' }, delegated: false };
             }
-            const delivery = String(params.delivery || (params.pending === true ? 'pending' : 'immediate')).toLowerCase();
-            if (delivery !== 'immediate' && delivery !== 'pending') {
+            const rawDelivery = params.delivery !== undefined ? String(params.delivery).trim().toLowerCase() : undefined;
+            let delivery: 'immediate' | 'pending';
+            if (rawDelivery === 'pending' || rawDelivery === 'queued' || rawDelivery === 'queue' || params.pending === true) {
+              delivery = 'pending';
+            } else if (!rawDelivery || rawDelivery === 'immediate' || params.pending === false) {
+              delivery = 'immediate';
+            } else {
               return {
                 result: { error: `Invalid delivery mode "${params.delivery}". Use "immediate" or "pending".` },
                 delegated: false,
@@ -475,8 +480,13 @@ export class ToolExecutor {
           return { result: { error: 'Both a session id and the message text are required.' }, delegated: false };
         }
 
-        const delivery = String(rawDelivery || (pending === true ? 'pending' : 'immediate')).toLowerCase();
-        if (delivery !== 'immediate' && delivery !== 'pending') {
+        const rawMode = rawDelivery !== undefined ? String(rawDelivery).trim().toLowerCase() : undefined;
+        let delivery: 'immediate' | 'pending';
+        if (rawMode === 'pending' || rawMode === 'queued' || rawMode === 'queue' || pending === true) {
+          delivery = 'pending';
+        } else if (!rawMode || rawMode === 'immediate' || pending === false) {
+          delivery = 'immediate';
+        } else {
           return {
             result: { error: `Invalid delivery mode "${rawDelivery}". Use "immediate" or "pending".` },
             delegated: false,

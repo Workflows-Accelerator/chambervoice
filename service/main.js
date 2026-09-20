@@ -4359,6 +4359,9 @@ var HostClient = class {
    */
   async queueSessionMessage(sessionId, text, directory, model) {
     const sendConfig = model && model.providerID && model.modelID ? { providerID: model.providerID, modelID: model.modelID } : { providerID: "openchamber", modelID: "auto" };
+    if (model?.agent) {
+      sendConfig.agent = model.agent;
+    }
     const body = {
       directory,
       item: {
@@ -4385,7 +4388,8 @@ var HostClient = class {
       const providerID = match?.model?.providerID;
       const modelID = match?.model?.id ?? match?.model?.modelID;
       if (typeof providerID === "string" && typeof modelID === "string") {
-        return { providerID, modelID };
+        const agent = typeof match?.agent === "string" && match.agent ? match.agent : void 0;
+        return { providerID, modelID, ...agent ? { agent } : {} };
       }
     } catch {
     }
@@ -4870,8 +4874,13 @@ var ToolExecutor = class {
             if (!sessionId || !text || !String(text).trim()) {
               return { result: { error: "Both sessionId and prompt/text are required for session.send" }, delegated: false };
             }
-            const delivery = String(params.delivery || (params.pending === true ? "pending" : "immediate")).toLowerCase();
-            if (delivery !== "immediate" && delivery !== "pending") {
+            const rawDelivery = params.delivery !== void 0 ? String(params.delivery).trim().toLowerCase() : void 0;
+            let delivery;
+            if (rawDelivery === "pending" || rawDelivery === "queued" || rawDelivery === "queue" || params.pending === true) {
+              delivery = "pending";
+            } else if (!rawDelivery || rawDelivery === "immediate" || params.pending === false) {
+              delivery = "immediate";
+            } else {
               return {
                 result: { error: `Invalid delivery mode "${params.delivery}". Use "immediate" or "pending".` },
                 delegated: false
@@ -5025,8 +5034,13 @@ var ToolExecutor = class {
         if (!sessionId || !text || !String(text).trim()) {
           return { result: { error: "Both a session id and the message text are required." }, delegated: false };
         }
-        const delivery = String(rawDelivery || (pending === true ? "pending" : "immediate")).toLowerCase();
-        if (delivery !== "immediate" && delivery !== "pending") {
+        const rawMode = rawDelivery !== void 0 ? String(rawDelivery).trim().toLowerCase() : void 0;
+        let delivery;
+        if (rawMode === "pending" || rawMode === "queued" || rawMode === "queue" || pending === true) {
+          delivery = "pending";
+        } else if (!rawMode || rawMode === "immediate" || pending === false) {
+          delivery = "immediate";
+        } else {
           return {
             result: { error: `Invalid delivery mode "${rawDelivery}". Use "immediate" or "pending".` },
             delegated: false
@@ -5453,7 +5467,15 @@ var ChamberVoiceServer = class {
    * enabling hands-free session completion and question notifications on mobile.
    */
   async pollSessionActivity() {
-    if (!this.hostClient.isConfigured() || !this.activeDirectory) return;
+    if (!this.hostClient.isConfigured()) return;
+    if (!this.activeDirectory) {
+      this.activeDirectory = resolveProjectDirectory();
+      if (!this.activeDirectory) {
+        const projects = await this.hostClient.listProjects().catch(() => []);
+        if (projects.length > 0) this.activeDirectory = projects[0].path;
+      }
+    }
+    if (!this.activeDirectory) return;
     try {
       const [sessions, activityMap] = await Promise.all([
         this.hostClient.listSessions(this.activeDirectory),
@@ -5463,7 +5485,7 @@ var ChamberVoiceServer = class {
         id: s.id,
         title: s.title,
         directory: s.directory,
-        worktree: s.directory ? s.directory.split("/").filter(Boolean).pop() : null,
+        worktree: worktreeLabel(s.directory, this.activeDirectory),
         activity: activityMap[s.id] ?? "unknown",
         createdAt: s.createdAt,
         updatedAt: s.updatedAt

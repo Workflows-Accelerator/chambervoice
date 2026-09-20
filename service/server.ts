@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
-import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
+import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel, resolveProjectDirectory } from './config.js';
 import { ChamberVoiceLiveServer } from './live-server.js';
 import { LIVE_PAGE_VERSION } from './live-page.js';
 import { TOOL_DECLARATIONS } from './tools.js';
@@ -10,7 +10,7 @@ import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
 import { getLogger } from './logger.js';
 import { HostClient, resolveHostPassword, resolveHostOrigin } from './host-client.js';
 import { ToolExecutor } from './tool-executor.js';
-import { renderRosterForPrompt, RosterEntry } from './roster.js';
+import { renderRosterForPrompt, RosterEntry, worktreeLabel } from './roster.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -290,7 +290,15 @@ export class ChamberVoiceServer {
    * enabling hands-free session completion and question notifications on mobile.
    */
   public async pollSessionActivity(): Promise<void> {
-    if (!this.hostClient.isConfigured() || !this.activeDirectory) return;
+    if (!this.hostClient.isConfigured()) return;
+    if (!this.activeDirectory) {
+      this.activeDirectory = resolveProjectDirectory();
+      if (!this.activeDirectory) {
+        const projects = await this.hostClient.listProjects().catch(() => []);
+        if (projects.length > 0) this.activeDirectory = projects[0].path;
+      }
+    }
+    if (!this.activeDirectory) return;
     try {
       const [sessions, activityMap] = await Promise.all([
         this.hostClient.listSessions(this.activeDirectory),
@@ -301,7 +309,7 @@ export class ChamberVoiceServer {
         id: s.id,
         title: s.title,
         directory: s.directory,
-        worktree: s.directory ? s.directory.split('/').filter(Boolean).pop() : null,
+        worktree: worktreeLabel(s.directory, this.activeDirectory),
         activity: activityMap[s.id] ?? 'unknown',
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
