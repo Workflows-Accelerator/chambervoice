@@ -9,8 +9,11 @@
  * `addModule(blobUrl)` on some origins, so a served file is the primary path
  * and the blob is only a fallback; see live/audio.ts.
  *
- * Declared globals below come from the AudioWorklet scope, which the DOM lib
- * does not describe.
+ * Audio is streamed continuously to Gemini Live with ~60ms frame chunking.
+ * Client-side VAD threshold gating was previously attempted, but cutting off
+ * audio below fixed RMS thresholds starved Gemini's built-in neural VAD,
+ * clipped consonants and quiet speech, and caused multi-second turn delays.
+ * Gemini Live manages turn detection and end-of-speech detection natively.
  */
 
 declare const sampleRate: number;
@@ -23,16 +26,7 @@ declare abstract class AudioWorkletProcessor {
 
 class ChamberVoiceCapture extends AudioWorkletProcessor {
   private _muted: boolean;
-  /** Pre-roll ring buffer, so the start of a word is not clipped. */
-  private _preRollCapacity: number;
-  private _ringBuffer: Float32Array;
-  private _ringWritePos: number;
-  private _ringCount: number;
-  private _isVoicing: boolean;
-  private _hangoverSamples: number;
-  private _hangoverRemaining: number;
-  private _noiseFloor: number;
-  /** Speech is batched into frames; per-render postMessage would flood. */
+  /** Frames are batched to prevent 375 postMessages/sec flood while maintaining low latency. */
   private _chunkCapacity: number;
   private _chunkBuffer: Float32Array;
   private _chunkPos: number;
@@ -40,19 +34,10 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
   constructor() {
     super();
     this._muted = false;
-    // 350ms pre-roll circular buffer to prevent dropping consonants/word starts.
     const rate = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
-    this._preRollCapacity = Math.round(rate * 0.35);
-    this._ringBuffer = new Float32Array(this._preRollCapacity);
-    this._ringWritePos = 0;
-    this._ringCount = 0;
-    this._isVoicing = false;
-    this._hangoverSamples = Math.round(rate * 0.60);
-    this._hangoverRemaining = 0;
-    this._noiseFloor = 0.01;
-
-    // Buffer speech into ~150ms frames to prevent 375 postMessages/sec flood
-    this._chunkCapacity = Math.round(rate * 0.15);
+    // Buffer into ~60ms chunks (~16 postMessages/sec instead of 375/sec).
+    // Keeps latency imperceptible while eliminating main-thread message flood.
+    this._chunkCapacity = Math.round(rate * 0.06);
     this._chunkBuffer = new Float32Array(this._chunkCapacity);
     this._chunkPos = 0;
 
@@ -60,30 +45,17 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
       if (event.data && typeof event.data.muted === 'boolean') {
         this._muted = event.data.muted;
         if (this._muted) {
-          this._isVoicing = false;
-          this._ringCount = 0;
-          this._ringWritePos = 0;
-          this._hangoverRemaining = 0;
           this._chunkPos = 0;
         }
       }
     };
   }
 
-  _flushChunk(rms: number): void {
+  private _flushChunk(rms: number): void {
     if (this._chunkPos > 0) {
       const chunk = this._chunkBuffer.slice(0, this._chunkPos);
-      this.port.postMessage({ rms, muted: false, samples: chunk, isVoicing: true });
+      this.port.postMessage({ rms, muted: false, samples: chunk }, []);
       this._chunkPos = 0;
-    }
-  }
-
-  _appendChannel(channel: Float32Array, rms: number): void {
-    for (let i = 0; i < channel.length; i++) {
-      this._chunkBuffer[this._chunkPos++] = channel[i];
-      if (this._chunkPos >= this._chunkCapacity) {
-        this._flushChunk(rms);
-      }
     }
   }
 
@@ -105,64 +77,14 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
       return true;
     }
 
-    // Adaptive noise floor tracking: slowly adapt to ambient quiet noise
-    if (rms < this._noiseFloor) {
-      this._noiseFloor = this._noiseFloor * 0.95 + rms * 0.05;
-    } else {
-      this._noiseFloor = Math.min(0.04, this._noiseFloor * 0.999 + rms * 0.001);
-    }
-
-    // Dynamic threshold: at least 0.016, or slightly above adaptive floor
-    const vadThreshold = Math.max(0.016, this._noiseFloor * 1.8 + 0.006);
-    const speechDetected = rms >= vadThreshold;
-
-    if (speechDetected) {
-      this._hangoverRemaining = this._hangoverSamples;
-      if (!this._isVoicing) {
-        // Speech just started! Flush 350ms pre-roll first so word-starts are never lost
-        this._isVoicing = true;
-        if (this._ringCount > 0) {
-          const preRoll = new Float32Array(this._ringCount);
-          const start = (this._ringWritePos - this._ringCount + this._preRollCapacity) % this._preRollCapacity;
-          for (let i = 0; i < this._ringCount; i++) {
-            preRoll[i] = this._ringBuffer[(start + i) % this._preRollCapacity];
-          }
-          this.port.postMessage({ rms, muted: false, samples: preRoll, isVoicing: true });
-          this._ringCount = 0;
-        }
-      }
-      this._appendChannel(channel, rms);
-      return true;
-    }
-
-    // Not speech right now: check hangover
-    if (this._isVoicing) {
-      this._hangoverRemaining -= channel.length;
-      if (this._hangoverRemaining > 0) {
-        // In hangover period (short pause between words)
-        this._appendChannel(channel, rms);
-        return true;
-      }
-      // Hangover expired: flush any pending audio and return to silence
-      this._flushChunk(rms);
-      this._isVoicing = false;
-      this._ringCount = 0;
-      this._ringWritePos = 0;
-      this.port.postMessage({ rms, muted: false, isVoicing: false });
-      return true;
-    }
-
-    // Pure silence / below threshold: store into circular ring buffer
+    // Stream audio continuously into frames without clipping consonants or quiet speech.
     for (let i = 0; i < channel.length; i++) {
-      this._ringBuffer[this._ringWritePos] = channel[i];
-      this._ringWritePos = (this._ringWritePos + 1) % this._preRollCapacity;
-      if (this._ringCount < this._preRollCapacity) {
-        this._ringCount++;
+      this._chunkBuffer[this._chunkPos++] = channel[i];
+      if (this._chunkPos >= this._chunkCapacity) {
+        this._flushChunk(rms);
       }
     }
 
-    // Emit only volume level for visual orb animation, zero PCM samples over the wire
-    this.port.postMessage({ rms, muted: false, isVoicing: false });
     return true;
   }
 }

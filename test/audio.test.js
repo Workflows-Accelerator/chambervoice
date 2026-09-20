@@ -70,16 +70,18 @@ describe('Web Audio PCM Pipeline & Resampling', () => {
     assert.deepEqual(Array.from(restored), Array.from(original));
   });
 
-  test('AudioWorklet source includes 350ms pre-roll circular buffer and hangover VAD', async () => {
-    // The worklet is a real module now, so read it from source - which is also
-    // where the values actually live rather than in a rendered string.
+  test('AudioWorklet buffers ~60ms frames for low latency without main thread flood', async () => {
+    // The worklet buffers samples into ~60ms frames (~16 postMessages/sec instead
+    // of 375/sec). Client-side RMS threshold VAD was removed: cutting off audio
+    // below fixed thresholds clipped quiet speech and consonants, caused audio gaps,
+    // and starved Gemini Live's native turn detection into delayed responses.
     const worklet = fs.readFileSync(path.join(root, 'live', 'worklet.ts'), 'utf8');
-    assert.match(worklet, /_preRollCapacity\s*=\s*Math\.round\(rate\s*\*\s*0\.35\)/, 'Must have 350ms pre-roll buffer');
-    assert.match(worklet, /_ringBuffer\s*=\s*new Float32Array/, 'Must maintain Float32 ring buffer');
-    assert.match(worklet, /_hangoverSamples\s*=\s*Math\.round\(rate\s*\*\s*0\.60\)/, 'Must maintain 600ms hangover');
-    assert.match(worklet, /_noiseFloor/, 'Must track adaptive noise floor');
+    assert.match(worklet, /_chunkCapacity\s*=\s*Math\.round\(rate\s*\*\s*0\.06\)/, 'Must batch into ~60ms frames');
+    assert.match(worklet, /_chunkBuffer\s*=\s*new Float32Array/, 'Must maintain Float32 frame buffer');
+    assert.ok(!worklet.includes('_noiseFloor'), 'Client-side noise floor gating must not starve Gemini turn detection');
+    assert.ok(!worklet.includes('_preRollCapacity'), 'Artificial pre-roll circular buffer replaced by continuous streaming');
 
     const script = fs.readFileSync(path.join(root, 'live', 'audio.ts'), 'utf8');
-    assert.match(script, /hangoverSamples\s*=\s*Math\.round\(capCtx\.sampleRate\s*\*\s*0\.60\)/, 'ScriptProcessor fallback must have hangover');
+    assert.ok(!script.includes('rms >= 0.016'), 'ScriptProcessor fallback must stream speech continuously without arbitrary cutoff');
   });
 });

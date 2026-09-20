@@ -420,9 +420,10 @@ function createAudioEngine(options) {
     }
     var bytes = new Uint8Array(pcm.buffer);
     var binary = "";
-    var CHUNK = 32768;
-    for (var j = 0; j < bytes.length; j += CHUNK) {
-      binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(j, j + CHUNK)));
+    var len = bytes.length;
+    for (var j = 0; j < len; j += 1024) {
+      var sub = bytes.subarray(j, Math.min(j + 1024, len));
+      binary += String.fromCharCode(...sub);
     }
     return btoa(binary);
   }
@@ -626,21 +627,7 @@ function createAudioEngine(options) {
         onLevel(rms);
         return;
       }
-      if (rms >= 0.016) {
-        hangoverRemaining = hangoverSamples;
-        isVoicing = true;
-        handleSamples(input, rms);
-        return;
-      }
-      if (isVoicing) {
-        hangoverRemaining -= input.length;
-        if (hangoverRemaining > 0) {
-          handleSamples(input, rms);
-          return;
-        }
-        isVoicing = false;
-      }
-      onLevel(rms);
+      handleSamples(input, rms);
     };
     capSource.connect(scriptNode);
     scriptNode.connect(capSink);
