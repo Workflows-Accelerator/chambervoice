@@ -1,13 +1,16 @@
+export interface ToolProperty {
+  type: string;
+  description: string;
+  enum?: string[];
+  properties?: Record<string, ToolProperty>;
+}
+
 export interface ToolFunctionDeclaration {
   name: string;
   description: string;
   parameters: {
     type: 'object';
-    properties: Record<string, {
-      type: string;
-      description: string;
-      enum?: string[];
-    }>;
+    properties: Record<string, ToolProperty>;
     required?: string[];
   };
 }
@@ -33,6 +36,70 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         },
       },
       required: ['branch_name', 'prompt'],
+    },
+  },
+  {
+    name: 'create_session',
+    description: 'Creates a new autonomous coding agent session. Can create in an isolated git worktree branch, or in the project root if branch_name is omitted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'The task instructions for the coding agent to execute',
+        },
+        branch_name: {
+          type: 'string',
+          description: 'Optional branch/worktree name for an isolated worktree. Omit to start in the project root.',
+        },
+        base_branch: {
+          type: 'string',
+          description: 'Optional base git branch to branch off, defaults to main/master',
+        },
+        project_id: {
+          type: 'string',
+          description: 'Optional project ID; defaults to the current active project',
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'openchamber',
+    description: 'Control OpenChamber projects and sessions on the user\'s behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: 'The OpenChamber action to perform',
+          enum: [
+            'projects.list',
+            'session.list',
+            'session.create',
+            'session.send',
+            'session.status',
+            'session.messages',
+          ],
+        },
+        parameters: {
+          type: 'object',
+          description: 'Inputs for the action',
+          properties: {
+            projectId: { type: 'string', description: 'Configured project ID' },
+            directory: { type: 'string', description: 'Target directory' },
+            sessionId: { type: 'string', description: 'Target session ID' },
+            prompt: { type: 'string', description: 'Task prompt or message' },
+            worktree: { type: 'string', description: 'Branch name for new worktree. Omit for root project session.' },
+            base_branch: { type: 'string', description: 'Base git branch for worktree' },
+            limit: { type: 'number', description: 'Maximum items to return' },
+            text: { type: 'string', description: 'Message text to send' },
+            agent: { type: 'string', description: 'Agent name (defaults to build)' },
+            model: { type: 'string', description: 'Model identifier' },
+          },
+        },
+      },
+      required: ['action'],
     },
   },
   {

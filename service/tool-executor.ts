@@ -6,6 +6,7 @@ import {
   RosterEntry,
 } from './roster.js';
 import { getLogger } from './logger.js';
+import { sanitizeBranchName } from '../shared/session-request.js';
 
 /**
  * Server-side execution of the voice supervisor's tools.
@@ -136,7 +137,7 @@ export class ToolExecutor {
       };
     }
 
-    if (!directory && name !== 'list_task_board_tasks') {
+    if (!directory && name !== 'list_task_board_tasks' && (name !== 'openchamber' || args?.action !== 'projects.list')) {
       return {
         result: { error: 'No project directory is active, so I cannot look at sessions right now.' },
         delegated: false,
@@ -144,6 +145,192 @@ export class ToolExecutor {
     }
 
     switch (name) {
+      case 'start_task_worktree': {
+        const branchName = args.branch_name;
+        const prompt = args.prompt;
+        if (!branchName || !prompt) {
+          return {
+            result: { error: 'Both branch_name and prompt are required to start a worktree agent.' },
+            delegated: false,
+          };
+        }
+
+        const cleanBranch = sanitizeBranchName(branchName);
+        const res = await this.host.createSession({
+          directory: directory!,
+          prompt,
+          title: `Voice: ${cleanBranch}`,
+          worktree: {
+            name: cleanBranch,
+            startRef: args.base_branch || undefined,
+          },
+        });
+
+        return {
+          result: {
+            status: 'started',
+            sessionId: res.sessionId,
+            branch: cleanBranch,
+            message: `Created worktree '${cleanBranch}' and started agent session.`,
+          },
+          delegated: false,
+        };
+      }
+
+      case 'create_session': {
+        const prompt = args.prompt;
+        if (!prompt) {
+          return { result: { error: 'A prompt is required to create a session.' }, delegated: false };
+        }
+
+        const branchName = args.branch_name ? sanitizeBranchName(args.branch_name) : null;
+        const res = await this.host.createSession({
+          directory: directory!,
+          projectId: args.project_id || undefined,
+          prompt,
+          title: branchName ? `Voice: ${branchName}` : `Voice: ${prompt.slice(0, 40)}`,
+          worktree: branchName ? { name: branchName, startRef: args.base_branch || undefined } : null,
+        });
+
+        return {
+          result: {
+            status: 'started',
+            sessionId: res.sessionId,
+            worktree: branchName || null,
+            message: branchName
+              ? `Created worktree '${branchName}' and started agent session.`
+              : 'Started agent session in project root.',
+          },
+          delegated: false,
+        };
+      }
+
+      case 'openchamber': {
+        const action = args.action;
+        const params = (args.parameters && typeof args.parameters === 'object') ? args.parameters : {};
+        if (!action) {
+          return { result: { error: 'An action is required for openchamber tool.' }, delegated: false };
+        }
+
+        switch (action) {
+          case 'projects.list': {
+            const projects = await this.host.listProjects();
+            return {
+              result: {
+                action,
+                ok: true,
+                projects: projects.map((p) => ({ id: p.id, label: p.label, path: p.path })),
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.list': {
+            const targetDir = params.directory || directory!;
+            const roster = await this.loadRoster(targetDir);
+            const limit = typeof params.limit === 'number' ? Math.min(params.limit, 25) : 10;
+            const shown = roster.slice(0, limit);
+            return {
+              result: {
+                action,
+                ok: true,
+                sessionCount: roster.length,
+                shown: shown.length,
+                sessions: shown.map(rosterEntryForTool),
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.create': {
+            const targetDir = params.directory || directory!;
+            const prompt = params.prompt;
+            const worktreeName = params.worktree ? sanitizeBranchName(params.worktree) : null;
+            const res = await this.host.createSession({
+              directory: targetDir,
+              projectId: params.projectId || undefined,
+              prompt: prompt || undefined,
+              agent: params.agent || undefined,
+              model: params.model || undefined,
+              worktree: worktreeName ? { name: worktreeName, startRef: params.base_branch || undefined } : null,
+              title: worktreeName ? `Voice: ${worktreeName}` : (prompt ? `Voice: ${prompt.slice(0, 40)}` : 'Voice session'),
+            });
+            return {
+              result: {
+                action,
+                ok: true,
+                sessionId: res.sessionId,
+                directory: res.directory,
+                worktree: worktreeName,
+                message: worktreeName
+                  ? `Created worktree '${worktreeName}' and started agent session.`
+                  : 'Started agent session in project root.',
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.messages': {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.messages' }, delegated: false };
+            const limit = typeof params.limit === 'number' ? Math.min(Math.max(params.limit, 1), 20) : 6;
+            const targetDir = params.directory || directory!;
+            const messages = await this.host.readSessionMessages(sessionId, targetDir, limit);
+            return {
+              result: {
+                action,
+                ok: true,
+                sessionId,
+                messageCount: messages.length,
+                messages: messages.map((m) => ({ role: m.role, text: m.text })),
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.send': {
+            const sessionId = params.sessionId;
+            const text = params.prompt || params.text;
+            if (!sessionId || !text) {
+              return { result: { error: 'Both sessionId and prompt/text are required for session.send' }, delegated: false };
+            }
+            const targetDir = params.directory || directory!;
+            const model = await this.host.getSessionModel(sessionId, targetDir);
+            await this.host.sendSessionMessage(sessionId, text, targetDir, model);
+            return {
+              result: {
+                action,
+                ok: true,
+                sessionId,
+                message: 'Message delivered to the agent.',
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.status': {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.status' }, delegated: false };
+            const targetDir = params.directory || directory!;
+            const roster = await this.loadRoster(targetDir);
+            const entry = roster.find((candidate) => candidate.id === sessionId);
+            if (!entry) {
+              return { result: { error: `No session with id ${sessionId} in this project.` }, delegated: false };
+            }
+            return {
+              result: {
+                action,
+                ok: true,
+                session: rosterEntryForTool(entry),
+              },
+              delegated: false,
+            };
+          }
+
+          default:
+            return { result: { error: `Unsupported openchamber action: ${action}` }, delegated: false };
+        }
+      }
       case 'list_active_sessions': {
         const roster = await this.loadRoster(directory!);
         const shown = roster.slice(0, 20);

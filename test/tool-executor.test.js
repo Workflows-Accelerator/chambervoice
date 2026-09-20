@@ -39,6 +39,21 @@ const makeHost = (overrides = {}) => {
     return { ok: true };
   };
   host.getSessionModel = async () => overrides.model ?? { providerID: '9router', modelID: 'engineer' };
+  host.listProjects = async () => {
+    calls.push({ method: 'listProjects' });
+    return overrides.projects ?? [{ id: 'p1', label: 'project-1', path: DIR }];
+  };
+  host.createSession = async (opts) => {
+    calls.push({ method: 'createSession', opts });
+    if (overrides.createSessionThrows) throw new Error('creation failed');
+    return {
+      sessionId: 'ses_created_1',
+      directory: opts.worktree ? `${DIR}/.worktrees/${opts.worktree.name}` : DIR,
+      worktree: opts.worktree,
+      promptDispatched: true,
+      ...overrides.createdSession,
+    };
+  };
 
   host.calls = calls;
   return host;
@@ -243,6 +258,82 @@ describe('Tool executor', () => {
       assert.equal(outcome.result.status, 'cannot-approve');
       assert.match(outcome.result.message, /needs the OpenChamber interface on screen/);
       assert.equal(outcome.result.session.needsYou, true);
+    });
+  });
+
+  describe('Session creation & openchamber tools', () => {
+    test('start_task_worktree creates a worktree session via host without requiring panel', async () => {
+      const host = makeHost();
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('start_task_worktree', {
+        branch_name: 'feat-auth',
+        prompt: 'Fix login button',
+        base_branch: 'main',
+      }, ctx(), 'call-wt');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.status, 'started');
+      assert.equal(outcome.result.branch, 'feat-auth');
+      assert.equal(outcome.result.sessionId, 'ses_created_1');
+
+      const createCall = host.calls.find((c) => c.method === 'createSession');
+      assert.ok(createCall);
+      assert.equal(createCall.opts.prompt, 'Fix login button');
+      assert.equal(createCall.opts.worktree.name, 'feat-auth');
+    });
+
+    test('create_session creates root session when worktree omitted', async () => {
+      const host = makeHost();
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('create_session', {
+        prompt: 'Run tests and report',
+      }, ctx(), 'call-cs');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.status, 'started');
+      assert.equal(outcome.result.worktree, null);
+
+      const createCall = host.calls.find((c) => c.method === 'createSession');
+      assert.ok(createCall);
+      assert.equal(createCall.opts.prompt, 'Run tests and report');
+      assert.equal(createCall.opts.worktree, null);
+    });
+
+    test('openchamber tool executes projects.list', async () => {
+      const host = makeHost({
+        projects: [
+          { id: 'p1', label: 'opencode-config', path: '/workspace/opencode-config' },
+        ],
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('openchamber', {
+        action: 'projects.list',
+      }, ctx(), 'call-oc-1');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.action, 'projects.list');
+      assert.equal(outcome.result.projects.length, 1);
+      assert.equal(outcome.result.projects[0].label, 'opencode-config');
+    });
+
+    test('openchamber tool executes session.create', async () => {
+      const host = makeHost();
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('openchamber', {
+        action: 'session.create',
+        parameters: {
+          prompt: 'Write tests',
+          worktree: 'feat-tests',
+        },
+      }, ctx(), 'call-oc-2');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.action, 'session.create');
+      assert.equal(outcome.result.sessionId, 'ses_created_1');
     });
   });
 
