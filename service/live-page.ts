@@ -43,6 +43,14 @@ export interface LivePageOptions {
 }
 
 /**
+ * Renders with every page change, so /status can report which voice page a
+ * running service serves. Without it, a stale process serving an old build is
+ * indistinguishable from a broken phone.
+ */
+export const LIVE_PAGE_VERSION = 2;
+
+
+/**
  * The installable app manifest.
  *
  * Served inline as a data URL so the page stays a single document: adding a
@@ -92,6 +100,7 @@ export function renderLivePage(options: LivePageOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
 <meta name="robots" content="noindex, nofollow">
+<meta name="chambervoice-page-version" content="${LIVE_PAGE_VERSION}">
 <meta name="theme-color" content="#0b0f17">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">

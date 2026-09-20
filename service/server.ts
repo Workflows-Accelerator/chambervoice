@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
 import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel } from './config.js';
 import { ChamberVoiceLiveServer } from './live-server.js';
+import { LIVE_PAGE_VERSION } from './live-page.js';
 import { TOOL_DECLARATIONS } from './tools.js';
 import { SessionReader, formatDurationHuman, formatRunningSince, formatLastActive } from './session-reader.js';
 import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
@@ -843,6 +844,7 @@ export class ChamberVoiceServer {
             liveLinked: this.liveServer?.isLinked() || false,
             liveListening: this.liveServer?.isListening() || false,
             livePort: this.config.livePort,
+            livePageVersion: LIVE_PAGE_VERSION,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
             cost: this.latestCost || this.geminiSession?.getCost() || null,

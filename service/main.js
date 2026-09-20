@@ -1106,6 +1106,1692 @@ var GeminiLiveSession = class extends EventEmitter {
 import http from "node:http";
 import { WebSocketServer, WebSocket as WebSocket2 } from "ws";
 
+// service/live-orb.ts
+var ORB_PALETTES = {
+  idle: {
+    c0: [226, 232, 240],
+    c1: [100, 116, 139],
+    c2: [51, 65, 85],
+    c3: [15, 23, 42],
+    glow: [100, 116, 139],
+    glowAlpha: 0.12,
+    node1: [100, 116, 139],
+    node1Alpha: 0.35,
+    node2: [148, 163, 184],
+    node2Alpha: 0.2,
+    wave: [148, 163, 184],
+    waveAlpha: 0.18,
+    spark: [148, 163, 184]
+  },
+  connecting: {
+    c0: [241, 245, 249],
+    c1: [203, 213, 225],
+    c2: [100, 116, 139],
+    c3: [30, 41, 59],
+    glow: [148, 163, 184],
+    glowAlpha: 0.08,
+    node1: [203, 213, 225],
+    node1Alpha: 0.25,
+    node2: [148, 163, 184],
+    node2Alpha: 0.12,
+    wave: [148, 163, 184],
+    waveAlpha: 0.08,
+    spark: [148, 163, 184]
+  },
+  paused: {
+    c0: [226, 232, 240],
+    c1: [148, 163, 184],
+    c2: [71, 85, 105],
+    c3: [15, 23, 42],
+    glow: [100, 116, 139],
+    glowAlpha: 0.05,
+    node1: [100, 116, 139],
+    node1Alpha: 0.15,
+    node2: [100, 116, 139],
+    node2Alpha: 0.08,
+    wave: [100, 116, 139],
+    waveAlpha: 0.05,
+    spark: [100, 116, 139]
+  },
+  // The assistant speaking: ChamberVoice blue.
+  model: {
+    c0: [219, 234, 254],
+    c1: [96, 165, 250],
+    c2: [37, 99, 235],
+    c3: [23, 37, 84],
+    glow: [59, 130, 246],
+    glowAlpha: 0.2,
+    node1: [96, 165, 250],
+    node1Alpha: 0.45,
+    node2: [147, 197, 253],
+    node2Alpha: 0.3,
+    wave: [147, 197, 253],
+    waveAlpha: 0.34,
+    spark: [96, 165, 250]
+  },
+  // The user speaking: emerald, matching the panel's success state.
+  client: {
+    c0: [209, 250, 229],
+    c1: [52, 211, 153],
+    c2: [5, 150, 105],
+    c3: [6, 59, 46],
+    glow: [16, 185, 129],
+    glowAlpha: 0.2,
+    node1: [52, 211, 153],
+    node1Alpha: 0.5,
+    node2: [167, 243, 208],
+    node2Alpha: 0.3,
+    wave: [167, 243, 208],
+    waveAlpha: 0.35,
+    spark: [52, 211, 153]
+  }
+};
+function renderOrbScript() {
+  return `
+(function (global) {
+  'use strict';
+
+  var PALETTES = ${JSON.stringify(ORB_PALETTES)};
+
+  function createOrb(canvas) {
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return { setVolume: function () {}, setSpeaker: function () {}, setStatus: function () {}, stop: function () {} };
+
+    var volume = 1.0;
+    var speaker = 'none';
+    var status = 'connecting';
+    var frame = 0;
+    var running = true;
+
+    var t = 0;
+    var sparks = [];
+    var renderedBaseRadius = 64;
+    var renderedDistortion = 0.015;
+    var renderedDt = 0.008;
+    var lastWidth = 0;
+    var lastHeight = 0;
+
+    function clonePalette(p) {
+      return {
+        c0: p.c0.slice(), c1: p.c1.slice(), c2: p.c2.slice(), c3: p.c3.slice(),
+        glow: p.glow.slice(), glowAlpha: p.glowAlpha,
+        node1: p.node1.slice(), node1Alpha: p.node1Alpha,
+        node2: p.node2.slice(), node2Alpha: p.node2Alpha,
+        wave: p.wave.slice(), waveAlpha: p.waveAlpha,
+        spark: p.spark.slice()
+      };
+    }
+
+    var current = clonePalette(PALETTES.idle);
+
+    function lerpVal(cur, target, speed) {
+      return cur + (target - cur) * (speed === undefined ? 0.06 : speed);
+    }
+
+    function lerpRGB(cur, target, speed) {
+      return [
+        lerpVal(cur[0], target[0], speed || 0.05),
+        lerpVal(cur[1], target[1], speed || 0.05),
+        lerpVal(cur[2], target[2], speed || 0.05)
+      ];
+    }
+
+    function rgba(rgb, alpha) {
+      return 'rgba(' + Math.round(rgb[0]) + ',' + Math.round(rgb[1]) + ',' + Math.round(rgb[2]) + ',' + (alpha === undefined ? 1 : alpha) + ')';
+    }
+
+    // Several sine waves summed give organic motion; a single one reads as a
+    // mechanical pulse.
+    function wobblyPoints(cx, cy, baseRadius, numPoints, timeVal, distortion) {
+      var points = [];
+      for (var i = 0; i < numPoints; i++) {
+        var angle = (i / numPoints) * Math.PI * 2;
+        var waveSum =
+          Math.sin(timeVal * 1.3 + i * 0.8) * 0.45 +
+          Math.cos(timeVal * 0.6 - i * 1.1) * 0.35 +
+          Math.sin(timeVal * 2.0 + i * 0.5) * 0.2;
+        var r = baseRadius * (1.0 + waveSum * distortion);
+        points.push({ x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r });
+      }
+      return points;
+    }
+
+    function traceShape(points) {
+      var num = points.length;
+      if (num < 3) return;
+      ctx.beginPath();
+      ctx.moveTo((points[0].x + points[num - 1].x) / 2, (points[0].y + points[num - 1].y) / 2);
+      for (var i = 0; i < num; i++) {
+        var next = points[(i + 1) % num];
+        ctx.quadraticCurveTo(points[i].x, points[i].y, (points[i].x + next.x) / 2, (points[i].y + next.y) / 2);
+      }
+      ctx.closePath();
+    }
+
+    function render() {
+      if (!running) return;
+
+      var rect = canvas.getBoundingClientRect();
+      var w = rect.width || 240;
+      var h = rect.height || 240;
+
+      // The backing store follows the layout box, so rotating a phone or
+      // opening the keyboard re-sharpens rather than stretching the orb.
+      if (w !== lastWidth || h !== lastHeight) {
+        var dpr = global.devicePixelRatio || 1;
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.scale(dpr, dpr);
+        lastWidth = w;
+        lastHeight = h;
+      }
+
+      var cx = w / 2;
+      var cy = h / 2;
+      var baseScale = Math.min(w, h) / 240;
+      ctx.clearRect(0, 0, w, h);
+
+      var vol = volume;
+      var targetDt = 0.008;
+      if (status === 'paused') targetDt = 0.002;
+      else if (status === 'connecting') targetDt = 0.012;
+      else if (speaker !== 'none') targetDt = 0.012 + (vol - 1.0) * 0.03;
+
+      var targetBaseRadius = 64 * baseScale;
+      if (status === 'connecting') targetBaseRadius = (58 + Math.sin(t * 1.5) * 1.5) * baseScale;
+      else if (speaker !== 'none') targetBaseRadius = (62 + (vol - 1.0) * 22) * baseScale;
+      else targetBaseRadius = (64 + Math.sin(t * 0.8) * 1.0) * baseScale;
+
+      var targetDistortion = 0.015;
+      if (status === 'paused') targetDistortion = 0.005;
+      else if (status === 'connecting') targetDistortion = 0.01;
+      else if (speaker === 'model') targetDistortion = 0.03 + (vol - 1.0) * 0.06;
+      else if (speaker === 'client') targetDistortion = 0.035 + (vol - 1.0) * 0.08;
+
+      renderedBaseRadius = lerpVal(renderedBaseRadius, targetBaseRadius, 0.07);
+      renderedDistortion = lerpVal(renderedDistortion, targetDistortion, 0.07);
+      renderedDt = lerpVal(renderedDt, targetDt, 0.06);
+      t += renderedDt;
+
+      var target = PALETTES.idle;
+      if (status === 'connecting') target = PALETTES.connecting;
+      else if (status === 'paused') target = PALETTES.paused;
+      else if (speaker === 'model') target = PALETTES.model;
+      else if (speaker === 'client') target = PALETTES.client;
+
+      current.c0 = lerpRGB(current.c0, target.c0);
+      current.c1 = lerpRGB(current.c1, target.c1);
+      current.c2 = lerpRGB(current.c2, target.c2);
+      current.c3 = lerpRGB(current.c3, target.c3);
+      current.glow = lerpRGB(current.glow, target.glow);
+      current.glowAlpha = lerpVal(current.glowAlpha, target.glowAlpha, 0.05);
+      current.node1 = lerpRGB(current.node1, target.node1);
+      current.node1Alpha = lerpVal(current.node1Alpha, target.node1Alpha, 0.05);
+      current.node2 = lerpRGB(current.node2, target.node2);
+      current.node2Alpha = lerpVal(current.node2Alpha, target.node2Alpha, 0.05);
+      current.wave = lerpRGB(current.wave, target.wave);
+      current.waveAlpha = lerpVal(current.waveAlpha, target.waveAlpha, 0.05);
+      current.spark = lerpRGB(current.spark, target.spark);
+
+      // Ambient glow
+      ctx.save();
+      var outerGlow = ctx.createRadialGradient(cx, cy, renderedBaseRadius * 0.5, cx, cy, renderedBaseRadius * 1.5);
+      outerGlow.addColorStop(0, rgba(current.glow, current.glowAlpha));
+      outerGlow.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = outerGlow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, renderedBaseRadius * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Orbiting dashed ring while connecting
+      if (status === 'connecting') {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(t * 0.6);
+        ctx.beginPath();
+        ctx.arc(0, 0, renderedBaseRadius * 1.35, 0, Math.PI * 2);
+        ctx.strokeStyle = rgba(current.glow, current.glowAlpha * 2.5);
+        ctx.lineWidth = 1.5 * baseScale;
+        ctx.setLineDash([4 * baseScale, 10 * baseScale]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Outer membrane
+      if (status !== 'paused') {
+        ctx.save();
+        traceShape(wobblyPoints(cx, cy, renderedBaseRadius * 1.05, 8, t + 2.5, renderedDistortion * 0.65));
+        ctx.fillStyle = rgba(current.glow, current.glowAlpha * 0.7);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Liquid core
+      ctx.save();
+      traceShape(wobblyPoints(cx, cy, renderedBaseRadius * 0.96, 8, t, renderedDistortion));
+      var gradX = cx - renderedBaseRadius * 0.16 + Math.sin(t * 0.7) * 3 * baseScale;
+      var gradY = cy - renderedBaseRadius * 0.16 + Math.cos(t * 0.7) * 3 * baseScale;
+      var coreGrad = ctx.createRadialGradient(gradX, gradY, renderedBaseRadius * 0.05, cx, cy, renderedBaseRadius * 1.15);
+      coreGrad.addColorStop(0, rgba(current.c0));
+      coreGrad.addColorStop(0.3, rgba(current.c1));
+      coreGrad.addColorStop(0.8, rgba(current.c2));
+      coreGrad.addColorStop(1, rgba(current.c3));
+      ctx.fillStyle = coreGrad;
+      ctx.shadowColor = rgba(current.c2, 0.25);
+      ctx.shadowBlur = 12 * baseScale;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Contents clipped to the core
+      ctx.globalCompositeOperation = 'source-atop';
+
+      if (status !== 'paused') {
+        var s1x = cx + Math.sin(t * 1.1) * renderedBaseRadius * 0.28;
+        var s1y = cy + Math.cos(t * 0.8) * renderedBaseRadius * 0.28;
+        var n1 = ctx.createRadialGradient(s1x, s1y, 2 * baseScale, s1x, s1y, renderedBaseRadius * 0.52);
+        n1.addColorStop(0, rgba(current.node1, current.node1Alpha));
+        n1.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = n1;
+        ctx.beginPath();
+        ctx.arc(s1x, s1y, renderedBaseRadius * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+
+        var s2x = cx + Math.cos(t * 1.3 + 1.5) * renderedBaseRadius * 0.22;
+        var s2y = cy + Math.sin(t * 0.9 + 0.5) * renderedBaseRadius * 0.22;
+        var n2 = ctx.createRadialGradient(s2x, s2y, 2 * baseScale, s2x, s2y, renderedBaseRadius * 0.42);
+        n2.addColorStop(0, rgba(current.node2, current.node2Alpha));
+        n2.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = n2;
+        ctx.beginPath();
+        ctx.arc(s2x, s2y, renderedBaseRadius * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Voice oscilloscope, damped at the edges so it meets the rim cleanly
+      ctx.beginPath();
+      var amplitude = (vol - 1.0) * renderedBaseRadius * 0.38 + (speaker !== 'none' ? 5 : 2) * baseScale;
+      var frequency = 0.08 + (vol - 1.0) * 0.04;
+      for (var i = 0; i <= 80; i++) {
+        var xOffset = -renderedBaseRadius + (i / 80) * (renderedBaseRadius * 2);
+        var damp = Math.cos((xOffset / renderedBaseRadius) * (Math.PI / 2));
+        var y = cy + Math.sin(xOffset * frequency + t * 4.0) * amplitude * damp;
+        if (i === 0) ctx.moveTo(cx + xOffset, y);
+        else ctx.lineTo(cx + xOffset, y);
+      }
+      ctx.strokeStyle = rgba(current.wave, current.waveAlpha);
+      ctx.lineWidth = (speaker !== 'none' ? 2.0 : 1.2) * baseScale;
+      ctx.stroke();
+
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.restore();
+
+      // Specular highlight
+      ctx.save();
+      var specX = cx - renderedBaseRadius * 0.32;
+      var specY = cy - renderedBaseRadius * 0.32;
+      var specRad = renderedBaseRadius * 0.2;
+      var spec = ctx.createRadialGradient(specX, specY, 0, specX, specY, specRad);
+      spec.addColorStop(0, 'rgba(255,255,255,0.6)');
+      spec.addColorStop(0.3, 'rgba(255,255,255,0.25)');
+      spec.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = spec;
+      ctx.beginPath();
+      ctx.arc(specX, specY, specRad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Sparks on volume peaks
+      if (speaker !== 'none' && vol > 1.03 && Math.random() < 0.22) {
+        var angle = Math.random() * Math.PI * 2;
+        var speed = (0.5 + Math.random() * 1.2) * baseScale;
+        sparks.push({
+          x: cx + Math.cos(angle) * renderedBaseRadius * 0.8,
+          y: cy + Math.sin(angle) * renderedBaseRadius * 0.8,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 0.2 * baseScale,
+          radius: (1.2 + Math.random() * 2.5) * baseScale,
+          alpha: 0.8,
+          color: rgba(current.spark, 0.8),
+          life: 45 + Math.floor(Math.random() * 25),
+          maxLife: 70
+        });
+      }
+
+      var alive = [];
+      for (var s = 0; s < sparks.length; s++) {
+        var p = sparks[s];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx += (Math.random() - 0.5) * 0.05 * baseScale;
+        p.vy -= 0.01 * baseScale;
+        p.life--;
+        p.alpha = Math.max(0, p.life / p.maxLife) * 0.75;
+        if (p.life > 0) alive.push(p);
+      }
+      sparks = alive;
+
+      for (var d = 0; d < sparks.length; d++) {
+        var sp = sparks[d];
+        ctx.save();
+        var sparkGrad = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, sp.radius);
+        sparkGrad.addColorStop(0, sp.color);
+        sparkGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = sparkGrad;
+        ctx.globalAlpha = sp.alpha;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      frame = global.requestAnimationFrame(render);
+    }
+
+    render();
+
+    return {
+      setVolume: function (v) { volume = 1.0 + Math.max(0, Math.min(1, v)) * 0.6; },
+      setSpeaker: function (s) { speaker = s; },
+      setStatus: function (s) { status = s; },
+      stop: function () {
+        running = false;
+        if (frame) global.cancelAnimationFrame(frame);
+      }
+    };
+  }
+
+  global.ChamberVoiceOrb = { create: createOrb };
+})(window);
+`;
+}
+
+// service/live-audio.ts
+var TARGET_RATE = 16e3;
+var OUTPUT_RATE = 24e3;
+function renderCaptureWorkletSource() {
+  return `
+class ChamberVoiceCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._muted = false;
+    this.port.onmessage = (event) => {
+      if (event.data && typeof event.data.muted === 'boolean') {
+        this._muted = event.data.muted;
+      }
+    };
+  }
+
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || !input[0]) return true;
+
+    const channel = input[0];
+
+    // Level is computed before the mute gate so the orb can still show that
+    // the microphone is working while muted, which is how a user confirms
+    // the mute is deliberate rather than a broken input.
+    let sum = 0;
+    for (let i = 0; i < channel.length; i++) sum += channel[i] * channel[i];
+    const rms = Math.sqrt(sum / channel.length);
+
+    if (this._muted) {
+      this.port.postMessage({ rms, muted: true });
+      return true;
+    }
+
+    // A copy is required: the render quantum buffer is reused by the engine
+    // and would be overwritten before the main thread reads it.
+    this.port.postMessage({ rms, muted: false, samples: channel.slice() }, []);
+    return true;
+  }
+}
+
+registerProcessor('chambervoice-capture', ChamberVoiceCapture);
+`;
+}
+function renderAudioScript() {
+  return `
+(function (global) {
+  'use strict';
+
+  var TARGET_RATE = ${TARGET_RATE};
+  var OUTPUT_RATE = ${OUTPUT_RATE};
+  var WORKLET_SOURCE = ${JSON.stringify(renderCaptureWorkletSource())};
+
+  function createAudioEngine(options) {
+    var onChunk = options.onChunk || function () {};
+    var onLevel = options.onLevel || function () {};
+    var onPlaybackState = options.onPlaybackState || function () {};
+    var onNotice = options.onNotice || function () {};
+
+    var captureCtx = null;
+    var playCtx = null;
+    var stream = null;
+    var sourceNode = null;
+    var workletNode = null;
+    var scriptNode = null;
+    var silentGain = null;
+    var playHead = 0;
+    var activeSources = [];
+    var muted = false;
+    var stopped = false;
+    var wakeLock = null;
+    var usingWorklet = false;
+
+    // ---------- conversion ----------
+
+    function downsample(buffer, inputRate) {
+      if (inputRate === TARGET_RATE) return buffer;
+      var ratio = inputRate / TARGET_RATE;
+      var length = Math.round(buffer.length / ratio);
+      var result = new Float32Array(length);
+      var offsetResult = 0;
+      var offsetBuffer = 0;
+      while (offsetResult < length) {
+        var nextOffset = Math.round((offsetResult + 1) * ratio);
+        var accum = 0;
+        var count = 0;
+        for (var i = offsetBuffer; i < nextOffset && i < buffer.length; i++) {
+          accum += buffer[i];
+          count++;
+        }
+        result[offsetResult] = count > 0 ? accum / count : buffer[offsetBuffer] || 0;
+        offsetResult++;
+        offsetBuffer = nextOffset;
+      }
+      return result;
+    }
+
+    function toBase64Pcm16(floats) {
+      var pcm = new Int16Array(floats.length);
+      for (var i = 0; i < floats.length; i++) {
+        var s = Math.max(-1, Math.min(1, floats[i]));
+        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      var bytes = new Uint8Array(pcm.buffer);
+      var binary = '';
+      var CHUNK = 0x8000;
+      for (var j = 0; j < bytes.length; j += CHUNK) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(j, j + CHUNK));
+      }
+      return btoa(binary);
+    }
+
+    // ---------- wake lock ----------
+
+    // A phone that sleeps stops delivering microphone audio, so the call
+    // silently becomes one-way. The lock is re-requested on visibility
+    // because the browser releases it whenever the page is hidden.
+    function requestWakeLock() {
+      if (stopped) return;
+      if (!('wakeLock' in navigator)) return;
+      try {
+        navigator.wakeLock.request('screen').then(function (lock) {
+          if (stopped) { try { lock.release(); } catch (e) {} return; }
+          wakeLock = lock;
+          lock.addEventListener('release', function () { wakeLock = null; });
+        }).catch(function () {
+          // Denied locks are not fatal; the call continues without one.
+        });
+      } catch (e) {}
+    }
+
+    function releaseWakeLock() {
+      if (!wakeLock) return;
+      try { wakeLock.release(); } catch (e) {}
+      wakeLock = null;
+    }
+
+    /**
+     * Returning to the page must restore the call, not just the screen.
+     * An audio context suspended by the OS stays suspended until something
+     * resumes it, and a call that looks live while capturing nothing is
+     * worse than one that admits it stopped.
+     */
+    function handleVisibility() {
+      if (stopped) return;
+      if (document.visibilityState !== 'visible') return;
+
+      requestWakeLock();
+
+      var contexts = [captureCtx, playCtx];
+      var resumed = false;
+      for (var i = 0; i < contexts.length; i++) {
+        var ctx = contexts[i];
+        if (ctx && ctx.state === 'suspended') {
+          resumed = true;
+          try { ctx.resume(); } catch (e) {}
+        }
+      }
+      if (resumed) onNotice('Audio resumed after the screen was off.');
+    }
+
+    // ---------- playback ----------
+
+    function ensurePlayCtx() {
+      if (!playCtx) {
+        var Ctx = global.AudioContext || global.webkitAudioContext;
+        playCtx = new Ctx({ sampleRate: OUTPUT_RATE });
+      }
+      if (playCtx.state === 'suspended') playCtx.resume();
+      return playCtx;
+    }
+
+    function playPcmChunk(base64) {
+      if (stopped) return;
+      var ctx = ensurePlayCtx();
+      var binary = atob(base64);
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      var pcm = new Int16Array(bytes.buffer);
+      if (!pcm.length) return;
+
+      var buffer = ctx.createBuffer(1, pcm.length, OUTPUT_RATE);
+      var channel = buffer.getChannelData(0);
+      for (var j = 0; j < pcm.length; j++) channel[j] = pcm[j] / 32768;
+
+      var src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+
+      var now = ctx.currentTime;
+      if (playHead < now) playHead = now + 0.03;
+      src.start(playHead);
+      playHead += buffer.duration;
+
+      activeSources.push(src);
+      src.onended = function () {
+        var idx = activeSources.indexOf(src);
+        if (idx !== -1) activeSources.splice(idx, 1);
+        if (!activeSources.length) onPlaybackState(false);
+      };
+      onPlaybackState(true);
+    }
+
+    function stopPlayback() {
+      for (var i = 0; i < activeSources.length; i++) {
+        try { activeSources[i].stop(); } catch (e) {}
+      }
+      activeSources = [];
+      playHead = 0;
+      onPlaybackState(false);
+    }
+
+    // ---------- capture ----------
+
+    function handleSamples(samples, rms) {
+      onLevel(rms);
+      if (stopped || muted) return;
+      onChunk(toBase64Pcm16(downsample(samples, captureCtx.sampleRate)));
+    }
+
+    function attachWorklet() {
+      var blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+      var url = URL.createObjectURL(blob);
+
+      return captureCtx.audioWorklet.addModule(url).then(function () {
+        URL.revokeObjectURL(url);
+        workletNode = new AudioWorkletNode(captureCtx, 'chambervoice-capture');
+        workletNode.port.onmessage = function (event) {
+          var data = event.data;
+          if (!data) return;
+          if (data.samples) handleSamples(data.samples, data.rms);
+          else onLevel(data.rms);
+        };
+        sourceNode.connect(workletNode);
+        // The worklet produces no output, but the graph still needs a sink to
+        // stay scheduled in some browsers.
+        workletNode.connect(silentGain);
+        usingWorklet = true;
+      }).catch(function () {
+        URL.revokeObjectURL(url);
+        attachScriptProcessor();
+      });
+    }
+
+    /**
+     * Legacy path for browsers without AudioWorklet. Throttled in the
+     * background, which is exactly the weakness the worklet fixes, so it is
+     * only ever a fallback.
+     */
+    function attachScriptProcessor() {
+      scriptNode = captureCtx.createScriptProcessor(4096, 1, 1);
+      scriptNode.onaudioprocess = function (event) {
+        var out = event.outputBuffer.getChannelData(0);
+        out.fill(0);
+        if (stopped) return;
+        var input = event.inputBuffer.getChannelData(0);
+        var sum = 0;
+        for (var i = 0; i < input.length; i++) sum += input[i] * input[i];
+        handleSamples(input, Math.sqrt(sum / input.length));
+      };
+      sourceNode.connect(scriptNode);
+      scriptNode.connect(silentGain);
+      usingWorklet = false;
+    }
+
+    function start() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return Promise.reject(new Error('NO_MEDIA_DEVICES'));
+      }
+
+      return navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      }).then(function (micStream) {
+        stream = micStream;
+        var Ctx = global.AudioContext || global.webkitAudioContext;
+        captureCtx = new Ctx();
+        if (captureCtx.state === 'suspended') captureCtx.resume();
+        ensurePlayCtx();
+
+        sourceNode = captureCtx.createMediaStreamSource(stream);
+        silentGain = captureCtx.createGain();
+        silentGain.gain.value = 0;
+        silentGain.connect(captureCtx.destination);
+
+        document.addEventListener('visibilitychange', handleVisibility);
+        requestWakeLock();
+
+        if (captureCtx.audioWorklet && global.AudioWorkletNode) {
+          return attachWorklet();
+        }
+        attachScriptProcessor();
+        return undefined;
+      });
+    }
+
+    function setMuted(next) {
+      muted = next;
+      if (workletNode) workletNode.port.postMessage({ muted: next });
+    }
+
+    function teardown() {
+      stopped = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      releaseWakeLock();
+      stopPlayback();
+      if (workletNode) { try { workletNode.disconnect(); workletNode.port.onmessage = null; } catch (e) {} workletNode = null; }
+      if (scriptNode) { try { scriptNode.disconnect(); } catch (e) {} scriptNode = null; }
+      if (sourceNode) { try { sourceNode.disconnect(); } catch (e) {} sourceNode = null; }
+      if (silentGain) { try { silentGain.disconnect(); } catch (e) {} silentGain = null; }
+      if (stream) { stream.getTracks().forEach(function (track) { track.stop(); }); stream = null; }
+      if (captureCtx) { try { captureCtx.close(); } catch (e) {} captureCtx = null; }
+      if (playCtx) { try { playCtx.close(); } catch (e) {} playCtx = null; }
+    }
+
+    return {
+      start: start,
+      setMuted: setMuted,
+      playPcmChunk: playPcmChunk,
+      stopPlayback: stopPlayback,
+      teardown: teardown,
+      isUsingWorklet: function () { return usingWorklet; },
+      hasWakeLock: function () { return Boolean(wakeLock); }
+    };
+  }
+
+  global.ChamberVoiceAudio = { create: createAudioEngine };
+})(window);
+`;
+}
+
+// service/live-page.ts
+var escapeJs = (value) => value.replace(/[\\'"<>&\u2028\u2029]/g, (ch) => {
+  const map = {
+    "\\": "\\\\",
+    "'": "\\'",
+    '"': '\\"',
+    "<": "\\u003c",
+    ">": "\\u003e",
+    "&": "\\u0026",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029"
+  };
+  return map[ch] ?? ch;
+});
+var LIVE_PAGE_VERSION = 2;
+function renderWebManifest() {
+  return JSON.stringify({
+    name: "ChamberVoice Live",
+    short_name: "ChamberVoice",
+    description: "Voice supervisor for OpenChamber coding agents",
+    display: "standalone",
+    orientation: "portrait",
+    background_color: "#0b0f17",
+    theme_color: "#0b0f17",
+    icons: [
+      {
+        // Inline SVG: one document, no extra routes, scales to every launcher.
+        src: "data:image/svg+xml," + encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="42" fill="#0b0f17"/><circle cx="96" cy="96" r="52" fill="#3b82f6" opacity="0.18"/><circle cx="96" cy="96" r="34" fill="#60a5fa"/><circle cx="84" cy="84" r="10" fill="#dbeafe" opacity="0.75"/></svg>'
+        ),
+        sizes: "any",
+        type: "image/svg+xml",
+        purpose: "any maskable"
+      }
+    ]
+  });
+}
+function renderLivePage(options) {
+  const token = escapeJs(options.token);
+  const wsPath = escapeJs(options.wsPath ?? "/live/ws");
+  const manifest = renderWebManifest();
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="chambervoice-page-version" content="${LIVE_PAGE_VERSION}">
+<meta name="theme-color" content="#0b0f17">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ChamberVoice">
+<link rel="manifest" href="data:application/manifest+json,${encodeURIComponent(manifest)}">
+<title>ChamberVoice Live</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f17;
+    --surf: #121824;
+    --surf-muted: #182030;
+    --border: #202a3c;
+    --border-subtle: rgba(255,255,255,0.08);
+    --txt: #f1f5f9;
+    --txt-muted: #94a3b8;
+    --txt-faint: rgba(255,255,255,0.38);
+    --prim: #3b82f6;
+    --succ: #10b981;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --rad: 14px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SF Mono", monospace;
+    /* Safe areas keep controls clear of the notch and the home indicator,
+       which is the difference between a web page and a native-feeling call. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+
+  body {
+    background: var(--bg);
+    color: var(--txt);
+    font-family: var(--font);
+    font-size: 15px;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    /* 100vh first, 100dvh after: a browser without dvh support would discard
+       the dvh declaration entirely and the page would grow with its content,
+       pushing the call controls off the bottom of the screen. */
+    height: 100vh;
+    height: 100dvh;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  /* ---------- top bar ---------- */
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: calc(var(--safe-top) + 12px) 16px 12px;
+    flex-shrink: 0;
+  }
+
+  .brand {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--txt-muted);
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: var(--surf-muted);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--txt-muted);
+    white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--txt-faint); flex-shrink: 0; }
+  .pill.live { color: var(--succ); border-color: rgba(16,185,129,0.35); }
+  .pill.live .dot { background: var(--succ); box-shadow: 0 0 0 3px rgba(16,185,129,0.15); }
+  .pill.speaking { color: var(--prim); border-color: rgba(59,130,246,0.35); }
+  .pill.speaking .dot { background: var(--prim); box-shadow: 0 0 0 3px rgba(59,130,246,0.15); }
+  .pill.muted { color: var(--warn); border-color: rgba(245,158,11,0.35); }
+  .pill.muted .dot { background: var(--warn); }
+  .pill.error { color: var(--err); border-color: rgba(239,68,68,0.35); }
+  .pill.error .dot { background: var(--err); }
+
+  .cost {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--txt-faint);
+  }
+
+  /* ---------- call stage ---------- */
+
+  .stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    /* Centring is faked with margin:auto rather than justify-content, because
+       a centred flex container clips overflow at both ends and its scroll
+       area becomes unreachable. margin:auto collapses gracefully the moment
+       the content is taller than the stage, which is what keeps the captions
+       scrollable and the controls on screen. */
+    padding: 0 20px;
+    gap: 14px;
+    text-align: center;
+  }
+
+  .orb-wrap {
+    width: min(62vw, 260px);
+    height: min(62vw, 260px);
+    flex-shrink: 1;
+    min-height: 120px;
+    pointer-events: none;
+  }
+  #orb { width: 100%; height: 100%; display: block; }
+
+  .stage-text { max-width: 30ch; flex-shrink: 0; }
+
+  /* The orb and its status text sit in one group whose auto margins centre it
+     in an empty call. Once the conversation starts the hero parks at the top
+     and its free space belongs to the transcript, which grows instead of
+     being pinned against the controls. */
+  .stage-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    margin-block: auto;
+    flex-shrink: 1;
+    min-height: 160px;
+  }
+
+  body.has-captions .stage-hero {
+    margin-block: 18px 0;
+    flex-shrink: 0;
+    min-height: 0;
+  }
+
+  .voice-state {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    margin: 0;
+  }
+
+  .voice-hint {
+    margin: 6px 0 0;
+    font-size: 13.5px;
+    color: var(--txt-muted);
+    min-height: 20px;
+  }
+
+  /* Captions take the remaining stage while the controls keep their fixed
+     ground: flex-basis grows the transcript area and min-height keeps a
+     readable window even mid-conversation. */
+  .captions {
+    width: 100%;
+    max-width: 520px;
+    flex: 1 1 0;
+    min-height: 84px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 2px;
+    user-select: text;
+  }
+
+  .caption { margin: 0; font-size: 15.5px; line-height: 1.55; text-align: left; }
+  .caption.user { color: var(--succ); font-weight: 600; }
+  .caption.model { color: var(--txt); }
+  .caption.log { color: var(--txt-faint); font-size: 12.5px; font-family: var(--mono); }
+  .caption.log.err { color: #fca5a5; }
+  .caption.log.ok { color: #86efac; }
+
+  .caption.streaming::after {
+    content: '';
+    display: inline-block;
+    width: 7px; height: 14px;
+    margin-left: 3px;
+    vertical-align: -2px;
+    background: currentColor;
+    opacity: 0.5;
+    animation: blink 1s steps(2, start) infinite;
+  }
+  @keyframes blink { to { visibility: hidden; } }
+
+  /* Each word fades in, so a spoken sentence appears at the pace it is said */
+  @keyframes wordIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+  .w { display: inline; opacity: 0; animation: wordIn 260ms ease forwards; }
+
+  /* ---------- controls ---------- */
+
+  .controls {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 16px calc(var(--safe-bottom) + 18px);
+  }
+
+  .control-row { display: flex; align-items: center; justify-content: center; gap: 26px; }
+
+  /* 64px targets: a call control missed on a phone is a call dropped. */
+  .cbtn {
+    width: 64px; height: 64px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--surf-muted);
+    color: var(--txt);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
+    flex-shrink: 0;
+  }
+  .cbtn:active:not(:disabled) { transform: scale(0.92); }
+  .cbtn:disabled { opacity: 0.4; cursor: default; }
+  .cbtn svg { width: 26px; height: 26px; }
+  .cbtn.on { background: var(--txt); color: var(--bg); border-color: var(--txt); }
+  .cbtn.hang { background: var(--err); border-color: var(--err); color: #fff; }
+  .cbtn.warn { background: var(--warn); border-color: var(--warn); color: #1a1205; }
+
+  .cbtn-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--txt-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-top: 7px;
+  }
+  .cbtn-cell { display: flex; flex-direction: column; align-items: center; }
+
+  .sheet-handle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 16px;
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--txt-muted);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .sheet-handle .count {
+    background: var(--surf-muted);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .sheet-handle .count.alert { background: rgba(245,158,11,0.18); color: var(--warn); }
+
+  /* ---------- sessions sheet ---------- */
+
+  .scrim {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: none;
+    z-index: 20;
+  }
+  /* display:none when closed removes the scrim from the layout entirely, so
+     it cannot intercept taps in any engine, however it implements hit
+     testing. The fade is an animation rather than a transition because
+     display does not transition. */
+  .scrim.open {
+    display: block;
+    animation: scrimIn 240ms ease forwards;
+  }
+  @keyframes scrimIn { from { opacity: 0; } to { opacity: 1; } }
+
+  .sheet {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 21;
+    background: var(--surf);
+    border-top-left-radius: 22px;
+    border-top-right-radius: 22px;
+    border-top: 1px solid var(--border);
+    display: none;
+    max-height: 78dvh;
+    flex-direction: column;
+    padding-bottom: var(--safe-bottom);
+  }
+  .sheet.open { display: flex; animation: sheetIn 280ms cubic-bezier(0.32, 0.72, 0, 1) forwards; }
+
+  @keyframes sheetIn { from { transform: translateY(100%); } to { transform: none; } }
+
+  .sheet-grip {
+    width: 40px; height: 4px; border-radius: 2px;
+    background: var(--border);
+    margin: 10px auto 4px;
+    flex-shrink: 0;
+  }
+
+  .sheet-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 18px 12px;
+    flex-shrink: 0;
+  }
+  .sheet-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--txt-muted); }
+  .sheet-close {
+    background: none; border: none; color: var(--txt-muted);
+    font-family: inherit; font-size: 14px; font-weight: 600;
+    padding: 8px 4px; cursor: pointer;
+  }
+
+  .session-list {
+    /* min-height:0 is what lets the list scroll inside the sheet: a flex
+       child defaults to min-height:auto and grows the sheet instead. */
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 0 14px 18px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+
+  .session {
+    padding: 13px 14px;
+    border-radius: var(--rad);
+    background: var(--surf-muted);
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--txt-faint);
+  }
+  .session.s-busy, .session.s-running { border-left-color: var(--succ); }
+  .session.s-waiting-permission, .session.s-waiting-question {
+    border-left-color: var(--warn);
+    background: rgba(245,158,11,0.07);
+  }
+  .session.s-retrying { border-left-color: var(--err); }
+
+  .session-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .session-name {
+    font-size: 14.5px; font-weight: 600; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .session-when { font-size: 12px; font-weight: 600; color: var(--txt-faint); font-family: var(--mono); flex-shrink: 0; }
+  .session-when.busy { color: var(--succ); }
+  .session-when.waiting { color: var(--warn); }
+  .session-sub { margin-top: 5px; font-size: 12px; color: var(--txt-muted); font-family: var(--mono); }
+
+  .empty { text-align: center; color: var(--txt-faint); font-size: 13.5px; padding: 26px 16px; }
+
+  /* ---------- notice ---------- */
+
+  .notice {
+    position: fixed;
+    left: 14px; right: 14px;
+    top: calc(var(--safe-top) + 62px);
+    z-index: 30;
+    background: var(--surf);
+    border: 1px solid var(--border);
+    border-radius: var(--rad);
+    padding: 12px 14px;
+    font-size: 13px;
+    color: var(--txt-muted);
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+    opacity: 0;
+    transform: translateY(-8px);
+    pointer-events: none;
+    transition: opacity 200ms ease, transform 200ms ease;
+  }
+  .notice.show { opacity: 1; transform: none; }
+  .notice.warn { border-color: rgba(245,158,11,0.4); color: #fcd34d; }
+  .notice.err { border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+
+  /* ---------- phone column ---------- */
+
+  /* The column holding the top bar, stage and controls must itself be the
+     flexed element that fills the screen: left unstated it sized to its
+     content, so the stage never received the screen's height and the
+     transcript squeezed the controls. */
+  .main-col {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  /* ---------- wider screens ---------- */
+
+  /* The phone layout is the design. A larger screen only gets more breathing
+     room and a persistent session column, never a different structure. */
+  @media (min-width: 900px) and (min-height: 560px) {
+    body { flex-direction: row; }
+    .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .sheet {
+      display: flex;
+      position: static;
+      width: 330px;
+      max-height: none;
+      border-radius: 0;
+      border-top: none;
+      border-left: 1px solid var(--border);
+      height: 100%;
+      animation: none;
+    }
+    .sheet-grip { display: none; }
+    .sheet-close { display: none; }
+    .sheet-handle { display: none; }
+    .scrim { display: none; }
+    .orb-wrap { width: min(34vw, 300px); height: min(34vw, 300px); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .w { animation: none; opacity: 1; }
+    .sheet { transition: none; }
+  }
+
+  .transcript-box::-webkit-scrollbar, .session-list::-webkit-scrollbar, .captions::-webkit-scrollbar { width: 6px; }
+  .transcript-box::-webkit-scrollbar-thumb, .session-list::-webkit-scrollbar-thumb, .captions::-webkit-scrollbar-thumb {
+    background: var(--border); border-radius: 3px;
+  }
+</style>
+</head>
+<body>
+
+<div class="main-col">
+  <header class="topbar">
+    <span class="brand">ChamberVoice</span>
+    <div class="pill" id="statusPill">
+      <span class="dot"></span>
+      <span id="statusText">Starting</span>
+    </div>
+    <span class="cost" id="cost"></span>
+  </header>
+
+  <main class="stage">
+    <div class="stage-hero">
+      <div class="orb-wrap">
+        <canvas id="orb"></canvas>
+      </div>
+
+      <div class="stage-text">
+        <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
+        <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
+      </div>
+    </div>
+
+    <div class="captions" id="captions"></div>
+  </main>
+
+  <div class="controls">
+    <button class="sheet-handle" id="sheetOpen" type="button">
+      Sessions <span class="count" id="sessionCount">0</span>
+    </button>
+
+    <div class="control-row">
+      <div class="cbtn-cell">
+        <button class="cbtn" id="btnMute" type="button" disabled aria-label="Mute microphone">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>
+        </button>
+        <span class="cbtn-label" id="muteLabel">Mute</span>
+      </div>
+
+      <div class="cbtn-cell">
+        <button class="cbtn hang" id="btnHangUp" type="button" disabled aria-label="End call">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+            <line x1="23" y1="1" x2="1" y2="23"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">End</span>
+      </div>
+
+      <div class="cbtn-cell">
+        <button class="cbtn warn" id="btnStopAudio" type="button" style="visibility:hidden;" aria-label="Stop assistant audio">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
+            <rect x="6" y="6" width="12" height="12" rx="2"/>
+          </svg>
+        </button>
+        <span class="cbtn-label" id="stopLabel" style="visibility:hidden;">Stop</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<aside class="sheet" id="sheet">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">Active sessions</span>
+    <button class="sheet-close" id="sheetClose" type="button">Done</button>
+  </div>
+  <div class="session-list" id="sessionList">
+    <div class="empty">No sessions yet.</div>
+  </div>
+</aside>
+
+<div class="notice" id="notice"></div>
+
+<script>${renderOrbScript()}</script>
+<script>${renderAudioScript()}</script>
+<script>
+(function () {
+  'use strict';
+
+  var TOKEN = '${token}';
+  var WS_PATH = '${wsPath}';
+
+  var statusPill = document.getElementById('statusPill');
+  var statusText = document.getElementById('statusText');
+  var voiceState = document.getElementById('voiceState');
+  var voiceHint = document.getElementById('voiceHint');
+  var captions = document.getElementById('captions');
+  var costEl = document.getElementById('cost');
+  var sessionList = document.getElementById('sessionList');
+  var sessionCount = document.getElementById('sessionCount');
+  var btnMute = document.getElementById('btnMute');
+  var muteLabel = document.getElementById('muteLabel');
+  var btnHangUp = document.getElementById('btnHangUp');
+  var btnStopAudio = document.getElementById('btnStopAudio');
+  var stopLabel = document.getElementById('stopLabel');
+  var sheet = document.getElementById('sheet');
+  var scrim = document.getElementById('scrim');
+  var noticeEl = document.getElementById('notice');
+
+  var ws = null;
+  var muted = false;
+  var stopped = false;
+  var speaking = false;
+  var turns = {};
+  var noticeTimer = null;
+
+  var orb = window.ChamberVoiceOrb.create(document.getElementById('orb'));
+  orb.setStatus('connecting');
+
+  // ---------- presentation ----------
+
+  function setStatus(cls, text) {
+    statusPill.className = 'pill' + (cls ? ' ' + cls : '');
+    statusText.textContent = text;
+  }
+
+  function setStage(state, hint) {
+    voiceState.textContent = state;
+    if (hint !== undefined) voiceHint.textContent = hint;
+  }
+
+  function notify(text, kind) {
+    noticeEl.textContent = text;
+    noticeEl.className = 'notice show' + (kind ? ' ' + kind : '');
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(function () {
+      noticeEl.className = 'notice' + (kind ? ' ' + kind : '');
+    }, 5200);
+  }
+
+  function clearEmpty(node) {
+    var empty = node.querySelector('.empty');
+    if (empty) empty.remove();
+  }
+
+  /**
+   * Render a turn. Model speech animates word by word so the caption tracks
+   * the voice; a log line appears at once because nobody is speaking it.
+   */
+  function appendCaption(role, text, turnId, isFinal) {
+    if (turnId && turns[turnId]) {
+      var open = turns[turnId];
+      if (text) appendWords(open, text, role === 'model');
+      if (isFinal) {
+        open.classList.remove('streaming');
+        delete turns[turnId];
+      }
+      captions.scrollTop = captions.scrollHeight;
+      return;
+    }
+    if (!text) return;
+
+    clearEmpty(captions);
+    // The first caption switches the stage from a centred orb to a
+    // transcript-led layout, so the conversation gets the space.
+    document.body.classList.add('has-captions');
+
+    var p = document.createElement('p');
+    var cls = role === 'tool' ? 'log' : role;
+    p.className = 'caption ' + cls;
+    if (role === 'tool') {
+      if (text.indexOf('[Error]') === 0) p.classList.add('err');
+      else if (text.indexOf('[Success]') === 0 || text.indexOf('[Connected]') === 0) p.classList.add('ok');
+    }
+
+    appendWords(p, text, role === 'model');
+    captions.appendChild(p);
+
+    if (turnId && !isFinal) {
+      p.classList.add('streaming');
+      turns[turnId] = p;
+    }
+
+    // Only the last few turns are kept: this is a call, not a transcript
+    // viewer, and old lines push the orb off a short screen.
+    while (captions.children.length > 6) captions.removeChild(captions.firstChild);
+    captions.scrollTop = captions.scrollHeight;
+  }
+
+  function appendWords(node, text, animate) {
+    if (!animate) {
+      node.appendChild(document.createTextNode(text));
+      return;
+    }
+    var words = text.split(/(\\s+)/);
+    for (var i = 0; i < words.length; i++) {
+      if (!words[i]) continue;
+      if (/^\\s+$/.test(words[i])) {
+        node.appendChild(document.createTextNode(words[i]));
+        continue;
+      }
+      var span = document.createElement('span');
+      span.className = 'w';
+      span.textContent = words[i];
+      span.style.animationDelay = Math.min(i * 28, 400) + 'ms';
+      node.appendChild(span);
+    }
+  }
+
+  // ---------- sessions ----------
+
+  function formatDuration(ms) {
+    if (ms === null || ms === undefined) return '';
+    var s = Math.floor(ms / 1000);
+    if (s < 60) return s + 's';
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + 'm';
+    var h = Math.floor(m / 60);
+    if (h < 24) return h + 'h';
+    return Math.floor(h / 24) + 'd';
+  }
+
+  function renderSessions(list) {
+    sessionList.innerHTML = '';
+    sessionCount.textContent = String(list.length);
+
+    var needing = 0;
+    for (var n = 0; n < list.length; n++) {
+      var a = list[n].activity;
+      if (a === 'waiting-permission' || a === 'waiting-question') needing++;
+    }
+    sessionCount.className = needing > 0 ? 'count alert' : 'count';
+
+    if (!list.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'No sessions yet.';
+      sessionList.appendChild(empty);
+      return;
+    }
+
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      var activity = s.activity || 'unknown';
+      var item = document.createElement('div');
+      item.className = 'session s-' + String(activity).replace(/[^a-z-]/gi, '');
+
+      var top = document.createElement('div');
+      top.className = 'session-top';
+
+      var name = document.createElement('div');
+      name.className = 'session-name';
+      name.textContent = s.title || s.id;
+
+      var when = document.createElement('span');
+      var busy = activity === 'busy' || activity === 'running';
+      var waiting = activity === 'waiting-permission' || activity === 'waiting-question';
+      when.className = 'session-when' + (busy ? ' busy' : waiting ? ' waiting' : '');
+      when.textContent = busy ? 'working' : waiting ? 'needs you' : formatDuration(s.idleMs);
+
+      top.appendChild(name);
+      top.appendChild(when);
+      item.appendChild(top);
+
+      var sub = document.createElement('div');
+      sub.className = 'session-sub';
+      sub.textContent = s.worktree ? s.worktree : activity;
+      item.appendChild(sub);
+
+      sessionList.appendChild(item);
+    }
+  }
+
+  // ---------- sheet ----------
+
+  function openSheet() { sheet.classList.add('open'); scrim.classList.add('open'); }
+  function closeSheet() { sheet.classList.remove('open'); scrim.classList.remove('open'); }
+
+  document.getElementById('sheetOpen').addEventListener('click', openSheet);
+  document.getElementById('sheetClose').addEventListener('click', closeSheet);
+  scrim.addEventListener('click', closeSheet);
+
+  // ---------- audio ----------
+
+  var audio = window.ChamberVoiceAudio.create({
+    onChunk: function (pcmBase64) {
+      send({ type: 'audioInput', pcmBase64: pcmBase64 });
+    },
+    onLevel: function (rms) {
+      // While the assistant speaks, the orb follows its voice instead of the
+      // room, so the two never fight over the same indicator.
+      if (speaking) return;
+      orb.setVolume(Math.min(1, rms * 5));
+      orb.setSpeaker(muted ? 'none' : (rms > 0.04 ? 'client' : 'none'));
+    },
+    onPlaybackState: function (isPlaying) {
+      speaking = isPlaying;
+      if (isPlaying) {
+        orb.setSpeaker('model');
+        orb.setVolume(0.55);
+        btnStopAudio.style.visibility = 'visible';
+        stopLabel.style.visibility = 'visible';
+        setStatus('speaking', 'Speaking');
+        setStage('Speaking', 'Interrupt any time by talking');
+      } else {
+        orb.setSpeaker('none');
+        orb.setVolume(0);
+        btnStopAudio.style.visibility = 'hidden';
+        stopLabel.style.visibility = 'hidden';
+        if (stopped) return;
+        if (muted) {
+          setStatus('muted', 'Muted');
+          setStage('Muted', 'Tap the microphone to speak again');
+        } else {
+          setStatus('live', 'Listening');
+          setStage('Listening', 'Say what you need');
+        }
+      }
+    },
+    onNotice: function (text) { notify(text); }
+  });
+
+  // ---------- socket ----------
+
+  function send(message) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+  }
+
+  function formatCompact(num) {
+    if (!num || num <= 0) return '0';
+    if (num >= 1000000) return (num / 1000000).toFixed(1).replace(/\\.0$/, '') + 'M';
+    if (num >= 1000) return (num / 1000).toFixed(1).replace(/\\.0$/, '') + 'k';
+    return String(num);
+  }
+
+  function updateCost(costData) {
+    if (!costData) return;
+    var text = (costData.formatted && costData.formatted.total)
+      || (typeof costData.totalCost === 'number' ? '$' + costData.totalCost.toFixed(4) : '');
+    if (text) costEl.textContent = text;
+  }
+
+  function openSocket() {
+    var scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(scheme + '//' + window.location.host + WS_PATH + '?token=' + encodeURIComponent(TOKEN));
+
+    ws.onopen = function () {
+      orb.setStatus('connected');
+      setStatus('live', 'Listening');
+      setStage('Listening', 'Say what you need');
+      btnMute.disabled = false;
+      btnHangUp.disabled = false;
+      if (!audio.isUsingWorklet()) {
+        notify('This browser uses the older audio path. Keep the page open during the call.', 'warn');
+      }
+    };
+
+    ws.onmessage = function (event) {
+      var msg;
+      try { msg = JSON.parse(event.data); } catch (e) { return; }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'ready') {
+        if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
+        if (msg.cost) updateCost(msg.cost);
+        return;
+      }
+      if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost); return; }
+      if (msg.type === 'audioChunk' && msg.data) { audio.playPcmChunk(msg.data); return; }
+      if (msg.type === 'interrupted') { audio.stopPlayback(); return; }
+      if (msg.type === 'transcript' && msg.data) {
+        appendCaption(msg.data.role === 'user' ? 'user' : 'model', msg.data.text || '', msg.data.turnId, msg.data.final === true);
+        return;
+      }
+      if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
+      if (msg.type === 'status') {
+        if (msg.connected === false) { setStatus('', 'Disconnected'); orb.setStatus('paused'); }
+        return;
+      }
+      if (msg.type === 'callEnded') { endCall('The call ended.'); return; }
+    };
+
+    ws.onclose = function (event) {
+      if (stopped) return;
+      orb.setStatus('paused');
+      setStatus('', 'Disconnected');
+      setStage('Call ended', event.reason || 'Reopen from ChamberVoice to start again');
+      teardown();
+    };
+
+    ws.onerror = function () {
+      if (stopped) return;
+      orb.setStatus('paused');
+      setStatus('error', 'Connection error');
+      setStage('Connection lost', 'Could not reach the ChamberVoice service');
+    };
+  }
+
+  // ---------- lifecycle ----------
+
+  function teardown() {
+    stopped = true;
+    orb.setSpeaker('none');
+    orb.setStatus('paused');
+    audio.teardown();
+    if (ws && ws.readyState === WebSocket.OPEN) { try { ws.close(1000, 'client ended'); } catch (e) {} }
+    ws = null;
+    btnMute.disabled = true;
+    btnHangUp.disabled = true;
+    btnStopAudio.style.visibility = 'hidden';
+    stopLabel.style.visibility = 'hidden';
+  }
+
+  function endCall(reason) {
+    teardown();
+    setStatus('', 'Call ended');
+    setStage('Call ended', reason || 'You can close this window');
+    setTimeout(function () { try { window.close(); } catch (e) {} }, 900);
+  }
+
+  btnMute.addEventListener('click', function () {
+    muted = !muted;
+    audio.setMuted(muted);
+    btnMute.classList.toggle('on', muted);
+    muteLabel.textContent = muted ? 'Unmute' : 'Mute';
+    btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
+    send({ type: 'control', action: 'mute', payload: { muted: muted } });
+    if (!speaking) {
+      if (muted) { setStatus('muted', 'Muted'); setStage('Muted', 'Tap the microphone to speak again'); }
+      else { setStatus('live', 'Listening'); setStage('Listening', 'Say what you need'); }
+    }
+  });
+
+  btnStopAudio.addEventListener('click', function () {
+    audio.stopPlayback();
+    send({ type: 'control', action: 'interrupt' });
+  });
+
+  btnHangUp.addEventListener('click', function () {
+    send({ type: 'control', action: 'disconnect' });
+    endCall('You ended the call');
+  });
+
+  window.addEventListener('pagehide', function () {
+    send({ type: 'control', action: 'disconnect' });
+    teardown();
+  });
+
+  audio.start().then(function () {
+    openSocket();
+  }).catch(function (err) {
+    var name = (err && err.name) || (err && err.message) || 'Error';
+    orb.setStatus('paused');
+    setStatus('error', 'Blocked');
+    if (name === 'NotAllowedError') {
+      setStage('Microphone blocked', 'Allow microphone access, then reload this page');
+    } else if (name === 'NotFoundError') {
+      setStage('No microphone', 'This device has no microphone available');
+    } else if (name === 'NO_MEDIA_DEVICES') {
+      setStage('Microphone unavailable', 'This browser exposes no microphone on this page');
+    } else {
+      setStage('Microphone unavailable', (err && err.message) || name);
+    }
+  });
+})();
+</script>
+</body>
+</html>`;
+}
+
 // service/session-reader.ts
 import fs3 from "node:fs";
 import path3 from "node:path";
@@ -2711,6 +4397,7 @@ var ChamberVoiceServer = class {
             liveLinked: this.liveServer?.isLinked() || false,
             liveListening: this.liveServer?.isListening() || false,
             livePort: this.config.livePort,
+            livePageVersion: LIVE_PAGE_VERSION,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
             cost: this.latestCost || this.geminiSession?.getCost() || null,
@@ -2885,1690 +4572,6 @@ var LiveSessionTokens = class {
     return count;
   }
 };
-
-// service/live-orb.ts
-var ORB_PALETTES = {
-  idle: {
-    c0: [226, 232, 240],
-    c1: [100, 116, 139],
-    c2: [51, 65, 85],
-    c3: [15, 23, 42],
-    glow: [100, 116, 139],
-    glowAlpha: 0.12,
-    node1: [100, 116, 139],
-    node1Alpha: 0.35,
-    node2: [148, 163, 184],
-    node2Alpha: 0.2,
-    wave: [148, 163, 184],
-    waveAlpha: 0.18,
-    spark: [148, 163, 184]
-  },
-  connecting: {
-    c0: [241, 245, 249],
-    c1: [203, 213, 225],
-    c2: [100, 116, 139],
-    c3: [30, 41, 59],
-    glow: [148, 163, 184],
-    glowAlpha: 0.08,
-    node1: [203, 213, 225],
-    node1Alpha: 0.25,
-    node2: [148, 163, 184],
-    node2Alpha: 0.12,
-    wave: [148, 163, 184],
-    waveAlpha: 0.08,
-    spark: [148, 163, 184]
-  },
-  paused: {
-    c0: [226, 232, 240],
-    c1: [148, 163, 184],
-    c2: [71, 85, 105],
-    c3: [15, 23, 42],
-    glow: [100, 116, 139],
-    glowAlpha: 0.05,
-    node1: [100, 116, 139],
-    node1Alpha: 0.15,
-    node2: [100, 116, 139],
-    node2Alpha: 0.08,
-    wave: [100, 116, 139],
-    waveAlpha: 0.05,
-    spark: [100, 116, 139]
-  },
-  // The assistant speaking: ChamberVoice blue.
-  model: {
-    c0: [219, 234, 254],
-    c1: [96, 165, 250],
-    c2: [37, 99, 235],
-    c3: [23, 37, 84],
-    glow: [59, 130, 246],
-    glowAlpha: 0.2,
-    node1: [96, 165, 250],
-    node1Alpha: 0.45,
-    node2: [147, 197, 253],
-    node2Alpha: 0.3,
-    wave: [147, 197, 253],
-    waveAlpha: 0.34,
-    spark: [96, 165, 250]
-  },
-  // The user speaking: emerald, matching the panel's success state.
-  client: {
-    c0: [209, 250, 229],
-    c1: [52, 211, 153],
-    c2: [5, 150, 105],
-    c3: [6, 59, 46],
-    glow: [16, 185, 129],
-    glowAlpha: 0.2,
-    node1: [52, 211, 153],
-    node1Alpha: 0.5,
-    node2: [167, 243, 208],
-    node2Alpha: 0.3,
-    wave: [167, 243, 208],
-    waveAlpha: 0.35,
-    spark: [52, 211, 153]
-  }
-};
-function renderOrbScript() {
-  return `
-(function (global) {
-  'use strict';
-
-  var PALETTES = ${JSON.stringify(ORB_PALETTES)};
-
-  function createOrb(canvas) {
-    var ctx = canvas.getContext('2d');
-    if (!ctx) return { setVolume: function () {}, setSpeaker: function () {}, setStatus: function () {}, stop: function () {} };
-
-    var volume = 1.0;
-    var speaker = 'none';
-    var status = 'connecting';
-    var frame = 0;
-    var running = true;
-
-    var t = 0;
-    var sparks = [];
-    var renderedBaseRadius = 64;
-    var renderedDistortion = 0.015;
-    var renderedDt = 0.008;
-    var lastWidth = 0;
-    var lastHeight = 0;
-
-    function clonePalette(p) {
-      return {
-        c0: p.c0.slice(), c1: p.c1.slice(), c2: p.c2.slice(), c3: p.c3.slice(),
-        glow: p.glow.slice(), glowAlpha: p.glowAlpha,
-        node1: p.node1.slice(), node1Alpha: p.node1Alpha,
-        node2: p.node2.slice(), node2Alpha: p.node2Alpha,
-        wave: p.wave.slice(), waveAlpha: p.waveAlpha,
-        spark: p.spark.slice()
-      };
-    }
-
-    var current = clonePalette(PALETTES.idle);
-
-    function lerpVal(cur, target, speed) {
-      return cur + (target - cur) * (speed === undefined ? 0.06 : speed);
-    }
-
-    function lerpRGB(cur, target, speed) {
-      return [
-        lerpVal(cur[0], target[0], speed || 0.05),
-        lerpVal(cur[1], target[1], speed || 0.05),
-        lerpVal(cur[2], target[2], speed || 0.05)
-      ];
-    }
-
-    function rgba(rgb, alpha) {
-      return 'rgba(' + Math.round(rgb[0]) + ',' + Math.round(rgb[1]) + ',' + Math.round(rgb[2]) + ',' + (alpha === undefined ? 1 : alpha) + ')';
-    }
-
-    // Several sine waves summed give organic motion; a single one reads as a
-    // mechanical pulse.
-    function wobblyPoints(cx, cy, baseRadius, numPoints, timeVal, distortion) {
-      var points = [];
-      for (var i = 0; i < numPoints; i++) {
-        var angle = (i / numPoints) * Math.PI * 2;
-        var waveSum =
-          Math.sin(timeVal * 1.3 + i * 0.8) * 0.45 +
-          Math.cos(timeVal * 0.6 - i * 1.1) * 0.35 +
-          Math.sin(timeVal * 2.0 + i * 0.5) * 0.2;
-        var r = baseRadius * (1.0 + waveSum * distortion);
-        points.push({ x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r });
-      }
-      return points;
-    }
-
-    function traceShape(points) {
-      var num = points.length;
-      if (num < 3) return;
-      ctx.beginPath();
-      ctx.moveTo((points[0].x + points[num - 1].x) / 2, (points[0].y + points[num - 1].y) / 2);
-      for (var i = 0; i < num; i++) {
-        var next = points[(i + 1) % num];
-        ctx.quadraticCurveTo(points[i].x, points[i].y, (points[i].x + next.x) / 2, (points[i].y + next.y) / 2);
-      }
-      ctx.closePath();
-    }
-
-    function render() {
-      if (!running) return;
-
-      var rect = canvas.getBoundingClientRect();
-      var w = rect.width || 240;
-      var h = rect.height || 240;
-
-      // The backing store follows the layout box, so rotating a phone or
-      // opening the keyboard re-sharpens rather than stretching the orb.
-      if (w !== lastWidth || h !== lastHeight) {
-        var dpr = global.devicePixelRatio || 1;
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.scale(dpr, dpr);
-        lastWidth = w;
-        lastHeight = h;
-      }
-
-      var cx = w / 2;
-      var cy = h / 2;
-      var baseScale = Math.min(w, h) / 240;
-      ctx.clearRect(0, 0, w, h);
-
-      var vol = volume;
-      var targetDt = 0.008;
-      if (status === 'paused') targetDt = 0.002;
-      else if (status === 'connecting') targetDt = 0.012;
-      else if (speaker !== 'none') targetDt = 0.012 + (vol - 1.0) * 0.03;
-
-      var targetBaseRadius = 64 * baseScale;
-      if (status === 'connecting') targetBaseRadius = (58 + Math.sin(t * 1.5) * 1.5) * baseScale;
-      else if (speaker !== 'none') targetBaseRadius = (62 + (vol - 1.0) * 22) * baseScale;
-      else targetBaseRadius = (64 + Math.sin(t * 0.8) * 1.0) * baseScale;
-
-      var targetDistortion = 0.015;
-      if (status === 'paused') targetDistortion = 0.005;
-      else if (status === 'connecting') targetDistortion = 0.01;
-      else if (speaker === 'model') targetDistortion = 0.03 + (vol - 1.0) * 0.06;
-      else if (speaker === 'client') targetDistortion = 0.035 + (vol - 1.0) * 0.08;
-
-      renderedBaseRadius = lerpVal(renderedBaseRadius, targetBaseRadius, 0.07);
-      renderedDistortion = lerpVal(renderedDistortion, targetDistortion, 0.07);
-      renderedDt = lerpVal(renderedDt, targetDt, 0.06);
-      t += renderedDt;
-
-      var target = PALETTES.idle;
-      if (status === 'connecting') target = PALETTES.connecting;
-      else if (status === 'paused') target = PALETTES.paused;
-      else if (speaker === 'model') target = PALETTES.model;
-      else if (speaker === 'client') target = PALETTES.client;
-
-      current.c0 = lerpRGB(current.c0, target.c0);
-      current.c1 = lerpRGB(current.c1, target.c1);
-      current.c2 = lerpRGB(current.c2, target.c2);
-      current.c3 = lerpRGB(current.c3, target.c3);
-      current.glow = lerpRGB(current.glow, target.glow);
-      current.glowAlpha = lerpVal(current.glowAlpha, target.glowAlpha, 0.05);
-      current.node1 = lerpRGB(current.node1, target.node1);
-      current.node1Alpha = lerpVal(current.node1Alpha, target.node1Alpha, 0.05);
-      current.node2 = lerpRGB(current.node2, target.node2);
-      current.node2Alpha = lerpVal(current.node2Alpha, target.node2Alpha, 0.05);
-      current.wave = lerpRGB(current.wave, target.wave);
-      current.waveAlpha = lerpVal(current.waveAlpha, target.waveAlpha, 0.05);
-      current.spark = lerpRGB(current.spark, target.spark);
-
-      // Ambient glow
-      ctx.save();
-      var outerGlow = ctx.createRadialGradient(cx, cy, renderedBaseRadius * 0.5, cx, cy, renderedBaseRadius * 1.5);
-      outerGlow.addColorStop(0, rgba(current.glow, current.glowAlpha));
-      outerGlow.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = outerGlow;
-      ctx.beginPath();
-      ctx.arc(cx, cy, renderedBaseRadius * 1.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // Orbiting dashed ring while connecting
-      if (status === 'connecting') {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(t * 0.6);
-        ctx.beginPath();
-        ctx.arc(0, 0, renderedBaseRadius * 1.35, 0, Math.PI * 2);
-        ctx.strokeStyle = rgba(current.glow, current.glowAlpha * 2.5);
-        ctx.lineWidth = 1.5 * baseScale;
-        ctx.setLineDash([4 * baseScale, 10 * baseScale]);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Outer membrane
-      if (status !== 'paused') {
-        ctx.save();
-        traceShape(wobblyPoints(cx, cy, renderedBaseRadius * 1.05, 8, t + 2.5, renderedDistortion * 0.65));
-        ctx.fillStyle = rgba(current.glow, current.glowAlpha * 0.7);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // Liquid core
-      ctx.save();
-      traceShape(wobblyPoints(cx, cy, renderedBaseRadius * 0.96, 8, t, renderedDistortion));
-      var gradX = cx - renderedBaseRadius * 0.16 + Math.sin(t * 0.7) * 3 * baseScale;
-      var gradY = cy - renderedBaseRadius * 0.16 + Math.cos(t * 0.7) * 3 * baseScale;
-      var coreGrad = ctx.createRadialGradient(gradX, gradY, renderedBaseRadius * 0.05, cx, cy, renderedBaseRadius * 1.15);
-      coreGrad.addColorStop(0, rgba(current.c0));
-      coreGrad.addColorStop(0.3, rgba(current.c1));
-      coreGrad.addColorStop(0.8, rgba(current.c2));
-      coreGrad.addColorStop(1, rgba(current.c3));
-      ctx.fillStyle = coreGrad;
-      ctx.shadowColor = rgba(current.c2, 0.25);
-      ctx.shadowBlur = 12 * baseScale;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-
-      // Contents clipped to the core
-      ctx.globalCompositeOperation = 'source-atop';
-
-      if (status !== 'paused') {
-        var s1x = cx + Math.sin(t * 1.1) * renderedBaseRadius * 0.28;
-        var s1y = cy + Math.cos(t * 0.8) * renderedBaseRadius * 0.28;
-        var n1 = ctx.createRadialGradient(s1x, s1y, 2 * baseScale, s1x, s1y, renderedBaseRadius * 0.52);
-        n1.addColorStop(0, rgba(current.node1, current.node1Alpha));
-        n1.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = n1;
-        ctx.beginPath();
-        ctx.arc(s1x, s1y, renderedBaseRadius * 0.52, 0, Math.PI * 2);
-        ctx.fill();
-
-        var s2x = cx + Math.cos(t * 1.3 + 1.5) * renderedBaseRadius * 0.22;
-        var s2y = cy + Math.sin(t * 0.9 + 0.5) * renderedBaseRadius * 0.22;
-        var n2 = ctx.createRadialGradient(s2x, s2y, 2 * baseScale, s2x, s2y, renderedBaseRadius * 0.42);
-        n2.addColorStop(0, rgba(current.node2, current.node2Alpha));
-        n2.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = n2;
-        ctx.beginPath();
-        ctx.arc(s2x, s2y, renderedBaseRadius * 0.42, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Voice oscilloscope, damped at the edges so it meets the rim cleanly
-      ctx.beginPath();
-      var amplitude = (vol - 1.0) * renderedBaseRadius * 0.38 + (speaker !== 'none' ? 5 : 2) * baseScale;
-      var frequency = 0.08 + (vol - 1.0) * 0.04;
-      for (var i = 0; i <= 80; i++) {
-        var xOffset = -renderedBaseRadius + (i / 80) * (renderedBaseRadius * 2);
-        var damp = Math.cos((xOffset / renderedBaseRadius) * (Math.PI / 2));
-        var y = cy + Math.sin(xOffset * frequency + t * 4.0) * amplitude * damp;
-        if (i === 0) ctx.moveTo(cx + xOffset, y);
-        else ctx.lineTo(cx + xOffset, y);
-      }
-      ctx.strokeStyle = rgba(current.wave, current.waveAlpha);
-      ctx.lineWidth = (speaker !== 'none' ? 2.0 : 1.2) * baseScale;
-      ctx.stroke();
-
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.restore();
-
-      // Specular highlight
-      ctx.save();
-      var specX = cx - renderedBaseRadius * 0.32;
-      var specY = cy - renderedBaseRadius * 0.32;
-      var specRad = renderedBaseRadius * 0.2;
-      var spec = ctx.createRadialGradient(specX, specY, 0, specX, specY, specRad);
-      spec.addColorStop(0, 'rgba(255,255,255,0.6)');
-      spec.addColorStop(0.3, 'rgba(255,255,255,0.25)');
-      spec.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = spec;
-      ctx.beginPath();
-      ctx.arc(specX, specY, specRad, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // Sparks on volume peaks
-      if (speaker !== 'none' && vol > 1.03 && Math.random() < 0.22) {
-        var angle = Math.random() * Math.PI * 2;
-        var speed = (0.5 + Math.random() * 1.2) * baseScale;
-        sparks.push({
-          x: cx + Math.cos(angle) * renderedBaseRadius * 0.8,
-          y: cy + Math.sin(angle) * renderedBaseRadius * 0.8,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 0.2 * baseScale,
-          radius: (1.2 + Math.random() * 2.5) * baseScale,
-          alpha: 0.8,
-          color: rgba(current.spark, 0.8),
-          life: 45 + Math.floor(Math.random() * 25),
-          maxLife: 70
-        });
-      }
-
-      var alive = [];
-      for (var s = 0; s < sparks.length; s++) {
-        var p = sparks[s];
-        p.x += p.vx;
-        p.y += p.vy;
-        p.vx += (Math.random() - 0.5) * 0.05 * baseScale;
-        p.vy -= 0.01 * baseScale;
-        p.life--;
-        p.alpha = Math.max(0, p.life / p.maxLife) * 0.75;
-        if (p.life > 0) alive.push(p);
-      }
-      sparks = alive;
-
-      for (var d = 0; d < sparks.length; d++) {
-        var sp = sparks[d];
-        ctx.save();
-        var sparkGrad = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, sp.radius);
-        sparkGrad.addColorStop(0, sp.color);
-        sparkGrad.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = sparkGrad;
-        ctx.globalAlpha = sp.alpha;
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sp.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      frame = global.requestAnimationFrame(render);
-    }
-
-    render();
-
-    return {
-      setVolume: function (v) { volume = 1.0 + Math.max(0, Math.min(1, v)) * 0.6; },
-      setSpeaker: function (s) { speaker = s; },
-      setStatus: function (s) { status = s; },
-      stop: function () {
-        running = false;
-        if (frame) global.cancelAnimationFrame(frame);
-      }
-    };
-  }
-
-  global.ChamberVoiceOrb = { create: createOrb };
-})(window);
-`;
-}
-
-// service/live-audio.ts
-var TARGET_RATE = 16e3;
-var OUTPUT_RATE = 24e3;
-function renderCaptureWorkletSource() {
-  return `
-class ChamberVoiceCapture extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._muted = false;
-    this.port.onmessage = (event) => {
-      if (event.data && typeof event.data.muted === 'boolean') {
-        this._muted = event.data.muted;
-      }
-    };
-  }
-
-  process(inputs) {
-    const input = inputs[0];
-    if (!input || !input[0]) return true;
-
-    const channel = input[0];
-
-    // Level is computed before the mute gate so the orb can still show that
-    // the microphone is working while muted, which is how a user confirms
-    // the mute is deliberate rather than a broken input.
-    let sum = 0;
-    for (let i = 0; i < channel.length; i++) sum += channel[i] * channel[i];
-    const rms = Math.sqrt(sum / channel.length);
-
-    if (this._muted) {
-      this.port.postMessage({ rms, muted: true });
-      return true;
-    }
-
-    // A copy is required: the render quantum buffer is reused by the engine
-    // and would be overwritten before the main thread reads it.
-    this.port.postMessage({ rms, muted: false, samples: channel.slice() }, []);
-    return true;
-  }
-}
-
-registerProcessor('chambervoice-capture', ChamberVoiceCapture);
-`;
-}
-function renderAudioScript() {
-  return `
-(function (global) {
-  'use strict';
-
-  var TARGET_RATE = ${TARGET_RATE};
-  var OUTPUT_RATE = ${OUTPUT_RATE};
-  var WORKLET_SOURCE = ${JSON.stringify(renderCaptureWorkletSource())};
-
-  function createAudioEngine(options) {
-    var onChunk = options.onChunk || function () {};
-    var onLevel = options.onLevel || function () {};
-    var onPlaybackState = options.onPlaybackState || function () {};
-    var onNotice = options.onNotice || function () {};
-
-    var captureCtx = null;
-    var playCtx = null;
-    var stream = null;
-    var sourceNode = null;
-    var workletNode = null;
-    var scriptNode = null;
-    var silentGain = null;
-    var playHead = 0;
-    var activeSources = [];
-    var muted = false;
-    var stopped = false;
-    var wakeLock = null;
-    var usingWorklet = false;
-
-    // ---------- conversion ----------
-
-    function downsample(buffer, inputRate) {
-      if (inputRate === TARGET_RATE) return buffer;
-      var ratio = inputRate / TARGET_RATE;
-      var length = Math.round(buffer.length / ratio);
-      var result = new Float32Array(length);
-      var offsetResult = 0;
-      var offsetBuffer = 0;
-      while (offsetResult < length) {
-        var nextOffset = Math.round((offsetResult + 1) * ratio);
-        var accum = 0;
-        var count = 0;
-        for (var i = offsetBuffer; i < nextOffset && i < buffer.length; i++) {
-          accum += buffer[i];
-          count++;
-        }
-        result[offsetResult] = count > 0 ? accum / count : buffer[offsetBuffer] || 0;
-        offsetResult++;
-        offsetBuffer = nextOffset;
-      }
-      return result;
-    }
-
-    function toBase64Pcm16(floats) {
-      var pcm = new Int16Array(floats.length);
-      for (var i = 0; i < floats.length; i++) {
-        var s = Math.max(-1, Math.min(1, floats[i]));
-        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      }
-      var bytes = new Uint8Array(pcm.buffer);
-      var binary = '';
-      var CHUNK = 0x8000;
-      for (var j = 0; j < bytes.length; j += CHUNK) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(j, j + CHUNK));
-      }
-      return btoa(binary);
-    }
-
-    // ---------- wake lock ----------
-
-    // A phone that sleeps stops delivering microphone audio, so the call
-    // silently becomes one-way. The lock is re-requested on visibility
-    // because the browser releases it whenever the page is hidden.
-    function requestWakeLock() {
-      if (stopped) return;
-      if (!('wakeLock' in navigator)) return;
-      try {
-        navigator.wakeLock.request('screen').then(function (lock) {
-          if (stopped) { try { lock.release(); } catch (e) {} return; }
-          wakeLock = lock;
-          lock.addEventListener('release', function () { wakeLock = null; });
-        }).catch(function () {
-          // Denied locks are not fatal; the call continues without one.
-        });
-      } catch (e) {}
-    }
-
-    function releaseWakeLock() {
-      if (!wakeLock) return;
-      try { wakeLock.release(); } catch (e) {}
-      wakeLock = null;
-    }
-
-    /**
-     * Returning to the page must restore the call, not just the screen.
-     * An audio context suspended by the OS stays suspended until something
-     * resumes it, and a call that looks live while capturing nothing is
-     * worse than one that admits it stopped.
-     */
-    function handleVisibility() {
-      if (stopped) return;
-      if (document.visibilityState !== 'visible') return;
-
-      requestWakeLock();
-
-      var contexts = [captureCtx, playCtx];
-      var resumed = false;
-      for (var i = 0; i < contexts.length; i++) {
-        var ctx = contexts[i];
-        if (ctx && ctx.state === 'suspended') {
-          resumed = true;
-          try { ctx.resume(); } catch (e) {}
-        }
-      }
-      if (resumed) onNotice('Audio resumed after the screen was off.');
-    }
-
-    // ---------- playback ----------
-
-    function ensurePlayCtx() {
-      if (!playCtx) {
-        var Ctx = global.AudioContext || global.webkitAudioContext;
-        playCtx = new Ctx({ sampleRate: OUTPUT_RATE });
-      }
-      if (playCtx.state === 'suspended') playCtx.resume();
-      return playCtx;
-    }
-
-    function playPcmChunk(base64) {
-      if (stopped) return;
-      var ctx = ensurePlayCtx();
-      var binary = atob(base64);
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      var pcm = new Int16Array(bytes.buffer);
-      if (!pcm.length) return;
-
-      var buffer = ctx.createBuffer(1, pcm.length, OUTPUT_RATE);
-      var channel = buffer.getChannelData(0);
-      for (var j = 0; j < pcm.length; j++) channel[j] = pcm[j] / 32768;
-
-      var src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.connect(ctx.destination);
-
-      var now = ctx.currentTime;
-      if (playHead < now) playHead = now + 0.03;
-      src.start(playHead);
-      playHead += buffer.duration;
-
-      activeSources.push(src);
-      src.onended = function () {
-        var idx = activeSources.indexOf(src);
-        if (idx !== -1) activeSources.splice(idx, 1);
-        if (!activeSources.length) onPlaybackState(false);
-      };
-      onPlaybackState(true);
-    }
-
-    function stopPlayback() {
-      for (var i = 0; i < activeSources.length; i++) {
-        try { activeSources[i].stop(); } catch (e) {}
-      }
-      activeSources = [];
-      playHead = 0;
-      onPlaybackState(false);
-    }
-
-    // ---------- capture ----------
-
-    function handleSamples(samples, rms) {
-      onLevel(rms);
-      if (stopped || muted) return;
-      onChunk(toBase64Pcm16(downsample(samples, captureCtx.sampleRate)));
-    }
-
-    function attachWorklet() {
-      var blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-      var url = URL.createObjectURL(blob);
-
-      return captureCtx.audioWorklet.addModule(url).then(function () {
-        URL.revokeObjectURL(url);
-        workletNode = new AudioWorkletNode(captureCtx, 'chambervoice-capture');
-        workletNode.port.onmessage = function (event) {
-          var data = event.data;
-          if (!data) return;
-          if (data.samples) handleSamples(data.samples, data.rms);
-          else onLevel(data.rms);
-        };
-        sourceNode.connect(workletNode);
-        // The worklet produces no output, but the graph still needs a sink to
-        // stay scheduled in some browsers.
-        workletNode.connect(silentGain);
-        usingWorklet = true;
-      }).catch(function () {
-        URL.revokeObjectURL(url);
-        attachScriptProcessor();
-      });
-    }
-
-    /**
-     * Legacy path for browsers without AudioWorklet. Throttled in the
-     * background, which is exactly the weakness the worklet fixes, so it is
-     * only ever a fallback.
-     */
-    function attachScriptProcessor() {
-      scriptNode = captureCtx.createScriptProcessor(4096, 1, 1);
-      scriptNode.onaudioprocess = function (event) {
-        var out = event.outputBuffer.getChannelData(0);
-        out.fill(0);
-        if (stopped) return;
-        var input = event.inputBuffer.getChannelData(0);
-        var sum = 0;
-        for (var i = 0; i < input.length; i++) sum += input[i] * input[i];
-        handleSamples(input, Math.sqrt(sum / input.length));
-      };
-      sourceNode.connect(scriptNode);
-      scriptNode.connect(silentGain);
-      usingWorklet = false;
-    }
-
-    function start() {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        return Promise.reject(new Error('NO_MEDIA_DEVICES'));
-      }
-
-      return navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      }).then(function (micStream) {
-        stream = micStream;
-        var Ctx = global.AudioContext || global.webkitAudioContext;
-        captureCtx = new Ctx();
-        if (captureCtx.state === 'suspended') captureCtx.resume();
-        ensurePlayCtx();
-
-        sourceNode = captureCtx.createMediaStreamSource(stream);
-        silentGain = captureCtx.createGain();
-        silentGain.gain.value = 0;
-        silentGain.connect(captureCtx.destination);
-
-        document.addEventListener('visibilitychange', handleVisibility);
-        requestWakeLock();
-
-        if (captureCtx.audioWorklet && global.AudioWorkletNode) {
-          return attachWorklet();
-        }
-        attachScriptProcessor();
-        return undefined;
-      });
-    }
-
-    function setMuted(next) {
-      muted = next;
-      if (workletNode) workletNode.port.postMessage({ muted: next });
-    }
-
-    function teardown() {
-      stopped = true;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      releaseWakeLock();
-      stopPlayback();
-      if (workletNode) { try { workletNode.disconnect(); workletNode.port.onmessage = null; } catch (e) {} workletNode = null; }
-      if (scriptNode) { try { scriptNode.disconnect(); } catch (e) {} scriptNode = null; }
-      if (sourceNode) { try { sourceNode.disconnect(); } catch (e) {} sourceNode = null; }
-      if (silentGain) { try { silentGain.disconnect(); } catch (e) {} silentGain = null; }
-      if (stream) { stream.getTracks().forEach(function (track) { track.stop(); }); stream = null; }
-      if (captureCtx) { try { captureCtx.close(); } catch (e) {} captureCtx = null; }
-      if (playCtx) { try { playCtx.close(); } catch (e) {} playCtx = null; }
-    }
-
-    return {
-      start: start,
-      setMuted: setMuted,
-      playPcmChunk: playPcmChunk,
-      stopPlayback: stopPlayback,
-      teardown: teardown,
-      isUsingWorklet: function () { return usingWorklet; },
-      hasWakeLock: function () { return Boolean(wakeLock); }
-    };
-  }
-
-  global.ChamberVoiceAudio = { create: createAudioEngine };
-})(window);
-`;
-}
-
-// service/live-page.ts
-var escapeJs = (value) => value.replace(/[\\'"<>&\u2028\u2029]/g, (ch) => {
-  const map = {
-    "\\": "\\\\",
-    "'": "\\'",
-    '"': '\\"',
-    "<": "\\u003c",
-    ">": "\\u003e",
-    "&": "\\u0026",
-    "\u2028": "\\u2028",
-    "\u2029": "\\u2029"
-  };
-  return map[ch] ?? ch;
-});
-function renderWebManifest() {
-  return JSON.stringify({
-    name: "ChamberVoice Live",
-    short_name: "ChamberVoice",
-    description: "Voice supervisor for OpenChamber coding agents",
-    display: "standalone",
-    orientation: "portrait",
-    background_color: "#0b0f17",
-    theme_color: "#0b0f17",
-    icons: [
-      {
-        // Inline SVG: one document, no extra routes, scales to every launcher.
-        src: "data:image/svg+xml," + encodeURIComponent(
-          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="42" fill="#0b0f17"/><circle cx="96" cy="96" r="52" fill="#3b82f6" opacity="0.18"/><circle cx="96" cy="96" r="34" fill="#60a5fa"/><circle cx="84" cy="84" r="10" fill="#dbeafe" opacity="0.75"/></svg>'
-        ),
-        sizes: "any",
-        type: "image/svg+xml",
-        purpose: "any maskable"
-      }
-    ]
-  });
-}
-function renderLivePage(options) {
-  const token = escapeJs(options.token);
-  const wsPath = escapeJs(options.wsPath ?? "/live/ws");
-  const manifest = renderWebManifest();
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
-<meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#0b0f17">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="ChamberVoice">
-<link rel="manifest" href="data:application/manifest+json,${encodeURIComponent(manifest)}">
-<title>ChamberVoice Live</title>
-<style>
-  :root {
-    color-scheme: dark;
-    --bg: #0b0f17;
-    --surf: #121824;
-    --surf-muted: #182030;
-    --border: #202a3c;
-    --border-subtle: rgba(255,255,255,0.08);
-    --txt: #f1f5f9;
-    --txt-muted: #94a3b8;
-    --txt-faint: rgba(255,255,255,0.38);
-    --prim: #3b82f6;
-    --succ: #10b981;
-    --warn: #f59e0b;
-    --err: #ef4444;
-    --rad: 14px;
-    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --mono: ui-monospace, "SF Mono", monospace;
-    /* Safe areas keep controls clear of the notch and the home indicator,
-       which is the difference between a web page and a native-feeling call. */
-    --safe-top: env(safe-area-inset-top, 0px);
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
-  }
-
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
-
-  body {
-    background: var(--bg);
-    color: var(--txt);
-    font-family: var(--font);
-    font-size: 15px;
-    line-height: 1.5;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    /* 100vh first, 100dvh after: a browser without dvh support would discard
-       the dvh declaration entirely and the page would grow with its content,
-       pushing the call controls off the bottom of the screen. */
-    height: 100vh;
-    height: 100dvh;
-    -webkit-font-smoothing: antialiased;
-    user-select: none;
-  }
-
-  /* ---------- top bar ---------- */
-
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: calc(var(--safe-top) + 12px) 16px 12px;
-    flex-shrink: 0;
-  }
-
-  .brand {
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    color: var(--txt-muted);
-  }
-
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 5px 11px;
-    border-radius: 999px;
-    background: var(--surf-muted);
-    border: 1px solid var(--border);
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--txt-muted);
-    white-space: nowrap;
-  }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--txt-faint); flex-shrink: 0; }
-  .pill.live { color: var(--succ); border-color: rgba(16,185,129,0.35); }
-  .pill.live .dot { background: var(--succ); box-shadow: 0 0 0 3px rgba(16,185,129,0.15); }
-  .pill.speaking { color: var(--prim); border-color: rgba(59,130,246,0.35); }
-  .pill.speaking .dot { background: var(--prim); box-shadow: 0 0 0 3px rgba(59,130,246,0.15); }
-  .pill.muted { color: var(--warn); border-color: rgba(245,158,11,0.35); }
-  .pill.muted .dot { background: var(--warn); }
-  .pill.error { color: var(--err); border-color: rgba(239,68,68,0.35); }
-  .pill.error .dot { background: var(--err); }
-
-  .cost {
-    font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--txt-faint);
-  }
-
-  /* ---------- call stage ---------- */
-
-  .stage {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    /* Centring is faked with margin:auto rather than justify-content, because
-       a centred flex container clips overflow at both ends and its scroll
-       area becomes unreachable. margin:auto collapses gracefully the moment
-       the content is taller than the stage, which is what keeps the captions
-       scrollable and the controls on screen. */
-    padding: 0 20px;
-    gap: 14px;
-    text-align: center;
-  }
-
-  .orb-wrap {
-    width: min(62vw, 260px);
-    height: min(62vw, 260px);
-    flex-shrink: 1;
-    min-height: 120px;
-    pointer-events: none;
-  }
-  #orb { width: 100%; height: 100%; display: block; }
-
-  .stage-text { max-width: 30ch; flex-shrink: 0; }
-
-  /* The orb and its status text sit in one group whose auto margins centre it
-     in an empty call. Once the conversation starts the hero parks at the top
-     and its free space belongs to the transcript, which grows instead of
-     being pinned against the controls. */
-  .stage-hero {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 14px;
-    margin-block: auto;
-    flex-shrink: 1;
-    min-height: 160px;
-  }
-
-  body.has-captions .stage-hero {
-    margin-block: 18px 0;
-    flex-shrink: 0;
-    min-height: 0;
-  }
-
-  .voice-state {
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-    margin: 0;
-  }
-
-  .voice-hint {
-    margin: 6px 0 0;
-    font-size: 13.5px;
-    color: var(--txt-muted);
-    min-height: 20px;
-  }
-
-  /* Captions take the remaining stage while the controls keep their fixed
-     ground: flex-basis grows the transcript area and min-height keeps a
-     readable window even mid-conversation. */
-  .captions {
-    width: 100%;
-    max-width: 520px;
-    flex: 1 1 0;
-    min-height: 84px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 2px;
-    user-select: text;
-  }
-
-  .caption { margin: 0; font-size: 15.5px; line-height: 1.55; text-align: left; }
-  .caption.user { color: var(--succ); font-weight: 600; }
-  .caption.model { color: var(--txt); }
-  .caption.log { color: var(--txt-faint); font-size: 12.5px; font-family: var(--mono); }
-  .caption.log.err { color: #fca5a5; }
-  .caption.log.ok { color: #86efac; }
-
-  .caption.streaming::after {
-    content: '';
-    display: inline-block;
-    width: 7px; height: 14px;
-    margin-left: 3px;
-    vertical-align: -2px;
-    background: currentColor;
-    opacity: 0.5;
-    animation: blink 1s steps(2, start) infinite;
-  }
-  @keyframes blink { to { visibility: hidden; } }
-
-  /* Each word fades in, so a spoken sentence appears at the pace it is said */
-  @keyframes wordIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
-  .w { display: inline; opacity: 0; animation: wordIn 260ms ease forwards; }
-
-  /* ---------- controls ---------- */
-
-  .controls {
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 14px;
-    padding: 16px 16px calc(var(--safe-bottom) + 18px);
-  }
-
-  .control-row { display: flex; align-items: center; justify-content: center; gap: 26px; }
-
-  /* 64px targets: a call control missed on a phone is a call dropped. */
-  .cbtn {
-    width: 64px; height: 64px;
-    border-radius: 50%;
-    border: 1px solid var(--border);
-    background: var(--surf-muted);
-    color: var(--txt);
-    display: flex; align-items: center; justify-content: center;
-    cursor: pointer;
-    transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
-    flex-shrink: 0;
-  }
-  .cbtn:active:not(:disabled) { transform: scale(0.92); }
-  .cbtn:disabled { opacity: 0.4; cursor: default; }
-  .cbtn svg { width: 26px; height: 26px; }
-  .cbtn.on { background: var(--txt); color: var(--bg); border-color: var(--txt); }
-  .cbtn.hang { background: var(--err); border-color: var(--err); color: #fff; }
-  .cbtn.warn { background: var(--warn); border-color: var(--warn); color: #1a1205; }
-
-  .cbtn-label {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--txt-faint);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin-top: 7px;
-  }
-  .cbtn-cell { display: flex; flex-direction: column; align-items: center; }
-
-  .sheet-handle {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 16px;
-    border-radius: 999px;
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--txt-muted);
-    font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .sheet-handle .count {
-    background: var(--surf-muted);
-    border-radius: 999px;
-    padding: 1px 8px;
-    font-family: var(--mono);
-    font-size: 11.5px;
-  }
-  .sheet-handle .count.alert { background: rgba(245,158,11,0.18); color: var(--warn); }
-
-  /* ---------- sessions sheet ---------- */
-
-  .scrim {
-    position: fixed; inset: 0;
-    background: rgba(0,0,0,0.55);
-    display: none;
-    z-index: 20;
-  }
-  /* display:none when closed removes the scrim from the layout entirely, so
-     it cannot intercept taps in any engine, however it implements hit
-     testing. The fade is an animation rather than a transition because
-     display does not transition. */
-  .scrim.open {
-    display: block;
-    animation: scrimIn 240ms ease forwards;
-  }
-  @keyframes scrimIn { from { opacity: 0; } to { opacity: 1; } }
-
-  .sheet {
-    position: fixed;
-    left: 0; right: 0; bottom: 0;
-    z-index: 21;
-    background: var(--surf);
-    border-top-left-radius: 22px;
-    border-top-right-radius: 22px;
-    border-top: 1px solid var(--border);
-    display: none;
-    max-height: 78dvh;
-    flex-direction: column;
-    padding-bottom: var(--safe-bottom);
-  }
-  .sheet.open { display: flex; animation: sheetIn 280ms cubic-bezier(0.32, 0.72, 0, 1) forwards; }
-
-  @keyframes sheetIn { from { transform: translateY(100%); } to { transform: none; } }
-
-  .sheet-grip {
-    width: 40px; height: 4px; border-radius: 2px;
-    background: var(--border);
-    margin: 10px auto 4px;
-    flex-shrink: 0;
-  }
-
-  .sheet-head {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 18px 12px;
-    flex-shrink: 0;
-  }
-  .sheet-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--txt-muted); }
-  .sheet-close {
-    background: none; border: none; color: var(--txt-muted);
-    font-family: inherit; font-size: 14px; font-weight: 600;
-    padding: 8px 4px; cursor: pointer;
-  }
-
-  .session-list {
-    /* min-height:0 is what lets the list scroll inside the sheet: a flex
-       child defaults to min-height:auto and grows the sheet instead. */
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-    padding: 0 14px 18px;
-    display: flex; flex-direction: column; gap: 9px;
-  }
-
-  .session {
-    padding: 13px 14px;
-    border-radius: var(--rad);
-    background: var(--surf-muted);
-    border: 1px solid var(--border-subtle);
-    border-left: 3px solid var(--txt-faint);
-  }
-  .session.s-busy, .session.s-running { border-left-color: var(--succ); }
-  .session.s-waiting-permission, .session.s-waiting-question {
-    border-left-color: var(--warn);
-    background: rgba(245,158,11,0.07);
-  }
-  .session.s-retrying { border-left-color: var(--err); }
-
-  .session-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-  .session-name {
-    font-size: 14.5px; font-weight: 600; min-width: 0;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .session-when { font-size: 12px; font-weight: 600; color: var(--txt-faint); font-family: var(--mono); flex-shrink: 0; }
-  .session-when.busy { color: var(--succ); }
-  .session-when.waiting { color: var(--warn); }
-  .session-sub { margin-top: 5px; font-size: 12px; color: var(--txt-muted); font-family: var(--mono); }
-
-  .empty { text-align: center; color: var(--txt-faint); font-size: 13.5px; padding: 26px 16px; }
-
-  /* ---------- notice ---------- */
-
-  .notice {
-    position: fixed;
-    left: 14px; right: 14px;
-    top: calc(var(--safe-top) + 62px);
-    z-index: 30;
-    background: var(--surf);
-    border: 1px solid var(--border);
-    border-radius: var(--rad);
-    padding: 12px 14px;
-    font-size: 13px;
-    color: var(--txt-muted);
-    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
-    opacity: 0;
-    transform: translateY(-8px);
-    pointer-events: none;
-    transition: opacity 200ms ease, transform 200ms ease;
-  }
-  .notice.show { opacity: 1; transform: none; }
-  .notice.warn { border-color: rgba(245,158,11,0.4); color: #fcd34d; }
-  .notice.err { border-color: rgba(239,68,68,0.4); color: #fca5a5; }
-
-  /* ---------- phone column ---------- */
-
-  /* The column holding the top bar, stage and controls must itself be the
-     flexed element that fills the screen: left unstated it sized to its
-     content, so the stage never received the screen's height and the
-     transcript squeezed the controls. */
-  .main-col {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  /* ---------- wider screens ---------- */
-
-  /* The phone layout is the design. A larger screen only gets more breathing
-     room and a persistent session column, never a different structure. */
-  @media (min-width: 900px) and (min-height: 560px) {
-    body { flex-direction: row; }
-    .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-    .sheet {
-      display: flex;
-      position: static;
-      width: 330px;
-      max-height: none;
-      border-radius: 0;
-      border-top: none;
-      border-left: 1px solid var(--border);
-      height: 100%;
-      animation: none;
-    }
-    .sheet-grip { display: none; }
-    .sheet-close { display: none; }
-    .sheet-handle { display: none; }
-    .scrim { display: none; }
-    .orb-wrap { width: min(34vw, 300px); height: min(34vw, 300px); }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .w { animation: none; opacity: 1; }
-    .sheet { transition: none; }
-  }
-
-  .transcript-box::-webkit-scrollbar, .session-list::-webkit-scrollbar, .captions::-webkit-scrollbar { width: 6px; }
-  .transcript-box::-webkit-scrollbar-thumb, .session-list::-webkit-scrollbar-thumb, .captions::-webkit-scrollbar-thumb {
-    background: var(--border); border-radius: 3px;
-  }
-</style>
-</head>
-<body>
-
-<div class="main-col">
-  <header class="topbar">
-    <span class="brand">ChamberVoice</span>
-    <div class="pill" id="statusPill">
-      <span class="dot"></span>
-      <span id="statusText">Starting</span>
-    </div>
-    <span class="cost" id="cost"></span>
-  </header>
-
-  <main class="stage">
-    <div class="stage-hero">
-      <div class="orb-wrap">
-        <canvas id="orb"></canvas>
-      </div>
-
-      <div class="stage-text">
-        <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
-        <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
-      </div>
-    </div>
-
-    <div class="captions" id="captions"></div>
-  </main>
-
-  <div class="controls">
-    <button class="sheet-handle" id="sheetOpen" type="button">
-      Sessions <span class="count" id="sessionCount">0</span>
-    </button>
-
-    <div class="control-row">
-      <div class="cbtn-cell">
-        <button class="cbtn" id="btnMute" type="button" disabled aria-label="Mute microphone">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-            <line x1="12" y1="19" x2="12" y2="23"/>
-          </svg>
-        </button>
-        <span class="cbtn-label" id="muteLabel">Mute</span>
-      </div>
-
-      <div class="cbtn-cell">
-        <button class="cbtn hang" id="btnHangUp" type="button" disabled aria-label="End call">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
-            <line x1="23" y1="1" x2="1" y2="23"/>
-          </svg>
-        </button>
-        <span class="cbtn-label">End</span>
-      </div>
-
-      <div class="cbtn-cell">
-        <button class="cbtn warn" id="btnStopAudio" type="button" style="visibility:hidden;" aria-label="Stop assistant audio">
-          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
-            <rect x="6" y="6" width="12" height="12" rx="2"/>
-          </svg>
-        </button>
-        <span class="cbtn-label" id="stopLabel" style="visibility:hidden;">Stop</span>
-      </div>
-    </div>
-  </div>
-</div>
-
-<div class="scrim" id="scrim"></div>
-
-<aside class="sheet" id="sheet">
-  <div class="sheet-grip"></div>
-  <div class="sheet-head">
-    <span class="sheet-title">Active sessions</span>
-    <button class="sheet-close" id="sheetClose" type="button">Done</button>
-  </div>
-  <div class="session-list" id="sessionList">
-    <div class="empty">No sessions yet.</div>
-  </div>
-</aside>
-
-<div class="notice" id="notice"></div>
-
-<script>${renderOrbScript()}</script>
-<script>${renderAudioScript()}</script>
-<script>
-(function () {
-  'use strict';
-
-  var TOKEN = '${token}';
-  var WS_PATH = '${wsPath}';
-
-  var statusPill = document.getElementById('statusPill');
-  var statusText = document.getElementById('statusText');
-  var voiceState = document.getElementById('voiceState');
-  var voiceHint = document.getElementById('voiceHint');
-  var captions = document.getElementById('captions');
-  var costEl = document.getElementById('cost');
-  var sessionList = document.getElementById('sessionList');
-  var sessionCount = document.getElementById('sessionCount');
-  var btnMute = document.getElementById('btnMute');
-  var muteLabel = document.getElementById('muteLabel');
-  var btnHangUp = document.getElementById('btnHangUp');
-  var btnStopAudio = document.getElementById('btnStopAudio');
-  var stopLabel = document.getElementById('stopLabel');
-  var sheet = document.getElementById('sheet');
-  var scrim = document.getElementById('scrim');
-  var noticeEl = document.getElementById('notice');
-
-  var ws = null;
-  var muted = false;
-  var stopped = false;
-  var speaking = false;
-  var turns = {};
-  var noticeTimer = null;
-
-  var orb = window.ChamberVoiceOrb.create(document.getElementById('orb'));
-  orb.setStatus('connecting');
-
-  // ---------- presentation ----------
-
-  function setStatus(cls, text) {
-    statusPill.className = 'pill' + (cls ? ' ' + cls : '');
-    statusText.textContent = text;
-  }
-
-  function setStage(state, hint) {
-    voiceState.textContent = state;
-    if (hint !== undefined) voiceHint.textContent = hint;
-  }
-
-  function notify(text, kind) {
-    noticeEl.textContent = text;
-    noticeEl.className = 'notice show' + (kind ? ' ' + kind : '');
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(function () {
-      noticeEl.className = 'notice' + (kind ? ' ' + kind : '');
-    }, 5200);
-  }
-
-  function clearEmpty(node) {
-    var empty = node.querySelector('.empty');
-    if (empty) empty.remove();
-  }
-
-  /**
-   * Render a turn. Model speech animates word by word so the caption tracks
-   * the voice; a log line appears at once because nobody is speaking it.
-   */
-  function appendCaption(role, text, turnId, isFinal) {
-    if (turnId && turns[turnId]) {
-      var open = turns[turnId];
-      if (text) appendWords(open, text, role === 'model');
-      if (isFinal) {
-        open.classList.remove('streaming');
-        delete turns[turnId];
-      }
-      captions.scrollTop = captions.scrollHeight;
-      return;
-    }
-    if (!text) return;
-
-    clearEmpty(captions);
-    // The first caption switches the stage from a centred orb to a
-    // transcript-led layout, so the conversation gets the space.
-    document.body.classList.add('has-captions');
-
-    var p = document.createElement('p');
-    var cls = role === 'tool' ? 'log' : role;
-    p.className = 'caption ' + cls;
-    if (role === 'tool') {
-      if (text.indexOf('[Error]') === 0) p.classList.add('err');
-      else if (text.indexOf('[Success]') === 0 || text.indexOf('[Connected]') === 0) p.classList.add('ok');
-    }
-
-    appendWords(p, text, role === 'model');
-    captions.appendChild(p);
-
-    if (turnId && !isFinal) {
-      p.classList.add('streaming');
-      turns[turnId] = p;
-    }
-
-    // Only the last few turns are kept: this is a call, not a transcript
-    // viewer, and old lines push the orb off a short screen.
-    while (captions.children.length > 6) captions.removeChild(captions.firstChild);
-    captions.scrollTop = captions.scrollHeight;
-  }
-
-  function appendWords(node, text, animate) {
-    if (!animate) {
-      node.appendChild(document.createTextNode(text));
-      return;
-    }
-    var words = text.split(/(\\s+)/);
-    for (var i = 0; i < words.length; i++) {
-      if (!words[i]) continue;
-      if (/^\\s+$/.test(words[i])) {
-        node.appendChild(document.createTextNode(words[i]));
-        continue;
-      }
-      var span = document.createElement('span');
-      span.className = 'w';
-      span.textContent = words[i];
-      span.style.animationDelay = Math.min(i * 28, 400) + 'ms';
-      node.appendChild(span);
-    }
-  }
-
-  // ---------- sessions ----------
-
-  function formatDuration(ms) {
-    if (ms === null || ms === undefined) return '';
-    var s = Math.floor(ms / 1000);
-    if (s < 60) return s + 's';
-    var m = Math.floor(s / 60);
-    if (m < 60) return m + 'm';
-    var h = Math.floor(m / 60);
-    if (h < 24) return h + 'h';
-    return Math.floor(h / 24) + 'd';
-  }
-
-  function renderSessions(list) {
-    sessionList.innerHTML = '';
-    sessionCount.textContent = String(list.length);
-
-    var needing = 0;
-    for (var n = 0; n < list.length; n++) {
-      var a = list[n].activity;
-      if (a === 'waiting-permission' || a === 'waiting-question') needing++;
-    }
-    sessionCount.className = needing > 0 ? 'count alert' : 'count';
-
-    if (!list.length) {
-      var empty = document.createElement('div');
-      empty.className = 'empty';
-      empty.textContent = 'No sessions yet.';
-      sessionList.appendChild(empty);
-      return;
-    }
-
-    for (var i = 0; i < list.length; i++) {
-      var s = list[i];
-      var activity = s.activity || 'unknown';
-      var item = document.createElement('div');
-      item.className = 'session s-' + String(activity).replace(/[^a-z-]/gi, '');
-
-      var top = document.createElement('div');
-      top.className = 'session-top';
-
-      var name = document.createElement('div');
-      name.className = 'session-name';
-      name.textContent = s.title || s.id;
-
-      var when = document.createElement('span');
-      var busy = activity === 'busy' || activity === 'running';
-      var waiting = activity === 'waiting-permission' || activity === 'waiting-question';
-      when.className = 'session-when' + (busy ? ' busy' : waiting ? ' waiting' : '');
-      when.textContent = busy ? 'working' : waiting ? 'needs you' : formatDuration(s.idleMs);
-
-      top.appendChild(name);
-      top.appendChild(when);
-      item.appendChild(top);
-
-      var sub = document.createElement('div');
-      sub.className = 'session-sub';
-      sub.textContent = s.worktree ? s.worktree : activity;
-      item.appendChild(sub);
-
-      sessionList.appendChild(item);
-    }
-  }
-
-  // ---------- sheet ----------
-
-  function openSheet() { sheet.classList.add('open'); scrim.classList.add('open'); }
-  function closeSheet() { sheet.classList.remove('open'); scrim.classList.remove('open'); }
-
-  document.getElementById('sheetOpen').addEventListener('click', openSheet);
-  document.getElementById('sheetClose').addEventListener('click', closeSheet);
-  scrim.addEventListener('click', closeSheet);
-
-  // ---------- audio ----------
-
-  var audio = window.ChamberVoiceAudio.create({
-    onChunk: function (pcmBase64) {
-      send({ type: 'audioInput', pcmBase64: pcmBase64 });
-    },
-    onLevel: function (rms) {
-      // While the assistant speaks, the orb follows its voice instead of the
-      // room, so the two never fight over the same indicator.
-      if (speaking) return;
-      orb.setVolume(Math.min(1, rms * 5));
-      orb.setSpeaker(muted ? 'none' : (rms > 0.04 ? 'client' : 'none'));
-    },
-    onPlaybackState: function (isPlaying) {
-      speaking = isPlaying;
-      if (isPlaying) {
-        orb.setSpeaker('model');
-        orb.setVolume(0.55);
-        btnStopAudio.style.visibility = 'visible';
-        stopLabel.style.visibility = 'visible';
-        setStatus('speaking', 'Speaking');
-        setStage('Speaking', 'Interrupt any time by talking');
-      } else {
-        orb.setSpeaker('none');
-        orb.setVolume(0);
-        btnStopAudio.style.visibility = 'hidden';
-        stopLabel.style.visibility = 'hidden';
-        if (stopped) return;
-        if (muted) {
-          setStatus('muted', 'Muted');
-          setStage('Muted', 'Tap the microphone to speak again');
-        } else {
-          setStatus('live', 'Listening');
-          setStage('Listening', 'Say what you need');
-        }
-      }
-    },
-    onNotice: function (text) { notify(text); }
-  });
-
-  // ---------- socket ----------
-
-  function send(message) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
-  }
-
-  function formatCompact(num) {
-    if (!num || num <= 0) return '0';
-    if (num >= 1000000) return (num / 1000000).toFixed(1).replace(/\\.0$/, '') + 'M';
-    if (num >= 1000) return (num / 1000).toFixed(1).replace(/\\.0$/, '') + 'k';
-    return String(num);
-  }
-
-  function updateCost(costData) {
-    if (!costData) return;
-    var text = (costData.formatted && costData.formatted.total)
-      || (typeof costData.totalCost === 'number' ? '$' + costData.totalCost.toFixed(4) : '');
-    if (text) costEl.textContent = text;
-  }
-
-  function openSocket() {
-    var scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(scheme + '//' + window.location.host + WS_PATH + '?token=' + encodeURIComponent(TOKEN));
-
-    ws.onopen = function () {
-      orb.setStatus('connected');
-      setStatus('live', 'Listening');
-      setStage('Listening', 'Say what you need');
-      btnMute.disabled = false;
-      btnHangUp.disabled = false;
-      if (!audio.isUsingWorklet()) {
-        notify('This browser uses the older audio path. Keep the page open during the call.', 'warn');
-      }
-    };
-
-    ws.onmessage = function (event) {
-      var msg;
-      try { msg = JSON.parse(event.data); } catch (e) { return; }
-      if (!msg || typeof msg !== 'object') return;
-
-      if (msg.type === 'ready') {
-        if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
-        if (msg.cost) updateCost(msg.cost);
-        return;
-      }
-      if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost); return; }
-      if (msg.type === 'audioChunk' && msg.data) { audio.playPcmChunk(msg.data); return; }
-      if (msg.type === 'interrupted') { audio.stopPlayback(); return; }
-      if (msg.type === 'transcript' && msg.data) {
-        appendCaption(msg.data.role === 'user' ? 'user' : 'model', msg.data.text || '', msg.data.turnId, msg.data.final === true);
-        return;
-      }
-      if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
-      if (msg.type === 'status') {
-        if (msg.connected === false) { setStatus('', 'Disconnected'); orb.setStatus('paused'); }
-        return;
-      }
-      if (msg.type === 'callEnded') { endCall('The call ended.'); return; }
-    };
-
-    ws.onclose = function (event) {
-      if (stopped) return;
-      orb.setStatus('paused');
-      setStatus('', 'Disconnected');
-      setStage('Call ended', event.reason || 'Reopen from ChamberVoice to start again');
-      teardown();
-    };
-
-    ws.onerror = function () {
-      if (stopped) return;
-      orb.setStatus('paused');
-      setStatus('error', 'Connection error');
-      setStage('Connection lost', 'Could not reach the ChamberVoice service');
-    };
-  }
-
-  // ---------- lifecycle ----------
-
-  function teardown() {
-    stopped = true;
-    orb.setSpeaker('none');
-    orb.setStatus('paused');
-    audio.teardown();
-    if (ws && ws.readyState === WebSocket.OPEN) { try { ws.close(1000, 'client ended'); } catch (e) {} }
-    ws = null;
-    btnMute.disabled = true;
-    btnHangUp.disabled = true;
-    btnStopAudio.style.visibility = 'hidden';
-    stopLabel.style.visibility = 'hidden';
-  }
-
-  function endCall(reason) {
-    teardown();
-    setStatus('', 'Call ended');
-    setStage('Call ended', reason || 'You can close this window');
-    setTimeout(function () { try { window.close(); } catch (e) {} }, 900);
-  }
-
-  btnMute.addEventListener('click', function () {
-    muted = !muted;
-    audio.setMuted(muted);
-    btnMute.classList.toggle('on', muted);
-    muteLabel.textContent = muted ? 'Unmute' : 'Mute';
-    btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
-    send({ type: 'control', action: 'mute', payload: { muted: muted } });
-    if (!speaking) {
-      if (muted) { setStatus('muted', 'Muted'); setStage('Muted', 'Tap the microphone to speak again'); }
-      else { setStatus('live', 'Listening'); setStage('Listening', 'Say what you need'); }
-    }
-  });
-
-  btnStopAudio.addEventListener('click', function () {
-    audio.stopPlayback();
-    send({ type: 'control', action: 'interrupt' });
-  });
-
-  btnHangUp.addEventListener('click', function () {
-    send({ type: 'control', action: 'disconnect' });
-    endCall('You ended the call');
-  });
-
-  window.addEventListener('pagehide', function () {
-    send({ type: 'control', action: 'disconnect' });
-    teardown();
-  });
-
-  audio.start().then(function () {
-    openSocket();
-  }).catch(function (err) {
-    var name = (err && err.name) || (err && err.message) || 'Error';
-    orb.setStatus('paused');
-    setStatus('error', 'Blocked');
-    if (name === 'NotAllowedError') {
-      setStage('Microphone blocked', 'Allow microphone access, then reload this page');
-    } else if (name === 'NotFoundError') {
-      setStage('No microphone', 'This device has no microphone available');
-    } else if (name === 'NO_MEDIA_DEVICES') {
-      setStage('Microphone unavailable', 'This browser exposes no microphone on this page');
-    } else {
-      setStage('Microphone unavailable', (err && err.message) || name);
-    }
-  });
-})();
-</script>
-</body>
-</html>`;
-}
 
 // service/live-server.ts
 var PAGE_PATH = "/live";
