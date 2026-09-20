@@ -258,7 +258,9 @@ function appendTranscript(
           document.execCommand('copy');
           document.body.removeChild(ta);
           onCopied();
-        } catch {}
+        } catch (err) {
+          console.warn('copy fallback failed:', (err as Error)?.message);
+        }
       }
     });
   } else if (text.startsWith('[Notice]') || text.startsWith('[Supervisor]')) {
@@ -651,7 +653,10 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
         payload: { callId, output },
       }),
     });
-  } catch {}
+  } catch (err) {
+    // A lost tool result leaves the call hanging on a tool it never sees.
+    console.error('tool_result dispatch failed:', (err as Error)?.message);
+  }
 }
 
 // ==========================================
@@ -809,8 +814,12 @@ async function loadSavedSettings() {
           elTaskboardHint.textContent = 'Enable voice queries for GitHub Task Board issues and to-dos';
         }
       }
-    } catch {}
-  } catch {}
+    } catch (err) {
+      console.debug('taskboard settings read failed:', (err as Error)?.message);
+    }
+  } catch (err) {
+    console.debug('taskboard settings load failed:', (err as Error)?.message);
+  }
 }
 
 elSettingThinking?.addEventListener('change', () => {
@@ -928,7 +937,10 @@ async function toggleConnection() {
           const bodyParsed = JSON.parse(res.body);
           if (bodyParsed.error) errDetail = bodyParsed.error;
         }
-      } catch {}
+      } catch (err) {
+        console.debug('error response body unparsed:', (err as Error)?.message);
+      }
+      // errDetail falls back to the HTTP status, which is already set above.
       throw new Error(errDetail);
     }
 
@@ -1040,7 +1052,10 @@ try {
     }
     return null;
   });
-} catch {}
+} catch (err) {
+  // Without the resolve hook the 'voice' command dies silently at the host.
+  console.error('host connect failed:', (err as Error)?.message);
+}
 
 /**
  * Show the microphone state the service reports.
@@ -1138,9 +1153,10 @@ if (elBtnCopyTranscript) {
           await navigator.clipboard.writeText(fullText);
           copied = true;
         }
-      } catch {}
+      } catch (err) {
+        console.debug('clipboard write failed:', (err as Error)?.message);
+      }
     }
-
     if (copied) {
       elBtnCopyTranscript.textContent = 'Copied!';
       setTimeout(() => {

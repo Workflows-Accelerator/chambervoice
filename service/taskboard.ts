@@ -1,3 +1,4 @@
+import { getLogger } from './logger.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -172,7 +173,9 @@ export function isTaskboardInstalled(options?: TaskboardDetectOptions): boolean 
     if (fs.existsSync(extensionDir)) {
       return true;
     }
-  } catch {}
+  } catch (err) {
+    getLogger().debug('taskboard.install_probe_failed', { message: (err as Error)?.message });
+  }
 
   return false;
 }
@@ -229,7 +232,9 @@ export class TaskboardReader {
         const parsed = JSON.parse(fs.readFileSync(tbStoragePath, 'utf8'));
         repo = parsed.selected_repo || null;
       }
-    } catch {}
+    } catch (err) {
+      getLogger().warn('taskboard.config_unreadable', { message: (err as Error)?.message });
+    }
 
     if (!repo) {
       return {
@@ -251,7 +256,9 @@ export class TaskboardReader {
           token = match[2].trim();
         }
       }
-    } catch {}
+    } catch (err) {
+      getLogger().debug('taskboard.gitcreds_unreadable', { message: (err as Error)?.message });
+    }
 
     try {
       const url = `https://api.github.com/repos/${repo}/issues?state=open&per_page=30`;

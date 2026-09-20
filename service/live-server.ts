@@ -1,3 +1,4 @@
+import { getLogger } from './logger.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -62,14 +63,22 @@ export function reclaimStalePort(port: number): boolean {
                 console.log(`[ChamberVoice Service] Terminating stale instance PID ${pid} holding port ${port}...`);
                 process.kill(pid, 'SIGTERM');
                 setTimeout(() => {
-                  try { process.kill(pid, 'SIGKILL'); } catch {}
+                  // The process may exit between SIGTERM and now.
+                  try { process.kill(pid, 'SIGKILL'); } catch {
+                    getLogger().debug('port.reclaim_sigkill_missed', { pid, port });
+                  }
                 }, 200);
                 reclaimed = true;
               }
             }
-          } catch {}
+          } catch (err) {
+            // A /proc row can vanish mid-read; that is the scan racing an exit.
+            getLogger().debug('port.reclaim_proc_row_unread', { message: (err as Error)?.message });
+          }
         }
-      } catch {}
+      } catch (outerErr) {
+        getLogger().debug('port.reclaim_scan_failed', { message: (outerErr as Error)?.message });
+      }
     }
     return reclaimed;
   } catch {
@@ -463,7 +472,10 @@ export class ChamberVoiceLiveServer {
             if (other !== socket && (other.readyState === WebSocket.OPEN || other.readyState === WebSocket.CONNECTING)) {
               try {
                 other.close(1000, 'superseded by new voice connection');
-              } catch {}
+              } catch (err) {
+                // If this fails a stale window stays open and can double-play.
+                getLogger().warn('live.superseded_close_failed', { message: (err as Error)?.message });
+              }
             }
           }
         }
@@ -490,7 +502,9 @@ export class ChamberVoiceLiveServer {
           if (message.type === 'heartbeat' || message.type === 'ping') {
             try {
               socket.send(JSON.stringify({ type: 'heartbeat' }));
-            } catch {}
+            } catch (err) {
+              // Best-effort reply: the asking socket often closes first.
+            }
             return;
           }
 
@@ -555,7 +569,9 @@ export class ChamberVoiceLiveServer {
               if (client.readyState === WebSocket.OPEN) {
                 try {
                   client.send(JSON.stringify({ type: 'heartbeat' }));
-                } catch {}
+                } catch {
+                  // Half-closed clients fail here routinely; not a fault signal.
+                }
               }
             }
           }

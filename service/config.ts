@@ -1,3 +1,4 @@
+import { getLogger } from './logger.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -218,7 +219,10 @@ export function resolveThinkingConfig(): { thinkingEnabled: boolean; thinkingBud
       const thinkingBudget = Number.isInteger(budgetParsed) && budgetParsed > 0 ? budgetParsed : 1024;
       return { thinkingEnabled, thinkingBudget };
     }
-  } catch {}
+  } catch (err) {
+    // Fallback is the design; the log is why the settings did not apply.
+    getLogger().warn('settings.read_failed', { file: 'thinking', message: (err as Error)?.message });
+  }
   return { thinkingEnabled: false, thinkingBudget: 1024 };
 }
 
@@ -242,7 +246,9 @@ export function loadInitialConfig(): ServiceConfig {
         voice = parsed.gemini_voice.trim();
       }
     }
-  } catch {}
+  } catch (err) {
+    getLogger().warn('settings.read_failed', { file: 'initial-config', message: (err as Error)?.message });
+  }
 
   const { thinkingEnabled, thinkingBudget } = resolveThinkingConfig();
 
@@ -275,6 +281,8 @@ export function resolveTaskboardEnabled(): boolean {
         return parsed.taskboard_enabled === true || parsed.taskboard_enabled === 'true';
       }
     }
-  } catch {}
+  } catch (err) {
+    getLogger().warn('settings.read_failed', { file: 'taskboard', message: (err as Error)?.message });
+  }
   return true;
 }

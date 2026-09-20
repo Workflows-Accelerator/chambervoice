@@ -97,7 +97,10 @@ export class AudioPlayer {
       try {
         source.stop();
         source.disconnect();
-      } catch {}
+      } catch (err) {
+        // Stopping an already-stopped source throws; harmless by contract.
+        console.debug('source stop failed (already stopped):', (err as Error)?.message);
+      }
     }
     this.activeSources = [];
     if (this.audioCtx) {

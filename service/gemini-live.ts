@@ -1,3 +1,4 @@
+import { getLogger } from './logger.js';
 import { WebSocket } from 'ws';
 import { EventEmitter } from 'node:events';
 import { TOOL_DECLARATIONS } from './tools.js';
@@ -135,7 +136,9 @@ export class GeminiLiveSession extends EventEmitter {
     if (this.ws) {
       try {
         this.ws.close(1000, 'Client disconnected');
-      } catch {}
+      } catch (err) {
+        getLogger().debug('socket.close_failed', { detail: (err as Error)?.message });
+      }
       this.ws = null;
     }
     this.emit('disconnected', { code: 1000, reason: 'Client requested disconnect' });

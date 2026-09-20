@@ -1,11 +1,213 @@
-// service/config.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
+// service/logger.ts
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
+var LOG_MAX_BYTES = 1024 * 1024;
+var LOG_MAX_FILES = 5;
+var LEVEL_ORDER = {
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40
+};
+var REDACTED_KEY = /(api[-_]?key|token|secret|password|authorization|bearer|cookie)/i;
+var TOKEN_METRIC_KEY = /(tokens?count|tokens?details|prompttokens|candidatestokens|thoughtstokens|totaltokens|inputtexttokens|inputaudiotokens|inputimagetokens|outputtexttokens|outputaudiotokens|savedtokens|tokensbefore|tokensafter)/i;
+var REDACTED = "[redacted]";
+var MEDIA_KEY = /^(pcmbase64|audiochunks?|data|audio)$/i;
+var MAX_STRING = 600;
+var MAX_ARRAY = 20;
+var MAX_DEPTH = 4;
+function sanitizeLogValue(value, depth = 0) {
+  if (value === null || value === void 0) return value;
+  if (typeof value === "string") {
+    return value.length > MAX_STRING ? `${value.slice(0, MAX_STRING)}...[+${value.length - MAX_STRING} chars]` : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "bigint") return String(value);
+  if (typeof value === "function" || typeof value === "symbol") return void 0;
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message, stack: value.stack?.split("\n").slice(0, 4).join("\n") };
+  }
+  if (depth >= MAX_DEPTH) return "[depth-limit]";
+  if (Array.isArray(value)) {
+    const head = value.slice(0, MAX_ARRAY).map((entry) => sanitizeLogValue(entry, depth + 1));
+    if (value.length > MAX_ARRAY) head.push(`[+${value.length - MAX_ARRAY} more]`);
+    return head;
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (REDACTED_KEY.test(key) && !TOKEN_METRIC_KEY.test(key)) {
+        out[key] = REDACTED;
+        continue;
+      }
+      if (MEDIA_KEY.test(key)) {
+        if (typeof entry === "string") out[key] = `[${entry.length} b64 chars]`;
+        else if (Array.isArray(entry)) out[key] = `[${entry.length} chunks]`;
+        else out[key] = "[media]";
+        continue;
+      }
+      const cleaned = sanitizeLogValue(entry, depth + 1);
+      if (cleaned !== void 0) out[key] = cleaned;
+    }
+    return out;
+  }
+  return String(value);
+}
+var ChamberVoiceLogger = class {
+  dir;
+  file;
+  level;
+  maxBytes;
+  maxFiles;
+  now;
+  size = 0;
+  disabled = false;
+  constructor(options = {}) {
+    this.dir = options.dir ?? path.join(resolveDataDir(), "logs", "chambervoice");
+    this.level = options.level ?? "info";
+    this.maxBytes = options.maxBytes ?? LOG_MAX_BYTES;
+    this.maxFiles = Math.max(1, options.maxFiles ?? LOG_MAX_FILES);
+    this.now = options.now ?? Date.now;
+    this.file = path.join(this.dir, "chambervoice.log");
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      this.size = fs.existsSync(this.file) ? fs.statSync(this.file).size : 0;
+    } catch {
+      this.disabled = true;
+    }
+  }
+  getFilePath() {
+    return this.file;
+  }
+  isEnabled() {
+    return !this.disabled;
+  }
+  setLevel(level) {
+    this.level = level;
+  }
+  /**
+   * Roll `chambervoice.log` to `.1`, `.1` to `.2`, and drop whatever falls off
+   * the end. Oldest is deleted first so the total footprint stays bounded at
+   * maxBytes * maxFiles no matter how long a call runs.
+   */
+  rotate() {
+    try {
+      const oldest = `${this.file}.${this.maxFiles - 1}`;
+      if (fs.existsSync(oldest)) fs.unlinkSync(oldest);
+      for (let index = this.maxFiles - 2; index >= 0; index--) {
+        const from = index === 0 ? this.file : `${this.file}.${index}`;
+        const to = `${this.file}.${index + 1}`;
+        if (fs.existsSync(from)) fs.renameSync(from, to);
+      }
+      this.size = 0;
+    } catch {
+    }
+  }
+  write(level, event, payload) {
+    if (this.disabled) return;
+    if (LEVEL_ORDER[level] < LEVEL_ORDER[this.level]) return;
+    let line;
+    try {
+      const record = {
+        ts: new Date(this.now()).toISOString(),
+        level,
+        event
+      };
+      if (payload && Object.keys(payload).length > 0) {
+        record.data = sanitizeLogValue(payload);
+      }
+      line = `${JSON.stringify(record)}
+`;
+    } catch {
+      line = `${JSON.stringify({ ts: new Date(this.now()).toISOString(), level, event, data: "[unserializable]" })}
+`;
+    }
+    const bytes = Buffer.byteLength(line);
+    if (this.size + bytes > this.maxBytes) this.rotate();
+    try {
+      fs.appendFileSync(this.file, line);
+      this.size += bytes;
+    } catch {
+      this.disabled = true;
+    }
+  }
+  debug(event, payload) {
+    this.write("debug", event, payload);
+  }
+  info(event, payload) {
+    this.write("info", event, payload);
+  }
+  warn(event, payload) {
+    this.write("warn", event, payload);
+  }
+  error(event, payload) {
+    this.write("error", event, payload);
+  }
+  /** Files currently on disk, newest first. Used by the diagnostics endpoint. */
+  listFiles() {
+    if (this.disabled) return [];
+    try {
+      return fs.readdirSync(this.dir).filter((name) => name.startsWith("chambervoice.log")).map((name) => {
+        let bytes = 0;
+        try {
+          bytes = fs.statSync(path.join(this.dir, name)).size;
+        } catch {
+          bytes = 0;
+        }
+        return { name, bytes };
+      }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return [];
+    }
+  }
+  /**
+   * Last `limit` lines across the rotation, oldest first.
+   *
+   * Reads the current file and walks back through older ones only while more
+   * lines are still needed, so asking for a handful never loads the full cap
+   * into memory.
+   */
+  tail(limit = 200) {
+    if (this.disabled) return [];
+    const lines = [];
+    for (let index = 0; index < this.maxFiles && lines.length < limit; index++) {
+      const target = index === 0 ? this.file : `${this.file}.${index}`;
+      try {
+        if (!fs.existsSync(target)) continue;
+        const contents = fs.readFileSync(target, "utf8").split("\n").filter(Boolean);
+        lines.unshift(...contents.slice(Math.max(0, contents.length - (limit - lines.length))));
+      } catch {
+      }
+    }
+    return lines.slice(-limit);
+  }
+};
+var shared = null;
+var isTestRun = () => (
+  // Set by the node:test runner in every child it spawns. The --test flag
+  // itself is not visible here: the runner executes each file as a plain
+  // child process, so checking argv for it silently never matches.
+  Boolean(process.env.NODE_TEST_CONTEXT) || process.env.NODE_ENV === "test" || process.env.CHAMBERVOICE_TEST === "1" || process.argv.some((arg) => arg === "--test") || (process.argv[1]?.endsWith(".test.js") ?? false)
+);
+function getLogger() {
+  if (!shared) {
+    shared = isTestRun() ? new ChamberVoiceLogger({ dir: path.join(os.tmpdir(), "chambervoice-test-logs") }) : new ChamberVoiceLogger();
+  }
+  return shared;
+}
+function setLogger(logger) {
+  shared = logger;
+}
+
+// service/config.ts
+import fs3 from "node:fs";
+import path3 from "node:path";
+import os2 from "node:os";
 
 // service/taskboard.ts
-import fs from "node:fs";
-import path from "node:path";
+import fs2 from "node:fs";
+import path2 from "node:path";
 
 // service/tools.ts
 var TOOL_DECLARATIONS = [
@@ -505,9 +707,9 @@ ${options.systemPromptContext}` : prompt;
 function isTaskboardInstalled(options) {
   try {
     const dataDir = options?.dataDir || resolveDataDir();
-    const extensionsJson = path.join(dataDir, "extensions.json");
-    if (fs.existsSync(extensionsJson)) {
-      const raw = fs.readFileSync(extensionsJson, "utf8");
+    const extensionsJson = path2.join(dataDir, "extensions.json");
+    if (fs2.existsSync(extensionsJson)) {
+      const raw = fs2.readFileSync(extensionsJson, "utf8");
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed?.paths)) {
         const found = parsed.paths.some((p) => typeof p === "string" && p.includes("github-task-board"));
@@ -515,11 +717,12 @@ function isTaskboardInstalled(options) {
       }
     }
     const searchDir = options?.searchDir || "/workspace/extensions";
-    const extensionDir = path.join(searchDir, "github-task-board");
-    if (fs.existsSync(extensionDir)) {
+    const extensionDir = path2.join(searchDir, "github-task-board");
+    if (fs2.existsSync(extensionDir)) {
       return true;
     }
-  } catch {
+  } catch (err) {
+    getLogger().debug("taskboard.install_probe_failed", { message: err?.message });
   }
   return false;
 }
@@ -546,12 +749,13 @@ var TaskboardReader = class {
     }
     let repo = null;
     try {
-      const tbStoragePath = path.join(this.dataDir, "guest-storage", "github-task-board.json");
-      if (fs.existsSync(tbStoragePath)) {
-        const parsed = JSON.parse(fs.readFileSync(tbStoragePath, "utf8"));
+      const tbStoragePath = path2.join(this.dataDir, "guest-storage", "github-task-board.json");
+      if (fs2.existsSync(tbStoragePath)) {
+        const parsed = JSON.parse(fs2.readFileSync(tbStoragePath, "utf8"));
         repo = parsed.selected_repo || null;
       }
-    } catch {
+    } catch (err) {
+      getLogger().warn("taskboard.config_unreadable", { message: err?.message });
     }
     if (!repo) {
       return {
@@ -564,14 +768,15 @@ var TaskboardReader = class {
     let token = null;
     try {
       const credsPath = "/workspace/.git-credentials";
-      if (fs.existsSync(credsPath)) {
-        const creds = fs.readFileSync(credsPath, "utf8");
+      if (fs2.existsSync(credsPath)) {
+        const creds = fs2.readFileSync(credsPath, "utf8");
         const match = creds.match(/https:\/\/(?:([^:]+):)?([^@]+)@github\.com/);
         if (match && match[2]) {
           token = match[2].trim();
         }
       }
-    } catch {
+    } catch (err) {
+      getLogger().debug("taskboard.gitcreds_unreadable", { message: err?.message });
     }
     try {
       const url = `https://api.github.com/repos/${repo}/issues?state=open&per_page=30`;
@@ -630,9 +835,9 @@ function resolveProjectDirectory() {
   const fromEnv = process.env.CHAMBERVOICE_PROJECT_DIR;
   if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim();
   try {
-    const settingsPath = path2.join(resolveDataDir(), "settings.json");
-    if (fs2.existsSync(settingsPath)) {
-      const parsed = JSON.parse(fs2.readFileSync(settingsPath, "utf8"));
+    const settingsPath = path3.join(resolveDataDir(), "settings.json");
+    if (fs3.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs3.readFileSync(settingsPath, "utf8"));
       const activeId = parsed?.activeProjectId;
       if (typeof activeId === "string" && Array.isArray(parsed?.projects)) {
         const match = parsed.projects.find((project) => project?.id === activeId);
@@ -650,11 +855,11 @@ var DEFAULT_LIVE_PORT = 3009;
 function readLiveSetting(key) {
   try {
     const dataDir = resolveDataDir();
-    const primaryPath = path2.join(dataDir, "guest-storage", "chambervoice.json");
-    const fallbackPath = path2.join(dataDir, "guest-storage", "gemini-live.json");
-    const guestStoragePath = fs2.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (!fs2.existsSync(guestStoragePath)) return null;
-    const parsed = JSON.parse(fs2.readFileSync(guestStoragePath, "utf8"));
+    const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    const guestStoragePath = fs3.existsSync(primaryPath) ? primaryPath : fallbackPath;
+    if (!fs3.existsSync(guestStoragePath)) return null;
+    const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
     const value = parsed?.[key];
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   } catch {
@@ -687,15 +892,15 @@ function resolveDataDir() {
   if (process.env.OPENCHAMBER_DATA_DIR) {
     return process.env.OPENCHAMBER_DATA_DIR;
   }
-  const workspaceData = path2.join(process.cwd(), ".openchamber-data");
-  if (fs2.existsSync(workspaceData)) {
+  const workspaceData = path3.join(process.cwd(), ".openchamber-data");
+  if (fs3.existsSync(workspaceData)) {
     return workspaceData;
   }
   const parentWorkspaceData = "/workspace/.openchamber-data";
-  if (fs2.existsSync(parentWorkspaceData)) {
+  if (fs3.existsSync(parentWorkspaceData)) {
     return parentWorkspaceData;
   }
-  return path2.join(os.homedir(), ".openchamber");
+  return path3.join(os2.homedir(), ".openchamber");
 }
 function resolveGeminiApiKey(inMemoryOverride) {
   if (inMemoryOverride && inMemoryOverride.trim().length > 0) {
@@ -706,11 +911,11 @@ function resolveGeminiApiKey(inMemoryOverride) {
   }
   try {
     const dataDir = resolveDataDir();
-    const primaryPath = path2.join(dataDir, "guest-storage", "chambervoice.json");
-    const fallbackPath = path2.join(dataDir, "guest-storage", "gemini-live.json");
-    const guestStoragePath = fs2.existsSync(primaryPath) ? primaryPath : fallbackPath;
-    if (fs2.existsSync(guestStoragePath)) {
-      const raw = fs2.readFileSync(guestStoragePath, "utf8");
+    const primaryPath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    const guestStoragePath = fs3.existsSync(primaryPath) ? primaryPath : fallbackPath;
+    if (fs3.existsSync(guestStoragePath)) {
+      const raw = fs3.readFileSync(guestStoragePath, "utf8");
       const parsed = JSON.parse(raw);
       if (parsed.gemini_api_key && typeof parsed.gemini_api_key === "string") {
         return parsed.gemini_api_key.trim();
@@ -720,9 +925,9 @@ function resolveGeminiApiKey(inMemoryOverride) {
   }
   try {
     const dataDir = resolveDataDir();
-    const guestAuthPath = path2.join(dataDir, "guest-auth.json");
-    if (fs2.existsSync(guestAuthPath)) {
-      const raw = fs2.readFileSync(guestAuthPath, "utf8");
+    const guestAuthPath = path3.join(dataDir, "guest-auth.json");
+    if (fs3.existsSync(guestAuthPath)) {
+      const raw = fs3.readFileSync(guestAuthPath, "utf8");
       const parsed = JSON.parse(raw);
       const guestEntry = parsed.guests?.["chambervoice"] || parsed.guests?.["gemini-live"];
       if (guestEntry?.accessToken) {
@@ -735,13 +940,13 @@ function resolveGeminiApiKey(inMemoryOverride) {
   } catch {
   }
   try {
-    const geminiHomePath = path2.join(os.homedir(), ".gemini", "api_key");
-    if (fs2.existsSync(geminiHomePath)) {
-      return fs2.readFileSync(geminiHomePath, "utf8").trim();
+    const geminiHomePath = path3.join(os2.homedir(), ".gemini", "api_key");
+    if (fs3.existsSync(geminiHomePath)) {
+      return fs3.readFileSync(geminiHomePath, "utf8").trim();
     }
-    const geminiConfigPath = path2.join(os.homedir(), ".config", "gemini", "api_key");
-    if (fs2.existsSync(geminiConfigPath)) {
-      return fs2.readFileSync(geminiConfigPath, "utf8").trim();
+    const geminiConfigPath = path3.join(os2.homedir(), ".config", "gemini", "api_key");
+    if (fs3.existsSync(geminiConfigPath)) {
+      return fs3.readFileSync(geminiConfigPath, "utf8").trim();
     }
   } catch {
   }
@@ -750,17 +955,18 @@ function resolveGeminiApiKey(inMemoryOverride) {
 function resolveThinkingConfig() {
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path2.join(dataDir, "guest-storage", "chambervoice.json");
-    const fallbackPath = path2.join(dataDir, "guest-storage", "gemini-live.json");
-    const targetPath = fs2.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
-    if (fs2.existsSync(targetPath)) {
-      const parsed = JSON.parse(fs2.readFileSync(targetPath, "utf8"));
+    const guestStoragePath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    const targetPath = fs3.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
+    if (fs3.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs3.readFileSync(targetPath, "utf8"));
       const thinkingEnabled = parsed.gemini_thinking_enabled === true || parsed.gemini_thinking_enabled === "true";
       const budgetParsed = parseInt(parsed.gemini_thinking_budget, 10);
       const thinkingBudget = Number.isInteger(budgetParsed) && budgetParsed > 0 ? budgetParsed : 1024;
       return { thinkingEnabled, thinkingBudget };
     }
-  } catch {
+  } catch (err) {
+    getLogger().warn("settings.read_failed", { file: "thinking", message: err?.message });
   }
   return { thinkingEnabled: false, thinkingBudget: 1024 };
 }
@@ -771,11 +977,11 @@ function loadInitialConfig() {
   let voice = process.env.GEMINI_VOICE || "Puck";
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path2.join(dataDir, "guest-storage", "chambervoice.json");
-    const fallbackPath = path2.join(dataDir, "guest-storage", "gemini-live.json");
-    const targetPath = fs2.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
-    if (fs2.existsSync(targetPath)) {
-      const parsed = JSON.parse(fs2.readFileSync(targetPath, "utf8"));
+    const guestStoragePath = path3.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    const targetPath = fs3.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
+    if (fs3.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs3.readFileSync(targetPath, "utf8"));
       if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
         model = normalizeGeminiModel(parsed.gemini_model);
       }
@@ -783,7 +989,8 @@ function loadInitialConfig() {
         voice = parsed.gemini_voice.trim();
       }
     }
-  } catch {
+  } catch (err) {
+    getLogger().warn("settings.read_failed", { file: "initial-config", message: err?.message });
   }
   const { thinkingEnabled, thinkingBudget } = resolveThinkingConfig();
   return {
@@ -806,14 +1013,15 @@ function resolveTaskboardEnabled() {
   if (!installed) return false;
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path2.join(dataDir, "guest-storage", "gemini-live.json");
-    if (fs2.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs2.readFileSync(guestStoragePath, "utf8"));
+    const guestStoragePath = path3.join(dataDir, "guest-storage", "gemini-live.json");
+    if (fs3.existsSync(guestStoragePath)) {
+      const parsed = JSON.parse(fs3.readFileSync(guestStoragePath, "utf8"));
       if (parsed.taskboard_enabled !== void 0) {
         return parsed.taskboard_enabled === true || parsed.taskboard_enabled === "true";
       }
     }
-  } catch {
+  } catch (err) {
+    getLogger().warn("settings.read_failed", { file: "taskboard", message: err?.message });
   }
   return true;
 }
@@ -1156,7 +1364,8 @@ var GeminiLiveSession = class extends EventEmitter {
     if (this.ws) {
       try {
         this.ws.close(1e3, "Client disconnected");
-      } catch {
+      } catch (err) {
+        getLogger().debug("socket.close_failed", { detail: err?.message });
       }
       this.ws = null;
     }
@@ -1486,29 +1695,29 @@ import http from "node:http";
 import { WebSocketServer, WebSocket as WebSocket2 } from "ws";
 
 // service/live-page.ts
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs4 from "node:fs";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 var LIVE_PAGE_VERSION = 3;
-var extensionRoot = path3.resolve(path3.dirname(fileURLToPath(import.meta.url)), "..");
+var extensionRoot = path4.resolve(path4.dirname(fileURLToPath(import.meta.url)), "..");
 var assetCache = /* @__PURE__ */ new Map();
 function readAsset(relativePath) {
   const cached = assetCache.get(relativePath);
   if (cached !== void 0) return cached;
-  const full = path3.join(extensionRoot, relativePath);
-  const contents = fs3.readFileSync(full, "utf8");
+  const full = path4.join(extensionRoot, relativePath);
+  const contents = fs4.readFileSync(full, "utf8");
   assetCache.set(relativePath, contents);
   return contents;
 }
 function readLiveMarkup() {
-  return readAsset(path3.join("live", "index.html"));
+  return readAsset(path4.join("live", "index.html"));
 }
 function readLiveStyles() {
-  return readAsset(path3.join("live", "styles.css"));
+  return readAsset(path4.join("live", "styles.css"));
 }
 function readLiveScript() {
   try {
-    return readAsset(path3.join("live", "main.js"));
+    return readAsset(path4.join("live", "main.js"));
   } catch {
     throw new Error(
       "live/main.js is missing. Run `npm run build` to bundle the voice window client."
@@ -1517,7 +1726,7 @@ function readLiveScript() {
 }
 function readLiveWorklet() {
   try {
-    return readAsset(path3.join("live", "worklet.js"));
+    return readAsset(path4.join("live", "worklet.js"));
   } catch {
     throw new Error(
       "live/worklet.js is missing. Run `npm run build` to bundle the capture worklet."
@@ -1564,9 +1773,9 @@ function renderLivePage(options) {
 }
 
 // service/session-reader.ts
-import fs4 from "node:fs";
-import path4 from "node:path";
-import os2 from "node:os";
+import fs5 from "node:fs";
+import path5 from "node:path";
+import os3 from "node:os";
 import { DatabaseSync } from "node:sqlite";
 
 // shared/duration.ts
@@ -1623,15 +1832,15 @@ var SessionReader = class {
     this.dbPath = options?.dbPath || this.resolveDefaultDbPath();
   }
   resolveDefaultDbPath() {
-    if (process.env.OPENCODE_DB_PATH && fs4.existsSync(process.env.OPENCODE_DB_PATH)) {
+    if (process.env.OPENCODE_DB_PATH && fs5.existsSync(process.env.OPENCODE_DB_PATH)) {
       return process.env.OPENCODE_DB_PATH;
     }
     const candidates = [
       "/workspace/.local/share/opencode/opencode.db",
-      path4.join(os2.homedir(), ".local", "share", "opencode", "opencode.db")
+      path5.join(os3.homedir(), ".local", "share", "opencode", "opencode.db")
     ];
     for (const candidate of candidates) {
-      if (fs4.existsSync(candidate)) {
+      if (fs5.existsSync(candidate)) {
         return candidate;
       }
     }
@@ -1639,7 +1848,7 @@ var SessionReader = class {
   }
   getDb() {
     if (this.db) return this.db;
-    if (!this.dbPath || !fs4.existsSync(this.dbPath)) return null;
+    if (!this.dbPath || !fs5.existsSync(this.dbPath)) return null;
     try {
       this.db = new DatabaseSync(this.dbPath, { readOnly: true });
       return this.db;
@@ -1667,10 +1876,8 @@ var SessionReader = class {
           let role = "assistant";
           try {
             const parsedData = JSON.parse(m.data);
-            if (parsedData.role === "user" || parsedData.role === "assistant") {
-              role = parsedData.role;
-            }
-          } catch {
+          } catch (err) {
+            getLogger().debug("host.message_row_unparsed", { message: err?.message });
           }
           const partRows = db.prepare("SELECT data FROM part WHERE message_id = ? ORDER BY id ASC").all(m.id);
           if (Array.isArray(partRows)) {
@@ -1681,7 +1888,8 @@ var SessionReader = class {
                 if (parsedPart.type === "text" && typeof parsedPart.text === "string" && parsedPart.text.trim()) {
                   textParts.push(parsedPart.text);
                 }
-              } catch {
+              } catch (err) {
+                getLogger().debug("host.part_row_unparsed", { message: err?.message });
               }
             }
             if (textParts.length > 0) {
@@ -1721,214 +1929,13 @@ var SessionReader = class {
     if (this.db) {
       try {
         this.db.close();
-      } catch {
+      } catch (err) {
+        getLogger().debug("host.db_close_failed", { message: err?.message });
       }
       this.db = null;
     }
   }
 };
-
-// service/logger.ts
-import fs5 from "node:fs";
-import os3 from "node:os";
-import path5 from "node:path";
-var LOG_MAX_BYTES = 1024 * 1024;
-var LOG_MAX_FILES = 5;
-var LEVEL_ORDER = {
-  debug: 10,
-  info: 20,
-  warn: 30,
-  error: 40
-};
-var REDACTED_KEY = /(api[-_]?key|token|secret|password|authorization|bearer|cookie)/i;
-var TOKEN_METRIC_KEY = /(tokens?count|tokens?details|prompttokens|candidatestokens|thoughtstokens|totaltokens|inputtexttokens|inputaudiotokens|inputimagetokens|outputtexttokens|outputaudiotokens|savedtokens|tokensbefore|tokensafter)/i;
-var REDACTED = "[redacted]";
-var MEDIA_KEY = /^(pcmbase64|audiochunks?|data|audio)$/i;
-var MAX_STRING = 600;
-var MAX_ARRAY = 20;
-var MAX_DEPTH = 4;
-function sanitizeLogValue(value, depth = 0) {
-  if (value === null || value === void 0) return value;
-  if (typeof value === "string") {
-    return value.length > MAX_STRING ? `${value.slice(0, MAX_STRING)}...[+${value.length - MAX_STRING} chars]` : value;
-  }
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (typeof value === "bigint") return String(value);
-  if (typeof value === "function" || typeof value === "symbol") return void 0;
-  if (value instanceof Error) {
-    return { name: value.name, message: value.message, stack: value.stack?.split("\n").slice(0, 4).join("\n") };
-  }
-  if (depth >= MAX_DEPTH) return "[depth-limit]";
-  if (Array.isArray(value)) {
-    const head = value.slice(0, MAX_ARRAY).map((entry) => sanitizeLogValue(entry, depth + 1));
-    if (value.length > MAX_ARRAY) head.push(`[+${value.length - MAX_ARRAY} more]`);
-    return head;
-  }
-  if (typeof value === "object") {
-    const out = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (REDACTED_KEY.test(key) && !TOKEN_METRIC_KEY.test(key)) {
-        out[key] = REDACTED;
-        continue;
-      }
-      if (MEDIA_KEY.test(key)) {
-        if (typeof entry === "string") out[key] = `[${entry.length} b64 chars]`;
-        else if (Array.isArray(entry)) out[key] = `[${entry.length} chunks]`;
-        else out[key] = "[media]";
-        continue;
-      }
-      const cleaned = sanitizeLogValue(entry, depth + 1);
-      if (cleaned !== void 0) out[key] = cleaned;
-    }
-    return out;
-  }
-  return String(value);
-}
-var ChamberVoiceLogger = class {
-  dir;
-  file;
-  level;
-  maxBytes;
-  maxFiles;
-  now;
-  size = 0;
-  disabled = false;
-  constructor(options = {}) {
-    this.dir = options.dir ?? path5.join(resolveDataDir(), "logs", "chambervoice");
-    this.level = options.level ?? "info";
-    this.maxBytes = options.maxBytes ?? LOG_MAX_BYTES;
-    this.maxFiles = Math.max(1, options.maxFiles ?? LOG_MAX_FILES);
-    this.now = options.now ?? Date.now;
-    this.file = path5.join(this.dir, "chambervoice.log");
-    try {
-      fs5.mkdirSync(this.dir, { recursive: true });
-      this.size = fs5.existsSync(this.file) ? fs5.statSync(this.file).size : 0;
-    } catch {
-      this.disabled = true;
-    }
-  }
-  getFilePath() {
-    return this.file;
-  }
-  isEnabled() {
-    return !this.disabled;
-  }
-  setLevel(level) {
-    this.level = level;
-  }
-  /**
-   * Roll `chambervoice.log` to `.1`, `.1` to `.2`, and drop whatever falls off
-   * the end. Oldest is deleted first so the total footprint stays bounded at
-   * maxBytes * maxFiles no matter how long a call runs.
-   */
-  rotate() {
-    try {
-      const oldest = `${this.file}.${this.maxFiles - 1}`;
-      if (fs5.existsSync(oldest)) fs5.unlinkSync(oldest);
-      for (let index = this.maxFiles - 2; index >= 0; index--) {
-        const from = index === 0 ? this.file : `${this.file}.${index}`;
-        const to = `${this.file}.${index + 1}`;
-        if (fs5.existsSync(from)) fs5.renameSync(from, to);
-      }
-      this.size = 0;
-    } catch {
-    }
-  }
-  write(level, event, payload) {
-    if (this.disabled) return;
-    if (LEVEL_ORDER[level] < LEVEL_ORDER[this.level]) return;
-    let line;
-    try {
-      const record = {
-        ts: new Date(this.now()).toISOString(),
-        level,
-        event
-      };
-      if (payload && Object.keys(payload).length > 0) {
-        record.data = sanitizeLogValue(payload);
-      }
-      line = `${JSON.stringify(record)}
-`;
-    } catch {
-      line = `${JSON.stringify({ ts: new Date(this.now()).toISOString(), level, event, data: "[unserializable]" })}
-`;
-    }
-    const bytes = Buffer.byteLength(line);
-    if (this.size + bytes > this.maxBytes) this.rotate();
-    try {
-      fs5.appendFileSync(this.file, line);
-      this.size += bytes;
-    } catch {
-      this.disabled = true;
-    }
-  }
-  debug(event, payload) {
-    this.write("debug", event, payload);
-  }
-  info(event, payload) {
-    this.write("info", event, payload);
-  }
-  warn(event, payload) {
-    this.write("warn", event, payload);
-  }
-  error(event, payload) {
-    this.write("error", event, payload);
-  }
-  /** Files currently on disk, newest first. Used by the diagnostics endpoint. */
-  listFiles() {
-    if (this.disabled) return [];
-    try {
-      return fs5.readdirSync(this.dir).filter((name) => name.startsWith("chambervoice.log")).map((name) => {
-        let bytes = 0;
-        try {
-          bytes = fs5.statSync(path5.join(this.dir, name)).size;
-        } catch {
-          bytes = 0;
-        }
-        return { name, bytes };
-      }).sort((a, b) => a.name.localeCompare(b.name));
-    } catch {
-      return [];
-    }
-  }
-  /**
-   * Last `limit` lines across the rotation, oldest first.
-   *
-   * Reads the current file and walks back through older ones only while more
-   * lines are still needed, so asking for a handful never loads the full cap
-   * into memory.
-   */
-  tail(limit = 200) {
-    if (this.disabled) return [];
-    const lines = [];
-    for (let index = 0; index < this.maxFiles && lines.length < limit; index++) {
-      const target = index === 0 ? this.file : `${this.file}.${index}`;
-      try {
-        if (!fs5.existsSync(target)) continue;
-        const contents = fs5.readFileSync(target, "utf8").split("\n").filter(Boolean);
-        lines.unshift(...contents.slice(Math.max(0, contents.length - (limit - lines.length))));
-      } catch {
-      }
-    }
-    return lines.slice(-limit);
-  }
-};
-var shared = null;
-var isTestRun = () => (
-  // Set by the node:test runner in every child it spawns. The --test flag
-  // itself is not visible here: the runner executes each file as a plain
-  // child process, so checking argv for it silently never matches.
-  Boolean(process.env.NODE_TEST_CONTEXT) || process.env.NODE_ENV === "test" || process.env.CHAMBERVOICE_TEST === "1" || process.argv.some((arg) => arg === "--test") || (process.argv[1]?.endsWith(".test.js") ?? false)
-);
-function getLogger() {
-  if (!shared) {
-    shared = isTestRun() ? new ChamberVoiceLogger({ dir: path5.join(os3.tmpdir(), "chambervoice-test-logs") }) : new ChamberVoiceLogger();
-  }
-  return shared;
-}
-function setLogger(logger) {
-  shared = logger;
-}
 
 // service/host-client.ts
 import fs6 from "node:fs";
@@ -3524,7 +3531,8 @@ var ConversationCompactor = class {
       this.log.info("compaction.cancelled", { reason: "interrupted by user or alert" });
       try {
         this.inFlightController.abort();
-      } catch {
+      } catch (err) {
+        this.log.debug("compaction.abort_failed", { message: err?.message });
       }
       this.inFlightController = null;
     }
@@ -5201,7 +5209,8 @@ var ChamberVoiceServer = class {
             } else if (data.type === "proactiveAlert" && data.text) {
               this.geminiSession?.sendProactivePrompt(data.text);
             }
-          } catch {
+          } catch (err) {
+            this.log.debug("ws.message_unparsed", { message: err?.message });
           }
         });
       });
@@ -5433,15 +5442,18 @@ function reclaimStalePort(port) {
                   try {
                     process.kill(pid, "SIGKILL");
                   } catch {
+                    getLogger().debug("port.reclaim_sigkill_missed", { pid, port });
                   }
                 }, 200);
                 reclaimed = true;
               }
             }
-          } catch {
+          } catch (err) {
+            getLogger().debug("port.reclaim_proc_row_unread", { message: err?.message });
           }
         }
-      } catch {
+      } catch (outerErr) {
+        getLogger().debug("port.reclaim_scan_failed", { message: outerErr?.message });
       }
     }
     return reclaimed;
@@ -5746,7 +5758,8 @@ var ChamberVoiceLiveServer = class {
             if (other !== socket && (other.readyState === WebSocket3.OPEN || other.readyState === WebSocket3.CONNECTING)) {
               try {
                 other.close(1e3, "superseded by new voice connection");
-              } catch {
+              } catch (err) {
+                getLogger().warn("live.superseded_close_failed", { message: err?.message });
               }
             }
           }
@@ -5771,7 +5784,7 @@ var ChamberVoiceLiveServer = class {
           if (message.type === "heartbeat" || message.type === "ping") {
             try {
               socket.send(JSON.stringify({ type: "heartbeat" }));
-            } catch {
+            } catch (err) {
             }
             return;
           }

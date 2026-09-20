@@ -1746,7 +1746,11 @@ export class ChamberVoiceServer {
             } else if (data.type === 'proactiveAlert' && data.text) {
               this.geminiSession?.sendProactivePrompt(data.text);
             }
-          } catch {}
+          } catch (err) {
+            // A malformed browser message otherwise vanishes; the phone shows
+            // no reaction and there is nothing in the log to explain it.
+            this.log.debug('ws.message_unparsed', { message: (err as Error)?.message });
+          }
         });
       });
 

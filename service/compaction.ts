@@ -73,7 +73,9 @@ export class ConversationCompactor {
       this.log.info('compaction.cancelled', { reason: 'interrupted by user or alert' });
       try {
         this.inFlightController.abort();
-      } catch {}
+      } catch (err) {
+        this.log.debug('compaction.abort_failed', { message: (err as Error)?.message });
+      }
       this.inFlightController = null;
     }
   }

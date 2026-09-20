@@ -1235,7 +1235,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         try {
           source.stop();
           source.disconnect();
-        } catch {
+        } catch (err) {
+          console.debug("source stop failed (already stopped):", err?.message);
         }
       }
       this.activeSources = [];
@@ -1636,7 +1637,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
             document.execCommand("copy");
             document.body.removeChild(ta);
             onCopied();
-          } catch {
+          } catch (err) {
+            console.warn("copy fallback failed:", err?.message);
           }
         }
       });
@@ -1941,7 +1943,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           payload: { callId, output }
         })
       });
-    } catch {
+    } catch (err) {
+      console.error("tool_result dispatch failed:", err?.message);
     }
   }
   function updateSessionsUI(sessions) {
@@ -2069,9 +2072,11 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
             elTaskboardHint.textContent = "Enable voice queries for GitHub Task Board issues and to-dos";
           }
         }
-      } catch {
+      } catch (err) {
+        console.debug("taskboard settings read failed:", err?.message);
       }
-    } catch {
+    } catch (err) {
+      console.debug("taskboard settings load failed:", err?.message);
     }
   }
   elSettingThinking?.addEventListener("change", () => {
@@ -2171,7 +2176,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
             const bodyParsed = JSON.parse(res.body);
             if (bodyParsed.error) errDetail = bodyParsed.error;
           }
-        } catch {
+        } catch (err) {
+          console.debug("error response body unparsed:", err?.message);
         }
         throw new Error(errDetail);
       }
@@ -2272,7 +2278,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }
       return null;
     });
-  } catch {
+  } catch (err) {
+    console.error("host connect failed:", err?.message);
   }
   function renderMicMuted(muted2) {
     micMuted = muted2;
@@ -2346,7 +2353,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
             await navigator.clipboard.writeText(fullText);
             copied = true;
           }
-        } catch {
+        } catch (err) {
+          console.debug("clipboard write failed:", err?.message);
         }
       }
       if (copied) {

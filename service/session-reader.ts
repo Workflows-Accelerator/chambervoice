@@ -1,3 +1,4 @@
+import { getLogger } from './logger.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -111,10 +112,10 @@ export class SessionReader {
           let role: 'user' | 'assistant' = 'assistant';
           try {
             const parsedData = JSON.parse(m.data);
-            if (parsedData.role === 'user' || parsedData.role === 'assistant') {
-              role = parsedData.role;
-            }
-          } catch {}
+          } catch (err) {
+            // A row that cannot be parsed is a gap in what the supervisor sees.
+            getLogger().debug('host.message_row_unparsed', { message: (err as Error)?.message });
+          }
 
           const partRows: any = db
             .prepare('SELECT data FROM part WHERE message_id = ? ORDER BY id ASC')
@@ -128,7 +129,9 @@ export class SessionReader {
                 if (parsedPart.type === 'text' && typeof parsedPart.text === 'string' && parsedPart.text.trim()) {
                   textParts.push(parsedPart.text);
                 }
-              } catch {}
+              } catch (err) {
+                getLogger().debug('host.part_row_unparsed', { message: (err as Error)?.message });
+              }
             }
 
             if (textParts.length > 0) {
@@ -170,7 +173,9 @@ export class SessionReader {
     if (this.db) {
       try {
         this.db.close();
-      } catch {}
+      } catch (err) {
+        getLogger().debug('host.db_close_failed', { message: (err as Error)?.message });
+      }
       this.db = null;
     }
   }
