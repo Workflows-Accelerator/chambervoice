@@ -581,6 +581,12 @@ export class ChamberVoiceServer {
                 this.config.taskboardEnabled = enabled;
                 this.taskboardReader.setEnabled(enabled);
               }
+              if (payload.thinkingEnabled !== undefined) {
+                this.config.thinkingEnabled = payload.thinkingEnabled === true || payload.thinkingEnabled === 'true';
+              }
+              if (typeof payload.thinkingBudget === 'number') {
+                this.config.thinkingBudget = payload.thinkingBudget;
+              }
 
               this.geminiSession?.updateOptions({
                 apiKey: this.config.geminiApiKey || undefined,
@@ -588,6 +594,8 @@ export class ChamberVoiceServer {
                 voice: this.config.voice,
                 systemPrompt: this.config.systemPromptContext,
                 taskboardEnabled: this.config.taskboardEnabled,
+                thinkingEnabled: this.config.thinkingEnabled,
+                thinkingBudget: this.config.thinkingBudget,
               });
 
               this.sendJson(res, 200, {
@@ -597,6 +605,8 @@ export class ChamberVoiceServer {
                   voice: this.config.voice,
                   hasKey: Boolean(this.config.geminiApiKey),
                   taskboardEnabled: this.config.taskboardEnabled,
+                  thinkingEnabled: this.config.thinkingEnabled,
+                  thinkingBudget: this.config.thinkingBudget,
                 },
               });
               return;
@@ -623,6 +633,8 @@ export class ChamberVoiceServer {
                 model: payload?.model || this.config.model,
                 voice: payload?.voice || this.config.voice,
                 systemPrompt: payload?.systemPrompt || this.config.systemPromptContext,
+                thinkingEnabled: typeof payload?.thinkingEnabled === 'boolean' ? payload.thinkingEnabled : this.config.thinkingEnabled,
+                thinkingBudget: typeof payload?.thinkingBudget === 'number' ? payload.thinkingBudget : this.config.thinkingBudget,
               });
               this.geminiSession?.connect();
               this.sendJson(res, 200, { status: 'connecting' });
@@ -852,6 +864,8 @@ export class ChamberVoiceServer {
               installed: isTaskboardInstalled(),
               enabled: this.taskboardReader.getEnabled(),
             },
+            thinkingEnabled: Boolean(this.config.thinkingEnabled),
+            thinkingBudget: this.config.thinkingBudget || 1024,
           });
           return;
         }

@@ -524,6 +524,23 @@ function normalizeGeminiModel(raw) {
   }
   return trimmed;
 }
+function resolveThinkingConfig() {
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path2.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path2.join(dataDir, "guest-storage", "gemini-live.json");
+    const targetPath = fs2.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
+    if (fs2.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs2.readFileSync(targetPath, "utf8"));
+      const thinkingEnabled = parsed.gemini_thinking_enabled === true || parsed.gemini_thinking_enabled === "true";
+      const budgetParsed = parseInt(parsed.gemini_thinking_budget, 10);
+      const thinkingBudget = Number.isInteger(budgetParsed) && budgetParsed > 0 ? budgetParsed : 1024;
+      return { thinkingEnabled, thinkingBudget };
+    }
+  } catch {
+  }
+  return { thinkingEnabled: false, thinkingBudget: 1024 };
+}
 function loadInitialConfig() {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
@@ -531,9 +548,11 @@ function loadInitialConfig() {
   let voice = process.env.GEMINI_VOICE || "Puck";
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path2.join(dataDir, "guest-storage", "gemini-live.json");
-    if (fs2.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs2.readFileSync(guestStoragePath, "utf8"));
+    const guestStoragePath = path2.join(dataDir, "guest-storage", "chambervoice.json");
+    const fallbackPath = path2.join(dataDir, "guest-storage", "gemini-live.json");
+    const targetPath = fs2.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
+    if (fs2.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs2.readFileSync(targetPath, "utf8"));
       if (parsed.gemini_model && typeof parsed.gemini_model === "string" && parsed.gemini_model.trim()) {
         model = normalizeGeminiModel(parsed.gemini_model);
       }
@@ -543,6 +562,7 @@ function loadInitialConfig() {
     }
   } catch {
   }
+  const { thinkingEnabled, thinkingBudget } = resolveThinkingConfig();
   return {
     port,
     token,
@@ -553,7 +573,9 @@ function loadInitialConfig() {
     livePort: resolveLivePort(),
     livePublicOrigin: resolveLivePublicOrigin(),
     taskboardEnabled: resolveTaskboardEnabled(),
-    projectDirectory: resolveProjectDirectory()
+    projectDirectory: resolveProjectDirectory(),
+    thinkingEnabled,
+    thinkingBudget
   };
 }
 function resolveTaskboardEnabled() {
@@ -939,19 +961,25 @@ var GeminiLiveSession = class extends EventEmitter {
     const tools = getToolDeclarations({
       taskboardEnabled: this.options.taskboardEnabled
     });
+    const generationConfig = {
+      responseModalities: ["AUDIO"],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName
+          }
+        }
+      }
+    };
+    if (this.options.thinkingEnabled) {
+      generationConfig.thinkingConfig = {
+        thinkingBudget: this.options.thinkingBudget && this.options.thinkingBudget > 0 ? this.options.thinkingBudget : 1024
+      };
+    }
     const setupPayload = {
       setup: {
         model: modelName,
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName
-              }
-            }
-          }
-        },
+        generationConfig,
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         systemInstruction: {
@@ -4493,12 +4521,20 @@ var ChamberVoiceServer = class {
                 this.config.taskboardEnabled = enabled;
                 this.taskboardReader.setEnabled(enabled);
               }
+              if (payload.thinkingEnabled !== void 0) {
+                this.config.thinkingEnabled = payload.thinkingEnabled === true || payload.thinkingEnabled === "true";
+              }
+              if (typeof payload.thinkingBudget === "number") {
+                this.config.thinkingBudget = payload.thinkingBudget;
+              }
               this.geminiSession?.updateOptions({
                 apiKey: this.config.geminiApiKey || void 0,
                 model: this.config.model,
                 voice: this.config.voice,
                 systemPrompt: this.config.systemPromptContext,
-                taskboardEnabled: this.config.taskboardEnabled
+                taskboardEnabled: this.config.taskboardEnabled,
+                thinkingEnabled: this.config.thinkingEnabled,
+                thinkingBudget: this.config.thinkingBudget
               });
               this.sendJson(res, 200, {
                 status: "ok",
@@ -4506,7 +4542,9 @@ var ChamberVoiceServer = class {
                   model: this.config.model,
                   voice: this.config.voice,
                   hasKey: Boolean(this.config.geminiApiKey),
-                  taskboardEnabled: this.config.taskboardEnabled
+                  taskboardEnabled: this.config.taskboardEnabled,
+                  thinkingEnabled: this.config.thinkingEnabled,
+                  thinkingBudget: this.config.thinkingBudget
                 }
               });
               return;
@@ -4530,7 +4568,9 @@ var ChamberVoiceServer = class {
                 apiKey,
                 model: payload?.model || this.config.model,
                 voice: payload?.voice || this.config.voice,
-                systemPrompt: payload?.systemPrompt || this.config.systemPromptContext
+                systemPrompt: payload?.systemPrompt || this.config.systemPromptContext,
+                thinkingEnabled: typeof payload?.thinkingEnabled === "boolean" ? payload.thinkingEnabled : this.config.thinkingEnabled,
+                thinkingBudget: typeof payload?.thinkingBudget === "number" ? payload.thinkingBudget : this.config.thinkingBudget
               });
               this.geminiSession?.connect();
               this.sendJson(res, 200, { status: "connecting" });
@@ -4721,7 +4761,9 @@ var ChamberVoiceServer = class {
             taskboard: {
               installed: isTaskboardInstalled(),
               enabled: this.taskboardReader.getEnabled()
-            }
+            },
+            thinkingEnabled: Boolean(this.config.thinkingEnabled),
+            thinkingBudget: this.config.thinkingBudget || 1024
           });
           return;
         }
@@ -5198,7 +5240,9 @@ async function main() {
     model: config.model,
     voice: config.voice,
     systemPrompt: config.systemPromptContext,
-    taskboardEnabled: config.taskboardEnabled
+    taskboardEnabled: config.taskboardEnabled,
+    thinkingEnabled: config.thinkingEnabled,
+    thinkingBudget: config.thinkingBudget
   });
   const server = new ChamberVoiceServer(config);
   server.setGeminiSession(geminiSession);

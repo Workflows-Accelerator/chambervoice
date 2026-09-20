@@ -1636,6 +1636,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var elSettingVoice = document.getElementById("settingVoice");
   var elSettingTaskboard = document.getElementById("settingTaskboard");
   var elTaskboardHint = document.getElementById("taskboardHint");
+  var elSettingThinking = document.getElementById("settingThinking");
+  var elSettingThinkingBudget = document.getElementById("settingThinkingBudget");
+  var elGroupThinkingBudget = document.getElementById("groupThinkingBudget");
   var elBtnSaveSettings = document.getElementById("btnSaveSettings");
   var elSessionList = document.getElementById("sessionList");
   var elSessionCountBadge = document.getElementById("sessionCountBadge");
@@ -2176,6 +2179,17 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       if (typeof savedKey === "string") elSettingApiKey.value = savedKey;
       elSettingModel.value = typeof savedModel === "string" ? normalizeModel(savedModel) : "models/gemini-3.8-live";
       if (typeof savedVoice === "string") elSettingVoice.value = savedVoice;
+      const savedThinking = await host.storage.get("gemini_thinking_enabled");
+      const savedBudget = await host.storage.get("gemini_thinking_budget");
+      if (elSettingThinking) {
+        elSettingThinking.checked = savedThinking === true || savedThinking === "true";
+        if (elGroupThinkingBudget) {
+          elGroupThinkingBudget.style.display = elSettingThinking.checked ? "block" : "none";
+        }
+      }
+      if (elSettingThinkingBudget && savedBudget) {
+        elSettingThinkingBudget.value = String(savedBudget);
+      }
       try {
         const statusRes = await host.serviceRequest({ method: "GET", path: "/status" });
         const statusData = typeof statusRes.body === "string" ? JSON.parse(statusRes.body) : statusRes.body;
@@ -2203,6 +2217,11 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     } catch {
     }
   }
+  elSettingThinking?.addEventListener("change", () => {
+    if (elGroupThinkingBudget) {
+      elGroupThinkingBudget.style.display = elSettingThinking.checked ? "block" : "none";
+    }
+  });
   async function saveSettings() {
     const apiKey = elSettingApiKey.value.trim();
     const rawModel = elSettingModel.value.trim() || "models/gemini-3.8-live";
@@ -2210,20 +2229,34 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     elSettingModel.value = model;
     const voice = elSettingVoice.value;
     const taskboardEnabled = elSettingTaskboard ? elSettingTaskboard.checked : false;
+    const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
+    const thinkingBudget = elSettingThinkingBudget ? parseInt(elSettingThinkingBudget.value, 10) || 1024 : 1024;
     try {
       if (apiKey) await host.storage.set("gemini_api_key", apiKey);
       await host.storage.set("gemini_model", model);
       await host.storage.set("gemini_voice", voice);
       await host.storage.set("taskboard_enabled", taskboardEnabled);
+      await host.storage.set("gemini_thinking_enabled", thinkingEnabled);
+      await host.storage.set("gemini_thinking_budget", thinkingBudget);
       await host.serviceRequest({
         method: "POST",
         path: "/control",
         body: JSON.stringify({
           action: "config",
-          payload: { apiKey: apiKey || void 0, model, voice, taskboardEnabled }
+          payload: {
+            apiKey: apiKey || void 0,
+            model,
+            voice,
+            taskboardEnabled,
+            thinkingEnabled,
+            thinkingBudget
+          }
         })
       });
-      appendTranscript("tool", `[Settings] Saved configuration: ${model} (${voice}, TaskBoard: ${taskboardEnabled ? "on" : "off"})`);
+      appendTranscript(
+        "tool",
+        `[Settings] Saved configuration: ${model} (${voice}, TaskBoard: ${taskboardEnabled ? "on" : "off"}, Thinking: ${thinkingEnabled ? "on" : "off"})`
+      );
       updateActivity(`Model: ${model}`);
       elSettingsDrawer.classList.remove("open");
     } catch (err) {
@@ -2263,12 +2296,14 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       const apiKey = elSettingApiKey.value.trim() || void 0;
       const model = normalizeModel(elSettingModel.value.trim() || "models/gemini-3.8-live");
       const voice = elSettingVoice.value || void 0;
+      const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
+      const thinkingBudget = elSettingThinkingBudget ? parseInt(elSettingThinkingBudget.value, 10) || 1024 : 1024;
       const res = await host.serviceRequest({
         method: "POST",
         path: "/control",
         body: JSON.stringify({
           action: "connect",
-          payload: { apiKey, model, voice }
+          payload: { apiKey, model, voice, thinkingEnabled, thinkingBudget }
         })
       });
       if (res.status !== 200) {

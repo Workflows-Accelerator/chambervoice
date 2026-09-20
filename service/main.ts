@@ -13,6 +13,8 @@ async function main() {
     voice: config.voice,
     systemPrompt: config.systemPromptContext,
     taskboardEnabled: config.taskboardEnabled,
+    thinkingEnabled: config.thinkingEnabled,
+    thinkingBudget: config.thinkingBudget,
   });
 
   const server = new ChamberVoiceServer(config);

@@ -16,6 +16,10 @@ export interface ServiceConfig {
   livePublicOrigin: string | null;
   /** Whether the GitHub Task Board integration is active. */
   taskboardEnabled: boolean;
+  /** Whether extended thinking is enabled for Gemini Live. */
+  thinkingEnabled?: boolean;
+  /** Token budget for extended thinking (default 1024). */
+  thinkingBudget?: number;
   /**
    * Project directory the supervisor watches when no panel is attached.
    *
@@ -207,6 +211,23 @@ export function normalizeGeminiModel(raw?: string | null): string {
   return trimmed;
 }
 
+export function resolveThinkingConfig(): { thinkingEnabled: boolean; thinkingBudget: number } {
+  try {
+    const dataDir = resolveDataDir();
+    const guestStoragePath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
+    const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const targetPath = fs.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
+    if (fs.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      const thinkingEnabled = parsed.gemini_thinking_enabled === true || parsed.gemini_thinking_enabled === 'true';
+      const budgetParsed = parseInt(parsed.gemini_thinking_budget, 10);
+      const thinkingBudget = Number.isInteger(budgetParsed) && budgetParsed > 0 ? budgetParsed : 1024;
+      return { thinkingEnabled, thinkingBudget };
+    }
+  } catch {}
+  return { thinkingEnabled: false, thinkingBudget: 1024 };
+}
+
 export function loadInitialConfig(): ServiceConfig {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || '3333', 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || '';
@@ -215,9 +236,11 @@ export function loadInitialConfig(): ServiceConfig {
 
   try {
     const dataDir = resolveDataDir();
-    const guestStoragePath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
-    if (fs.existsSync(guestStoragePath)) {
-      const parsed = JSON.parse(fs.readFileSync(guestStoragePath, 'utf8'));
+    const guestStoragePath = path.join(dataDir, 'guest-storage', 'chambervoice.json');
+    const fallbackPath = path.join(dataDir, 'guest-storage', 'gemini-live.json');
+    const targetPath = fs.existsSync(guestStoragePath) ? guestStoragePath : fallbackPath;
+    if (fs.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
       if (parsed.gemini_model && typeof parsed.gemini_model === 'string' && parsed.gemini_model.trim()) {
         model = normalizeGeminiModel(parsed.gemini_model);
       }
@@ -226,6 +249,8 @@ export function loadInitialConfig(): ServiceConfig {
       }
     }
   } catch {}
+
+  const { thinkingEnabled, thinkingBudget } = resolveThinkingConfig();
 
   return {
     port,
@@ -238,6 +263,8 @@ export function loadInitialConfig(): ServiceConfig {
     livePublicOrigin: resolveLivePublicOrigin(),
     taskboardEnabled: resolveTaskboardEnabled(),
     projectDirectory: resolveProjectDirectory(),
+    thinkingEnabled,
+    thinkingBudget,
   };
 }
 

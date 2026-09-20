@@ -18,6 +18,8 @@ export interface GeminiLiveOptions {
   apiHost?: string;
   apiProtocol?: 'ws' | 'wss';
   taskboardEnabled?: boolean;
+  thinkingEnabled?: boolean;
+  thinkingBudget?: number;
 }
 
 export interface TranscriptEvent {
@@ -168,19 +170,27 @@ export class GeminiLiveSession extends EventEmitter {
       taskboardEnabled: this.options.taskboardEnabled,
     });
 
+    const generationConfig: Record<string, unknown> = {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName,
+          },
+        },
+      },
+    };
+
+    if (this.options.thinkingEnabled) {
+      generationConfig.thinkingConfig = {
+        thinkingBudget: this.options.thinkingBudget && this.options.thinkingBudget > 0 ? this.options.thinkingBudget : 1024,
+      };
+    }
+
     const setupPayload = {
       setup: {
         model: modelName,
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName,
-              },
-            },
-          },
-        },
+        generationConfig,
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         systemInstruction: {

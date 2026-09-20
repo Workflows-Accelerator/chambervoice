@@ -78,6 +78,30 @@ describe('Gemini Live Protocol & Framing', () => {
     session.disconnect();
   });
 
+  test('Setup handshake includes thinkingConfig when thinkingEnabled is true', async () => {
+    lastReceivedSetup = null;
+    const session = new GeminiLiveSession({
+      apiKey: 'test-key-mock',
+      model: 'models/gemini-3.8-flash-live',
+      voice: 'Puck',
+      apiHost: `127.0.0.1:${mockPort}`,
+      thinkingEnabled: true,
+      thinkingBudget: 2048,
+    });
+
+    session.connect();
+
+    for (let i = 0; i < 20; i++) {
+      if (lastReceivedSetup) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(lastReceivedSetup, 'Setup message should have been received');
+    assert.deepEqual(lastReceivedSetup.generationConfig?.thinkingConfig, { thinkingBudget: 2048 });
+
+    session.disconnect();
+  });
+
   test('sendRealtimeAudio frames 16kHz PCM chunks correctly', async () => {
     const session = new GeminiLiveSession({
       apiKey: 'test-key-mock',

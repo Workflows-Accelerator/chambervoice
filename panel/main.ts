@@ -82,6 +82,9 @@ const elSettingModel = document.getElementById('settingModel') as HTMLInputEleme
 const elSettingVoice = document.getElementById('settingVoice') as HTMLSelectElement;
 const elSettingTaskboard = document.getElementById('settingTaskboard') as HTMLInputElement | null;
 const elTaskboardHint = document.getElementById('taskboardHint') as HTMLSpanElement | null;
+const elSettingThinking = document.getElementById('settingThinking') as HTMLInputElement | null;
+const elSettingThinkingBudget = document.getElementById('settingThinkingBudget') as HTMLInputElement | null;
+const elGroupThinkingBudget = document.getElementById('groupThinkingBudget') as HTMLDivElement | null;
 const elBtnSaveSettings = document.getElementById('btnSaveSettings') as HTMLButtonElement;
 const elSessionList = document.getElementById('sessionList') as HTMLDivElement;
 const elSessionCountBadge = document.getElementById('sessionCountBadge') as HTMLSpanElement;
@@ -757,6 +760,18 @@ async function loadSavedSettings() {
     elSettingModel.value = typeof savedModel === 'string' ? normalizeModel(savedModel) : 'models/gemini-3.8-live';
     if (typeof savedVoice === 'string') elSettingVoice.value = savedVoice;
 
+    const savedThinking = await host.storage.get('gemini_thinking_enabled');
+    const savedBudget = await host.storage.get('gemini_thinking_budget');
+    if (elSettingThinking) {
+      elSettingThinking.checked = savedThinking === true || savedThinking === 'true';
+      if (elGroupThinkingBudget) {
+        elGroupThinkingBudget.style.display = elSettingThinking.checked ? 'block' : 'none';
+      }
+    }
+    if (elSettingThinkingBudget && savedBudget) {
+      elSettingThinkingBudget.value = String(savedBudget);
+    }
+
     try {
       const statusRes = await host.serviceRequest({ method: 'GET', path: '/status' });
       const statusData = typeof statusRes.body === 'string' ? JSON.parse(statusRes.body) : statusRes.body;
@@ -784,6 +799,12 @@ async function loadSavedSettings() {
   } catch {}
 }
 
+elSettingThinking?.addEventListener('change', () => {
+  if (elGroupThinkingBudget) {
+    elGroupThinkingBudget.style.display = elSettingThinking.checked ? 'block' : 'none';
+  }
+});
+
 async function saveSettings() {
   const apiKey = elSettingApiKey.value.trim();
   const rawModel = elSettingModel.value.trim() || 'models/gemini-3.8-live';
@@ -791,23 +812,37 @@ async function saveSettings() {
   elSettingModel.value = model;
   const voice = elSettingVoice.value;
   const taskboardEnabled = elSettingTaskboard ? elSettingTaskboard.checked : false;
+  const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
+  const thinkingBudget = elSettingThinkingBudget ? parseInt(elSettingThinkingBudget.value, 10) || 1024 : 1024;
 
   try {
     if (apiKey) await host.storage.set('gemini_api_key', apiKey);
     await host.storage.set('gemini_model', model);
     await host.storage.set('gemini_voice', voice);
     await host.storage.set('taskboard_enabled', taskboardEnabled);
+    await host.storage.set('gemini_thinking_enabled', thinkingEnabled);
+    await host.storage.set('gemini_thinking_budget', thinkingBudget);
 
     await host.serviceRequest({
       method: 'POST',
       path: '/control',
       body: JSON.stringify({
         action: 'config',
-        payload: { apiKey: apiKey || undefined, model, voice, taskboardEnabled },
+        payload: {
+          apiKey: apiKey || undefined,
+          model,
+          voice,
+          taskboardEnabled,
+          thinkingEnabled,
+          thinkingBudget,
+        },
       }),
     });
 
-    appendTranscript('tool', `[Settings] Saved configuration: ${model} (${voice}, TaskBoard: ${taskboardEnabled ? 'on' : 'off'})`);
+    appendTranscript(
+      'tool',
+      `[Settings] Saved configuration: ${model} (${voice}, TaskBoard: ${taskboardEnabled ? 'on' : 'off'}, Thinking: ${thinkingEnabled ? 'on' : 'off'})`,
+    );
     updateActivity(`Model: ${model}`);
     elSettingsDrawer.classList.remove('open');
   } catch (err: any) {
@@ -859,13 +894,15 @@ async function toggleConnection() {
     const apiKey = elSettingApiKey.value.trim() || undefined;
     const model = normalizeModel(elSettingModel.value.trim() || 'models/gemini-3.8-live');
     const voice = elSettingVoice.value || undefined;
+    const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
+    const thinkingBudget = elSettingThinkingBudget ? parseInt(elSettingThinkingBudget.value, 10) || 1024 : 1024;
 
     const res = await host.serviceRequest({
       method: 'POST',
       path: '/control',
       body: JSON.stringify({
         action: 'connect',
-        payload: { apiKey, model, voice },
+        payload: { apiKey, model, voice, thinkingEnabled, thinkingBudget },
       }),
     });
 
