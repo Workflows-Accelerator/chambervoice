@@ -73,6 +73,26 @@ describe('ChamberVoice logger', () => {
     assert.ok(!fs.readFileSync(logger.getFilePath(), 'utf8').includes('AIzaSyREAL'));
   });
 
+  test('does not redact token metrics such as promptTokens or tokenCount', () => {
+    const logger = new ChamberVoiceLogger({ dir });
+    logger.info('usage.report', {
+      promptTokens: 4500,
+      candidatesTokens: 250,
+      totalTokens: 4750,
+      savedTokens: 1200,
+      promptTokenCount: 4500,
+      candidatesTokenCount: 250,
+    });
+
+    const [record] = readLines(logger.getFilePath());
+    assert.equal(record.data.promptTokens, 4500);
+    assert.equal(record.data.candidatesTokens, 250);
+    assert.equal(record.data.totalTokens, 4750);
+    assert.equal(record.data.savedTokens, 1200);
+    assert.equal(record.data.promptTokenCount, 4500);
+    assert.equal(record.data.candidatesTokenCount, 250);
+  });
+
   /**
    * Raw PCM would exhaust the retention budget within one call while telling
    * us nothing a byte count does not.

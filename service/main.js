@@ -5130,6 +5130,7 @@ var LEVEL_ORDER = {
   error: 40
 };
 var REDACTED_KEY = /(api[-_]?key|token|secret|password|authorization|bearer|cookie)/i;
+var TOKEN_METRIC_KEY = /(tokens?count|tokens?details|prompttokens|candidatestokens|thoughtstokens|totaltokens|inputtexttokens|inputaudiotokens|inputimagetokens|outputtexttokens|outputaudiotokens|savedtokens|tokensbefore|tokensafter)/i;
 var REDACTED = "[redacted]";
 var MEDIA_KEY = /^(pcmbase64|audiochunks?|data|audio)$/i;
 var MAX_STRING = 600;
@@ -5155,7 +5156,7 @@ function sanitizeLogValue(value, depth = 0) {
   if (typeof value === "object") {
     const out = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (REDACTED_KEY.test(key)) {
+      if (REDACTED_KEY.test(key) && !TOKEN_METRIC_KEY.test(key)) {
         out[key] = REDACTED;
         continue;
       }

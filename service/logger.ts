@@ -43,6 +43,9 @@ const LEVEL_ORDER: Record<LogLevel, number> = {
  */
 const REDACTED_KEY = /(api[-_]?key|token|secret|password|authorization|bearer|cookie)/i;
 
+/** Keys for LLM token metrics that must NOT be redacted. */
+const TOKEN_METRIC_KEY = /(tokens?count|tokens?details|prompttokens|candidatestokens|thoughtstokens|totaltokens|inputtexttokens|inputaudiotokens|inputimagetokens|outputtexttokens|outputaudiotokens|savedtokens|tokensbefore|tokensafter)/i;
+
 /** Marker written in place of a redacted value. */
 export const REDACTED = '[redacted]';
 
@@ -92,7 +95,7 @@ export function sanitizeLogValue(value: unknown, depth = 0): unknown {
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (REDACTED_KEY.test(key)) {
+      if (REDACTED_KEY.test(key) && !TOKEN_METRIC_KEY.test(key)) {
         out[key] = REDACTED;
         continue;
       }
