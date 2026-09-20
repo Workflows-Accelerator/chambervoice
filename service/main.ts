@@ -153,7 +153,7 @@ export { buildStartSessionRequest } from '../shared/session-request.js';
 export { formatTranscriptForClipboard } from '../shared/transcript-export.js';
 export { TaskboardReader, isTaskboardInstalled, buildLiveSystemPrompt, TASKBOARD_TOOL_DECLARATION, getToolDeclarations } from './taskboard.js';
 export { TOOL_DECLARATIONS } from './tools.js';
-export * from './cost.js';
+export { ConversationCompactor, CompactionOptions, CompactionResult } from './compaction.js';
 export * from './cost.js';
 
 // If executed directly, run the server

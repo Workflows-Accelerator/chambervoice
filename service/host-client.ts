@@ -284,7 +284,7 @@ export class HostClient {
   public async request<T = any>(
     method: string,
     routePath: string,
-    options: { body?: unknown; directory?: string | null } = {},
+    options: { body?: unknown; directory?: string | null; signal?: AbortSignal } = {},
   ): Promise<T> {
     const send = async (cookie: string): Promise<Response> => {
       const headers: Record<string, string> = { Cookie: cookie, Accept: 'application/json' };
@@ -295,6 +295,7 @@ export class HostClient {
         method,
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: options.signal,
       });
     };
 
@@ -915,5 +916,58 @@ export class HostClient {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Generate text using OpenChamber's background small-model service.
+   * Resolves dynamically via settings/config, falling back to 9router/intern or session model.
+   */
+  public async generateSmallModelText(options: {
+    prompt: string;
+    system?: string;
+    maxOutputTokens?: number;
+    model?: string;
+    directory?: string | null;
+    signal?: AbortSignal;
+  }): Promise<{ text: string; providerID?: string; modelID?: string }> {
+    const { prompt, system, maxOutputTokens, model, directory, signal } = options;
+    const body: Record<string, unknown> = {
+      prompt,
+      system,
+      maxOutputTokens: maxOutputTokens || 1024,
+    };
+    if (model) {
+      body.model = model;
+    }
+    if (directory) {
+      body.directory = directory;
+    }
+
+    try {
+      const res = await this.request<any>('POST', '/api/small-model/generate', {
+        body,
+        directory,
+        signal,
+      });
+      if (res && typeof res.text === 'string') {
+        return { text: res.text, providerID: res.providerID, modelID: res.modelID };
+      }
+    } catch (err: any) {
+      if (signal?.aborted) throw err;
+      // If dynamic resolution found no model (e.g. 404/422), fallback to explicit 9router/intern
+      if (!body.model) {
+        body.model = '9router/intern';
+        const fallbackRes = await this.request<any>('POST', '/api/small-model/generate', {
+          body,
+          directory,
+          signal,
+        });
+        if (fallbackRes && typeof fallbackRes.text === 'string') {
+          return { text: fallbackRes.text, providerID: fallbackRes.providerID, modelID: fallbackRes.modelID };
+        }
+      }
+      throw err;
+    }
+    throw new HostClientError('Small model generation returned empty text', 'BAD_RESPONSE');
   }
 }

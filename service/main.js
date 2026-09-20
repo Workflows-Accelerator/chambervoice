@@ -5136,7 +5136,8 @@ var HostClient = class {
       return this.fetchImpl(`${this.origin}${routePath}`, {
         method,
         headers,
-        body: options.body === void 0 ? void 0 : JSON.stringify(options.body)
+        body: options.body === void 0 ? void 0 : JSON.stringify(options.body),
+        signal: options.signal
       });
     };
     let response = await send(await this.getCookie());
@@ -5627,6 +5628,49 @@ var HostClient = class {
     } catch {
       return false;
     }
+  }
+  /**
+   * Generate text using OpenChamber's background small-model service.
+   * Resolves dynamically via settings/config, falling back to 9router/intern or session model.
+   */
+  async generateSmallModelText(options) {
+    const { prompt, system, maxOutputTokens, model, directory, signal } = options;
+    const body = {
+      prompt,
+      system,
+      maxOutputTokens: maxOutputTokens || 1024
+    };
+    if (model) {
+      body.model = model;
+    }
+    if (directory) {
+      body.directory = directory;
+    }
+    try {
+      const res = await this.request("POST", "/api/small-model/generate", {
+        body,
+        directory,
+        signal
+      });
+      if (res && typeof res.text === "string") {
+        return { text: res.text, providerID: res.providerID, modelID: res.modelID };
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (!body.model) {
+        body.model = "9router/intern";
+        const fallbackRes = await this.request("POST", "/api/small-model/generate", {
+          body,
+          directory,
+          signal
+        });
+        if (fallbackRes && typeof fallbackRes.text === "string") {
+          return { text: fallbackRes.text, providerID: fallbackRes.providerID, modelID: fallbackRes.modelID };
+        }
+      }
+      throw err;
+    }
+    throw new HostClientError("Small model generation returned empty text", "BAD_RESPONSE");
   }
 };
 
@@ -8351,6 +8395,189 @@ function formatTranscriptForClipboard(messages) {
   }).join("\n\n");
 }
 
+// service/compaction.ts
+var ConversationCompactor = class {
+  hostClient;
+  minTurns;
+  minTokens;
+  verbatimTurns;
+  inFlightController = null;
+  activeSummary = null;
+  lastCompactedIndex = 0;
+  log = getLogger();
+  constructor(hostClient, options = {}) {
+    this.hostClient = hostClient;
+    this.minTurns = options.minTurns ?? 8;
+    this.minTokens = options.minTokens ?? 3e3;
+    this.verbatimTurns = options.verbatimTurns ?? 6;
+  }
+  /**
+   * Estimate token count of text or transcript entries (~4 characters per token heuristic).
+   */
+  estimateTokens(entries, extraText = "") {
+    let charCount = extraText.length;
+    for (const e of entries) {
+      charCount += (e.text || "").length + 15;
+    }
+    return Math.ceil(charCount / 4);
+  }
+  /**
+   * Evaluates whether the accumulated entries exceed the minimum turns AND token threshold.
+   */
+  shouldCompact(entries) {
+    const conversational = entries.filter((e) => e.role === "user" || e.role === "model");
+    if (conversational.length < this.minTurns) {
+      return false;
+    }
+    const estimatedTokens = this.estimateTokens(entries, this.activeSummary || "");
+    return estimatedTokens >= this.minTokens;
+  }
+  /**
+   * Immediately abort any in-flight background compaction if user speaks or an alert arrives.
+   */
+  cancelInFlight() {
+    if (this.inFlightController) {
+      this.log.info("compaction.cancelled", { reason: "interrupted by user or alert" });
+      try {
+        this.inFlightController.abort();
+      } catch {
+      }
+      this.inFlightController = null;
+    }
+  }
+  isCompacting() {
+    return this.inFlightController !== null;
+  }
+  getActiveSummary() {
+    return this.activeSummary;
+  }
+  setActiveSummary(summary) {
+    this.activeSummary = summary;
+  }
+  getLastCompactedIndex() {
+    return this.lastCompactedIndex;
+  }
+  reset() {
+    this.cancelInFlight();
+    this.activeSummary = null;
+    this.lastCompactedIndex = 0;
+  }
+  /**
+   * Run background compaction on transcript entries using dynamic small-model resolution.
+   */
+  async compact(entries, options = {}) {
+    if (!options.force && !this.shouldCompact(entries)) {
+      const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
+      return {
+        compacted: false,
+        summary: this.activeSummary || void 0,
+        verbatimEntries: entries,
+        compactedCount: 0,
+        tokensBefore: currentTokens,
+        tokensAfter: currentTokens,
+        savedTokens: 0
+      };
+    }
+    this.cancelInFlight();
+    const controller = new AbortController();
+    this.inFlightController = controller;
+    try {
+      const totalEntries = entries.length;
+      const cutoff = Math.max(0, totalEntries - this.verbatimTurns);
+      const toCompact = entries.slice(0, cutoff);
+      const verbatim = entries.slice(cutoff);
+      if (toCompact.length === 0) {
+        const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
+        return {
+          compacted: false,
+          summary: this.activeSummary || void 0,
+          verbatimEntries: entries,
+          compactedCount: 0,
+          tokensBefore: currentTokens,
+          tokensAfter: currentTokens,
+          savedTokens: 0
+        };
+      }
+      const tokensBefore = this.estimateTokens(entries, this.activeSummary || "");
+      let conversationText = "";
+      if (this.activeSummary) {
+        conversationText += `Previous Context Summary:
+${this.activeSummary}
+
+`;
+      }
+      conversationText += `Recent Conversation Turns to Compact:
+`;
+      for (const e of toCompact) {
+        const prefix = e.role === "user" ? "User" : e.role === "model" ? "Voice Supervisor" : "Tool";
+        conversationText += `${prefix}: ${e.text}
+`;
+      }
+      const prompt = `Condense the following conversation history into a dense, structured context summary (under 250 words) for a voice coding assistant.
+Preserve:
+1. The active user goal, project, and worktree branches discussed.
+2. Technical decisions made, instructions given, and agent session outcomes.
+3. Any unresolved questions, blockers, or pending next steps.
+Omit filler, greetings, and conversational banter.
+
+${conversationText}`;
+      const system = "You are an expert technical assistant. Output only a dense, bulleted summary of technical conversation state.";
+      const result = await this.hostClient.generateSmallModelText({
+        prompt,
+        system,
+        maxOutputTokens: 500,
+        directory: options.directory,
+        signal: controller.signal
+      });
+      if (controller.signal.aborted) {
+        throw new Error("Compaction aborted");
+      }
+      this.activeSummary = result.text.trim();
+      this.lastCompactedIndex = cutoff;
+      const tokensAfter = this.estimateTokens(verbatim, this.activeSummary);
+      const savedTokens = Math.max(0, tokensBefore - tokensAfter);
+      this.log.info("compaction.completed", {
+        provider: result.providerID,
+        model: result.modelID,
+        compactedEntries: toCompact.length,
+        verbatimEntries: verbatim.length,
+        tokensBefore,
+        tokensAfter,
+        savedTokens
+      });
+      return {
+        compacted: true,
+        summary: this.activeSummary,
+        verbatimEntries: verbatim,
+        compactedCount: toCompact.length,
+        tokensBefore,
+        tokensAfter,
+        savedTokens
+      };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === "AbortError" || err?.message?.includes("aborted")) {
+        this.log.debug("compaction.aborted");
+      } else {
+        this.log.warn("compaction.failed", { error: err?.message || String(err) });
+      }
+      const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
+      return {
+        compacted: false,
+        summary: this.activeSummary || void 0,
+        verbatimEntries: entries,
+        compactedCount: 0,
+        tokensBefore: currentTokens,
+        tokensAfter: currentTokens,
+        savedTokens: 0
+      };
+    } finally {
+      if (this.inFlightController === controller) {
+        this.inFlightController = null;
+      }
+    }
+  }
+};
+
 // service/main.ts
 async function main() {
   const config = loadInitialConfig();
@@ -8428,6 +8655,7 @@ export {
   ChamberVoiceLiveServer,
   ChamberVoiceLogger,
   ChamberVoiceServer,
+  ConversationCompactor,
   DEFAULT_LIVE_PORT,
   DEFAULT_MODEL_PRICING,
   GeminiLiveSession,
