@@ -40,6 +40,7 @@ const escapeJs = (value: string): string =>
 export interface LivePageOptions {
   token: string;
   wsPath?: string;
+  needsAuth?: boolean;
 }
 
 /**
@@ -64,6 +65,8 @@ export function renderWebManifest(): string {
     name: 'ChamberVoice Live',
     short_name: 'ChamberVoice',
     description: 'Voice supervisor for OpenChamber coding agents',
+    start_url: '/live',
+    scope: '/live',
     display: 'standalone',
     orientation: 'portrait',
     background_color: '#0b0f17',
@@ -164,11 +167,112 @@ export function renderLivePage(options: LivePageOptions): string {
     flex-shrink: 0;
   }
 
+  .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
   .brand {
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.02em;
     color: var(--txt-muted);
+  }
+
+  .project-select {
+    background: var(--surf-muted);
+    color: var(--txt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-family: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    max-width: 140px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    outline: none;
+  }
+  .project-select:focus { border-color: var(--prim); }
+
+  .tb-link-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surf-muted);
+    border: 1px solid var(--border);
+    color: var(--txt-muted);
+    text-decoration: none;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color 120ms ease, border-color 120ms ease;
+  }
+  .tb-link-btn:hover { color: var(--txt); border-color: var(--prim); }
+  .btn-close { background: none; border-color: var(--border-subtle); }
+
+  .btn-reconnect {
+    margin-top: 14px;
+    padding: 9px 20px;
+    border-radius: 999px;
+    background: var(--prim);
+    color: #fff;
+    border: none;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(59,130,246,0.35);
+    transition: transform 120ms ease, opacity 120ms ease;
+  }
+  .btn-reconnect:active { transform: scale(0.96); }
+
+  .auth-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(11, 15, 23, 0.88);
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    padding: 20px;
+  }
+  .auth-card {
+    background: var(--surf);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 24px;
+    max-width: 340px;
+    width: 100%;
+    text-align: center;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+  }
+  .auth-title { font-size: 17px; font-weight: 700; color: var(--txt); }
+  .auth-desc { font-size: 13px; color: var(--txt-muted); margin: 6px 0 16px; }
+  .auth-input {
+    width: 100%;
+    background: var(--surf-muted);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: var(--txt);
+    font-size: 14px;
+    outline: none;
+    margin-bottom: 12px;
+    box-sizing: border-box;
+  }
+  .auth-input:focus { border-color: var(--prim); }
+  .auth-error { color: var(--err); font-size: 12px; margin-bottom: 10px; }
+  .btn-auth {
+    width: 100%;
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--prim);
+    color: #fff;
+    border: none;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
   }
 
   .pill {
@@ -539,12 +643,21 @@ export function renderLivePage(options: LivePageOptions): string {
 
 <div class="main-col">
   <header class="topbar">
-    <span class="brand">ChamberVoice</span>
-    <div class="pill" id="statusPill">
-      <span class="dot"></span>
-      <span id="statusText">Starting</span>
+    <div class="topbar-left">
+      <span class="brand">ChamberVoice</span>
+      <select id="projectSelect" class="project-select" aria-label="Select Project">
+        <option value="">Current Project</option>
+      </select>
     </div>
-    <span class="cost" id="cost"></span>
+    <div class="topbar-right">
+      <a id="linkTaskboard" class="tb-link-btn" title="Open Task Board" href="/#taskboard" target="_blank">Tasks</a>
+      <button id="btnCloseWindow" class="tb-link-btn btn-close" type="button" title="Close Window" style="display:none;">Close</button>
+      <div class="pill" id="statusPill">
+        <span class="dot"></span>
+        <span id="statusText">Starting</span>
+      </div>
+      <span class="cost" id="cost"></span>
+    </div>
   </header>
 
   <main class="stage">
@@ -556,6 +669,7 @@ export function renderLivePage(options: LivePageOptions): string {
       <div class="stage-text">
         <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
         <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
+        <button id="btnReconnect" class="btn-reconnect" type="button" style="display:none;">Start Voice Session</button>
       </div>
     </div>
 
@@ -616,6 +730,18 @@ export function renderLivePage(options: LivePageOptions): string {
 
 <div class="notice" id="notice"></div>
 
+<div id="authModal" class="auth-modal" style="display:none;">
+  <div class="auth-card">
+    <div class="auth-title">Unlock ChamberVoice</div>
+    <p class="auth-desc">Enter your OpenChamber password to connect</p>
+    <form id="authForm" onsubmit="return false;">
+      <input type="password" id="authPassword" class="auth-input" placeholder="Password" autocomplete="current-password" required />
+      <div id="authError" class="auth-error" style="display:none;"></div>
+      <button type="submit" id="btnAuthSubmit" class="btn-auth">Connect</button>
+    </form>
+  </div>
+</div>
+
 <script>${renderOrbScript()}</script>
 <script>${renderAudioScript()}</script>
 <script>
@@ -624,6 +750,7 @@ export function renderLivePage(options: LivePageOptions): string {
 
   var TOKEN = '${token}';
   var WS_PATH = '${wsPath}';
+  var NEEDS_AUTH = ${options.needsAuth ? 'true' : 'false'};
 
   var statusPill = document.getElementById('statusPill');
   var statusText = document.getElementById('statusText');
@@ -641,6 +768,25 @@ export function renderLivePage(options: LivePageOptions): string {
   var sheet = document.getElementById('sheet');
   var scrim = document.getElementById('scrim');
   var noticeEl = document.getElementById('notice');
+
+  var projectSelect = document.getElementById('projectSelect');
+  var btnReconnect = document.getElementById('btnReconnect');
+  var btnCloseWindow = document.getElementById('btnCloseWindow');
+  var authModal = document.getElementById('authModal');
+  var authPassword = document.getElementById('authPassword');
+  var authError = document.getElementById('authError');
+  var btnAuthSubmit = document.getElementById('btnAuthSubmit');
+
+  var isDesktopWindow = Boolean(window.opener || (window.innerWidth > 800 && !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)));
+  if (isDesktopWindow && btnCloseWindow) {
+    btnCloseWindow.style.display = 'inline-flex';
+  }
+  if (btnCloseWindow) {
+    btnCloseWindow.addEventListener('click', function () {
+      try { window.close(); } catch (e) {}
+      setStage('Window closed', 'You can safely close this browser tab');
+    });
+  }
 
   var ws = null;
   var muted = false;
@@ -946,11 +1092,147 @@ export function renderLivePage(options: LivePageOptions): string {
     stopLabel.style.visibility = 'hidden';
   }
 
+  function showReconnect(reason) {
+    if (btnReconnect) {
+      btnReconnect.style.display = 'inline-block';
+      btnReconnect.textContent = 'Reconnect Voice';
+    }
+    setStage('Call ended', reason || 'Tap Reconnect to start again');
+  }
+
   function endCall(reason) {
     teardown();
     setStatus('', 'Call ended');
-    setStage('Call ended', reason || 'You can close this window');
-    setTimeout(function () { try { window.close(); } catch (e) {} }, 900);
+    showReconnect(reason);
+    if (isDesktopWindow) {
+      setTimeout(function () { try { window.close(); } catch (e) {} }, 1200);
+    }
+  }
+
+  function loadProjects(token) {
+    fetch('/live/projects' + (token ? '?token=' + encodeURIComponent(token) : ''))
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (data && Array.isArray(data.projects) && projectSelect) {
+          projectSelect.innerHTML = '<option value="">Current Project</option>';
+          for (var i = 0; i < data.projects.length; i++) {
+            var p = data.projects[i];
+            var opt = document.createElement('option');
+            opt.value = p.id;
+            opt.textContent = p.label;
+            projectSelect.appendChild(opt);
+          }
+        }
+      }).catch(function () {});
+  }
+
+  if (projectSelect) {
+    projectSelect.addEventListener('change', function () {
+      var projectId = projectSelect.value;
+      if (!projectId) return;
+      notify('Switching project...');
+      fetch('/live/session/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: projectId, token: TOKEN })
+      }).then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (data && data.token) {
+            TOKEN = data.token;
+            reconnectCall();
+          }
+        }).catch(function (err) {
+          notify('Project switch failed: ' + err.message, 'err');
+        });
+    });
+  }
+
+  if (btnReconnect) {
+    btnReconnect.addEventListener('click', function () {
+      btnReconnect.style.display = 'none';
+      reconnectCall();
+    });
+  }
+
+  function reconnectCall() {
+    var savedAuth = localStorage.getItem('chambervoice_password');
+    fetch('/live/session/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: TOKEN || undefined,
+        password: savedAuth || undefined,
+        projectId: projectSelect ? projectSelect.value || undefined : undefined
+      })
+    }).then(function (res) {
+      if (res.status === 401) {
+        showAuthModal();
+        throw new Error('Authentication required');
+      }
+      return res.json();
+    }).then(function (data) {
+      if (data && data.token) {
+        TOKEN = data.token;
+        stopped = false;
+        audio.start().then(function () {
+          openSocket();
+        }).catch(function (err) {
+          setStatus('error', 'Microphone error');
+          setStage('Microphone error', err.message);
+        });
+      }
+    }).catch(function (err) {
+      if (err.message !== 'Authentication required') {
+        notify('Failed to reconnect: ' + err.message, 'err');
+        showReconnect('Connection failed');
+      }
+    });
+  }
+
+  function showAuthModal() {
+    if (authModal) {
+      authModal.style.display = 'flex';
+      if (authPassword) {
+        authPassword.value = '';
+        authPassword.focus();
+      }
+      if (authError) authError.style.display = 'none';
+    }
+  }
+
+  if (btnAuthSubmit) {
+    btnAuthSubmit.addEventListener('click', function (e) {
+      e.preventDefault();
+      var pwd = authPassword ? authPassword.value : '';
+      if (!pwd) return;
+      btnAuthSubmit.disabled = true;
+      if (authError) authError.style.display = 'none';
+
+      fetch('/live/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd })
+      }).then(function (res) {
+        btnAuthSubmit.disabled = false;
+        if (!res.ok) throw new Error('Incorrect password');
+        return res.json();
+      }).then(function (data) {
+        localStorage.setItem('chambervoice_password', pwd);
+        if (authModal) authModal.style.display = 'none';
+        TOKEN = data.token;
+        if (data.projects) loadProjects(TOKEN);
+        stopped = false;
+        audio.start().then(function () {
+          openSocket();
+        });
+      }).catch(function (err) {
+        btnAuthSubmit.disabled = false;
+        if (authError) {
+          authError.textContent = err.message || 'Incorrect password';
+          authError.style.display = 'block';
+        }
+      });
+    });
   }
 
   btnMute.addEventListener('click', function () {
@@ -981,22 +1263,47 @@ export function renderLivePage(options: LivePageOptions): string {
     teardown();
   });
 
-  audio.start().then(function () {
-    openSocket();
-  }).catch(function (err) {
-    var name = (err && err.name) || (err && err.message) || 'Error';
-    orb.setStatus('paused');
-    setStatus('error', 'Blocked');
-    if (name === 'NotAllowedError') {
-      setStage('Microphone blocked', 'Allow microphone access, then reload this page');
-    } else if (name === 'NotFoundError') {
-      setStage('No microphone', 'This device has no microphone available');
-    } else if (name === 'NO_MEDIA_DEVICES') {
-      setStage('Microphone unavailable', 'This browser exposes no microphone on this page');
+  if (NEEDS_AUTH || !TOKEN) {
+    var stored = localStorage.getItem('chambervoice_password');
+    if (stored) {
+      fetch('/live/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: stored })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('Auth failed');
+        return r.json();
+      }).then(function (d) {
+        if (d && d.ok && d.token) {
+          TOKEN = d.token;
+          loadProjects(TOKEN);
+          audio.start().then(function () { openSocket(); });
+        } else {
+          showAuthModal();
+        }
+      }).catch(function () { showAuthModal(); });
     } else {
-      setStage('Microphone unavailable', (err && err.message) || name);
+      showAuthModal();
     }
-  });
+  } else {
+    loadProjects(TOKEN);
+    audio.start().then(function () {
+      openSocket();
+    }).catch(function (err) {
+      var name = (err && err.name) || (err && err.message) || 'Error';
+      orb.setStatus('paused');
+      setStatus('error', 'Blocked');
+      if (name === 'NotAllowedError') {
+        setStage('Microphone blocked', 'Allow microphone access, then reload this page');
+      } else if (name === 'NotFoundError') {
+        setStage('No microphone', 'This device has no microphone available');
+      } else if (name === 'NO_MEDIA_DEVICES') {
+        setStage('Microphone unavailable', 'This browser exposes no microphone on this page');
+      } else {
+        setStage('Microphone unavailable', (err && err.message) || name);
+      }
+    });
+  }
 })();
 </script>
 </body>

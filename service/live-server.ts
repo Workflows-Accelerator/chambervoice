@@ -32,6 +32,14 @@ export interface LiveServerOptions {
   /** Snapshot sent to a voice window as soon as it connects. */
   buildHello?: () => Record<string, unknown>;
   tokens?: LiveSessionTokens;
+  /** Verify password against host credentials or secret. */
+  verifyPassword?: (password: string) => Promise<boolean> | boolean;
+  /** List configured projects for PWA project selector. */
+  listProjects?: () => Promise<Array<{ id: string; label: string; path: string }>>;
+  /** Called when a user switches projects from PWA. */
+  onSelectProject?: (projectId: string) => Promise<{ ok: boolean; error?: string } | void>;
+  /** Called when PWA requests a voice session start/reconnect. */
+  onStartCall?: (projectId?: string) => Promise<{ ok: boolean; token?: string; error?: string } | void>;
 }
 
 const PAGE_PATH = '/live';
@@ -150,7 +158,28 @@ export class ChamberVoiceLiveServer {
     this.options.onLinkChange?.(next);
   }
 
-  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private readJsonBody(req: http.IncomingMessage): Promise<any> {
+    return new Promise((resolve, reject) => {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += chunk;
+        if (raw.length > 1_000_000) {
+          req.destroy();
+          reject(new Error('Payload too large'));
+        }
+      });
+      req.on('end', () => {
+        try {
+          resolve(raw ? JSON.parse(raw) : {});
+        } catch (err) {
+          reject(err);
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url || '/', 'http://localhost');
 
     if (url.pathname === '/health' && req.method === 'GET') {
@@ -160,27 +189,109 @@ export class ChamberVoiceLiveServer {
       return;
     }
 
+    if (url.pathname === '/live/auth' && req.method === 'POST') {
+      try {
+        const body = await this.readJsonBody(req);
+        const password = typeof body?.password === 'string' ? body.password : '';
+        const valid = await this.options.verifyPassword?.(password);
+        if (!valid) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Invalid password' }));
+          return;
+        }
+
+        const entry = this.tokens.mint();
+        const projects = (await this.options.listProjects?.()) ?? [];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, token: entry.token, expiresAt: entry.expiresAt, projects }));
+        return;
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Bad request' }));
+        return;
+      }
+    }
+
+    if (url.pathname === '/live/projects' && req.method === 'GET') {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : (url.searchParams.get('token') || '');
+      const authOk = token ? this.tokens.verify(token).ok : false;
+      if (!authOk) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        return;
+      }
+
+      const projects = (await this.options.listProjects?.()) ?? [];
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, projects }));
+      return;
+    }
+
+    if (url.pathname === '/live/session/start' && req.method === 'POST') {
+      try {
+        const body = await this.readJsonBody(req);
+        const authHeader = req.headers.authorization || '';
+        const token = authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : (body?.token || '');
+        let authOk = token ? this.tokens.verify(token).ok : false;
+
+        if (!authOk && typeof body?.password === 'string') {
+          authOk = Boolean(await this.options.verifyPassword?.(body.password));
+        }
+
+        if (!authOk) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+          return;
+        }
+
+        if (body?.projectId && typeof body.projectId === 'string') {
+          await this.options.onSelectProject?.(body.projectId);
+        }
+
+        await this.options.onStartCall?.(body?.projectId);
+        const entry = this.tokens.mint();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, token: entry.token, expiresAt: entry.expiresAt }));
+        return;
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Bad request' }));
+        return;
+      }
+    }
+
     if (url.pathname !== PAGE_PATH || req.method !== 'GET') {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not found');
       return;
     }
 
-    const result = this.tokens.redeem(url.searchParams.get('token') || '');
+    const token = url.searchParams.get('token') || '';
+    const result = this.tokens.redeem(token);
     if (!result.ok) {
-      const message =
-        result.reason === 'already-redeemed'
-          ? 'This voice link was already opened. Start a new voice session from the panel.'
-          : result.reason === 'expired'
-            ? 'This voice link expired. Start a new voice session from the panel.'
-            : 'Invalid voice link.';
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end(message);
+      const html = renderLivePage({
+        token: '',
+        wsPath: WS_PATH,
+        needsAuth: true,
+      });
+      res.writeHead(403, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:;",
+      });
+      res.end(html);
       return;
     }
 
     const html = renderLivePage({
-      token: url.searchParams.get('token') || '',
+      token,
       wsPath: WS_PATH,
     });
 
@@ -191,7 +302,7 @@ export class ChamberVoiceLiveServer {
       'Referrer-Policy': 'no-referrer',
       // This page must keep a real origin to hold the microphone permission,
       // so it carries no sandbox directive. It loads no third-party code.
-      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:",
+      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:;",
     });
     res.end(html);
   }

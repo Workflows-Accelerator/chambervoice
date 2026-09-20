@@ -8,7 +8,7 @@ import { TOOL_DECLARATIONS } from './tools.js';
 import { SessionReader, formatDurationHuman, formatRunningSince, formatLastActive } from './session-reader.js';
 import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
 import { getLogger } from './logger.js';
-import { HostClient } from './host-client.js';
+import { HostClient, resolveHostPassword, resolveHostOrigin } from './host-client.js';
 import { ToolExecutor } from './tool-executor.js';
 import { renderRosterForPrompt, RosterEntry } from './roster.js';
 
@@ -48,6 +48,7 @@ export class ChamberVoiceServer {
    * phone-only call still has a directory to work from.
    */
   private activeDirectory: string | null = null;
+  private activeProjectId: string | null = null;
 
   /**
    * When each pending tool call was dispatched, keyed by call id.
@@ -144,6 +145,42 @@ export class ChamberVoiceServer {
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
       cost: this.latestCost || this.geminiSession?.getCost() || null,
     };
+  }
+
+  public async verifyHostPassword(password: string): Promise<boolean> {
+    const expected = resolveHostPassword();
+    if (expected && password === expected) return true;
+    try {
+      const probe = new HostClient({ origin: resolveHostOrigin(), password });
+      await probe.getSessionActivity();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async listProjects(): Promise<Array<{ id: string; label: string; path: string }>> {
+    return this.hostClient.listProjects();
+  }
+
+  public async selectProject(projectId: string): Promise<{ ok: boolean; error?: string }> {
+    const projects = await this.hostClient.listProjects();
+    const match = projects.find((p) => p.id === projectId);
+    if (!match) return { ok: false, error: 'Project not found' };
+    this.activeProjectId = match.id;
+    this.activeDirectory = match.path;
+    this.pushSessionsToLive();
+    return { ok: true };
+  }
+
+  public async startCallFromLive(projectId?: string): Promise<{ ok: boolean; token?: string; error?: string }> {
+    if (projectId) {
+      await this.selectProject(projectId);
+    }
+    if (!this.geminiSession?.getConnected()) {
+      this.geminiSession?.connect();
+    }
+    return { ok: true };
   }
 
   /** Names of the tools the voice agent can act on, for display. */

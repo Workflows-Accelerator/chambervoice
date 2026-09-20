@@ -29,6 +29,10 @@ async function main() {
     onLinkChange: (linked) => server.handleLiveLinkChange(linked),
     onControl: (action, payload) => server.handleLiveControl(action, payload),
     buildHello: () => server.buildLiveHello(),
+    verifyPassword: async (pwd) => server.verifyHostPassword(pwd),
+    listProjects: async () => server.listProjects(),
+    onSelectProject: async (projectId) => server.selectProject(projectId),
+    onStartCall: async (projectId) => server.startCallFromLive(projectId),
   });
   server.setLiveServer(liveServer);
 
