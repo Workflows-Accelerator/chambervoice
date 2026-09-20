@@ -4774,6 +4774,264 @@ var ChamberVoiceServer = class {
     });
     res.end(text);
   }
+  /**
+   * One request to POST /control: every action the panel can issue.
+   *
+   * Extracted verbatim from start(), where it had grown to ~290 lines nested
+   * inside the route table. start() reads as a route table again and this
+   * action list is greppable next to its siblings.
+   */
+  async handleControlRequest(req, res) {
+    try {
+      const bodyStr = await this.parseBody(req);
+      const body = JSON.parse(bodyStr);
+      const { action, payload } = body;
+      if (action === "config") {
+        if (payload.apiKey) {
+          this.config.geminiApiKey = payload.apiKey.trim();
+        }
+        if (payload.model) {
+          this.config.model = normalizeGeminiModel(payload.model);
+        }
+        if (payload.voice) {
+          this.config.voice = payload.voice.trim();
+        }
+        if (payload.systemPromptContext) {
+          this.config.systemPromptContext = payload.systemPromptContext;
+        }
+        if (payload.taskboardEnabled !== void 0) {
+          const enabled = Boolean(payload.taskboardEnabled);
+          this.config.taskboardEnabled = enabled;
+          this.taskboardReader.setEnabled(enabled);
+        }
+        if (payload.thinkingEnabled !== void 0) {
+          this.config.thinkingEnabled = payload.thinkingEnabled === true || payload.thinkingEnabled === "true";
+        }
+        if (typeof payload.thinkingBudget === "number") {
+          this.config.thinkingBudget = payload.thinkingBudget;
+        }
+        this.geminiSession?.updateOptions({
+          apiKey: this.config.geminiApiKey || void 0,
+          model: this.config.model,
+          voice: this.config.voice,
+          systemPrompt: this.config.systemPromptContext,
+          taskboardEnabled: this.config.taskboardEnabled,
+          thinkingEnabled: this.config.thinkingEnabled,
+          thinkingBudget: this.config.thinkingBudget
+        });
+        this.sendJson(res, 200, {
+          status: "ok",
+          config: {
+            model: this.config.model,
+            voice: this.config.voice,
+            hasKey: Boolean(this.config.geminiApiKey),
+            taskboardEnabled: this.config.taskboardEnabled,
+            thinkingEnabled: this.config.thinkingEnabled,
+            thinkingBudget: this.config.thinkingBudget
+          }
+        });
+        return;
+      }
+      if (action === "interrupt") {
+        this.pendingAudioChunks = [];
+        this.sendJson(res, 200, { status: "interrupted" });
+        return;
+      }
+      if (action === "connect") {
+        const apiKey = payload?.apiKey || this.config.geminiApiKey || resolveGeminiApiKey();
+        if (!apiKey) {
+          this.sendJson(res, 400, { error: "No Gemini API key available." });
+          return;
+        }
+        this.config.geminiApiKey = apiKey;
+        this.geminiSession?.resetUsage();
+        this.latestUsage = null;
+        this.latestCost = null;
+        this.callStartedAt = Date.now();
+        this.totalStandbySavedSeconds = 0;
+        this.standbyStartedAt = 0;
+        this.geminiSession?.updateOptions({
+          apiKey,
+          model: payload?.model || this.config.model,
+          voice: payload?.voice || this.config.voice,
+          systemPrompt: payload?.systemPrompt || this.config.systemPromptContext,
+          thinkingEnabled: typeof payload?.thinkingEnabled === "boolean" ? payload.thinkingEnabled : this.config.thinkingEnabled,
+          thinkingBudget: typeof payload?.thinkingBudget === "number" ? payload.thinkingBudget : this.config.thinkingBudget
+        });
+        this.geminiSession?.connect();
+        this.sendJson(res, 200, { status: "connecting" });
+        return;
+      }
+      if (action === "disconnect") {
+        this.geminiSession?.disconnect();
+        this.pendingAudioChunks = [];
+        this.pendingToolCalls = [];
+        this.callStartedAt = 0;
+        this.totalStandbySavedSeconds = 0;
+        this.standbyStartedAt = 0;
+        this.broadcastWs({ type: "interrupted" });
+        this.liveServer?.endCall();
+        this.notifyPollers();
+        this.sendJson(res, 200, { status: "disconnected" });
+        return;
+      }
+      if (action === "live_session") {
+        if (!this.liveServer || !this.liveServer.isListening()) {
+          this.sendJson(res, 503, {
+            error: `The voice listener is not holding port ${this.config.livePort}.`,
+            reason: "listener-down",
+            livePort: this.config.livePort
+          });
+          return;
+        }
+        if (!this.config.livePublicOrigin) {
+          this.sendJson(res, 409, {
+            error: "No public voice origin is configured.",
+            reason: "no-origin",
+            livePort: this.config.livePort
+          });
+          return;
+        }
+        const minted = this.liveServer.mintSessionPath();
+        this.log.info("voice.linkMinted", {
+          origin: this.config.livePublicOrigin,
+          expiresAt: minted.expiresAt,
+          geminiConnected: this.geminiSession?.getConnected() ?? false,
+          rosterSize: this.latestSessions.length
+        });
+        this.sendJson(res, 200, {
+          status: "ok",
+          url: `${this.config.livePublicOrigin}${minted.path}`,
+          expiresAt: minted.expiresAt
+        });
+        return;
+      }
+      if (action === "live_end") {
+        this.liveServer?.revokeSessions();
+        this.sendJson(res, 200, { status: "ok" });
+        return;
+      }
+      if (action === "tool_result") {
+        const { callId, output } = payload;
+        const started = callId ? this.toolCallStarts.get(callId) : void 0;
+        if (callId) this.toolCallStarts.delete(callId);
+        if (callId && this.geminiSession) {
+          this.geminiSession.sendToolResponse(callId, output || {});
+        }
+        if (started?.name) {
+          const durationMs = started ? Date.now() - started.startedAt : 0;
+          const errorMsg = output?.error;
+          const statusMsg = output?.message || output?.status;
+          const resultText = errorMsg ? `[Error] ${started.name} error: ${errorMsg} (${durationMs}ms)` : `[Tool] ${started.name} done${statusMsg ? `: ${statusMsg}` : ""} (${durationMs}ms)`;
+          const doneNow = Date.now();
+          this.pendingTranscripts.push({ role: "tool", text: resultText, timestamp: doneNow });
+          this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
+          this.broadcastWs({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
+          this.liveServer?.broadcast({ type: "toolCallEnd", callId, name: started.name });
+        }
+        this.log.info("tool.completed", {
+          callId,
+          name: started?.name ?? "unknown",
+          executor: "panel",
+          durationMs: started ? Date.now() - started.startedAt : null,
+          failed: Boolean(output?.error),
+          error: output?.error,
+          // A result arriving with no recorded dispatch means the panel
+          // answered a call this process never queued (a reconnect, or a
+          // second panel), which would otherwise look like a normal reply.
+          orphaned: !started,
+          delivered: Boolean(this.geminiSession)
+        });
+        this.sendJson(res, 200, { status: "ok" });
+        return;
+      }
+      if (action === "session_snapshot") {
+        if (typeof payload?.directory === "string" && payload.directory.trim()) {
+          const next = payload.directory.trim();
+          if (next !== this.activeDirectory) {
+            this.log.info("directory.changed", { from: this.activeDirectory, to: next, source: "panel" });
+            this.activeDirectory = next;
+          }
+        }
+        if (Array.isArray(payload?.sessions)) {
+          this.log.debug("roster.updated", {
+            source: "panel",
+            count: payload.sessions.length,
+            previousCount: this.latestSessions.length
+          });
+          this.latestSessions = payload.sessions;
+          this.pushSessionsToLive();
+          this.checkSessionTransitions(payload.sessions);
+        }
+        this.sendJson(res, 200, { status: "ok", sessionCount: this.latestSessions.length });
+        return;
+      }
+      if (action === "get_session_details") {
+        const sessionId = payload?.sessionId;
+        if (!sessionId) {
+          this.sendJson(res, 400, { error: "sessionId is required" });
+          return;
+        }
+        const details = this.sessionReader.getSessionDetails(sessionId);
+        if (details) {
+          this.sendJson(res, 200, { status: "ok", details });
+          return;
+        }
+        const memSession = this.latestSessions.find((s) => s.id === sessionId);
+        if (memSession) {
+          const now = Date.now();
+          const runningMs = memSession.createdAt ? Math.max(0, now - memSession.createdAt) : null;
+          const idleMs = memSession.updatedAt ? Math.max(0, now - memSession.updatedAt) : null;
+          this.sendJson(res, 200, {
+            status: "ok",
+            details: {
+              id: memSession.id,
+              title: memSession.title || memSession.id,
+              activity: memSession.activity,
+              worktree: memSession.worktree,
+              directory: memSession.directory,
+              runningDuration: formatDurationHuman(runningMs),
+              idleDuration: formatDurationHuman(idleMs),
+              runningSince: formatRunningSince(runningMs),
+              lastActive: formatLastActive(idleMs),
+              runningDurationMs: runningMs ?? 0,
+              idleDurationMs: idleMs ?? 0,
+              messageCount: 0,
+              outcome: memSession.outcome || null,
+              lastMessage: null
+            }
+          });
+          return;
+        }
+        this.sendJson(res, 404, { error: `Session not found: ${sessionId}` });
+        return;
+      }
+      if (action === "get_taskboard_tasks") {
+        const result = await this.taskboardReader.getTasks(payload?.status);
+        this.sendJson(res, 200, { status: "ok", ...result });
+        return;
+      }
+      if (action === "get_taskboard_status") {
+        this.sendJson(res, 200, {
+          status: "ok",
+          installed: isTaskboardInstalled(),
+          enabled: this.taskboardReader.getEnabled()
+        });
+        return;
+      }
+      if (action === "prompt" || action === "proactive_alert") {
+        const alertText = payload?.text;
+        if (alertText && this.geminiSession) {
+          this.geminiSession.sendProactivePrompt(alertText);
+        }
+        this.sendJson(res, 200, { status: "ok", sent: Boolean(alertText) });
+        return;
+      }
+      this.sendJson(res, 400, { error: `Unknown control action: ${action}` });
+    } catch (err) {
+      this.sendJson(res, 400, { error: err.message || "Invalid control payload" });
+    }
+  }
   start() {
     return new Promise((resolve, reject) => {
       this.httpServer = http.createServer(async (req, res) => {
@@ -4868,255 +5126,7 @@ var ChamberVoiceServer = class {
           return;
         }
         if (pathname === "/control" && req.method === "POST") {
-          try {
-            const bodyStr = await this.parseBody(req);
-            const body = JSON.parse(bodyStr);
-            const { action, payload } = body;
-            if (action === "config") {
-              if (payload.apiKey) {
-                this.config.geminiApiKey = payload.apiKey.trim();
-              }
-              if (payload.model) {
-                this.config.model = normalizeGeminiModel(payload.model);
-              }
-              if (payload.voice) {
-                this.config.voice = payload.voice.trim();
-              }
-              if (payload.systemPromptContext) {
-                this.config.systemPromptContext = payload.systemPromptContext;
-              }
-              if (payload.taskboardEnabled !== void 0) {
-                const enabled = Boolean(payload.taskboardEnabled);
-                this.config.taskboardEnabled = enabled;
-                this.taskboardReader.setEnabled(enabled);
-              }
-              if (payload.thinkingEnabled !== void 0) {
-                this.config.thinkingEnabled = payload.thinkingEnabled === true || payload.thinkingEnabled === "true";
-              }
-              if (typeof payload.thinkingBudget === "number") {
-                this.config.thinkingBudget = payload.thinkingBudget;
-              }
-              this.geminiSession?.updateOptions({
-                apiKey: this.config.geminiApiKey || void 0,
-                model: this.config.model,
-                voice: this.config.voice,
-                systemPrompt: this.config.systemPromptContext,
-                taskboardEnabled: this.config.taskboardEnabled,
-                thinkingEnabled: this.config.thinkingEnabled,
-                thinkingBudget: this.config.thinkingBudget
-              });
-              this.sendJson(res, 200, {
-                status: "ok",
-                config: {
-                  model: this.config.model,
-                  voice: this.config.voice,
-                  hasKey: Boolean(this.config.geminiApiKey),
-                  taskboardEnabled: this.config.taskboardEnabled,
-                  thinkingEnabled: this.config.thinkingEnabled,
-                  thinkingBudget: this.config.thinkingBudget
-                }
-              });
-              return;
-            }
-            if (action === "interrupt") {
-              this.pendingAudioChunks = [];
-              this.sendJson(res, 200, { status: "interrupted" });
-              return;
-            }
-            if (action === "connect") {
-              const apiKey = payload?.apiKey || this.config.geminiApiKey || resolveGeminiApiKey();
-              if (!apiKey) {
-                this.sendJson(res, 400, { error: "No Gemini API key available." });
-                return;
-              }
-              this.config.geminiApiKey = apiKey;
-              this.geminiSession?.resetUsage();
-              this.latestUsage = null;
-              this.latestCost = null;
-              this.callStartedAt = Date.now();
-              this.totalStandbySavedSeconds = 0;
-              this.standbyStartedAt = 0;
-              this.geminiSession?.updateOptions({
-                apiKey,
-                model: payload?.model || this.config.model,
-                voice: payload?.voice || this.config.voice,
-                systemPrompt: payload?.systemPrompt || this.config.systemPromptContext,
-                thinkingEnabled: typeof payload?.thinkingEnabled === "boolean" ? payload.thinkingEnabled : this.config.thinkingEnabled,
-                thinkingBudget: typeof payload?.thinkingBudget === "number" ? payload.thinkingBudget : this.config.thinkingBudget
-              });
-              this.geminiSession?.connect();
-              this.sendJson(res, 200, { status: "connecting" });
-              return;
-            }
-            if (action === "disconnect") {
-              this.geminiSession?.disconnect();
-              this.pendingAudioChunks = [];
-              this.pendingToolCalls = [];
-              this.callStartedAt = 0;
-              this.totalStandbySavedSeconds = 0;
-              this.standbyStartedAt = 0;
-              this.broadcastWs({ type: "interrupted" });
-              this.liveServer?.endCall();
-              this.notifyPollers();
-              this.sendJson(res, 200, { status: "disconnected" });
-              return;
-            }
-            if (action === "live_session") {
-              if (!this.liveServer || !this.liveServer.isListening()) {
-                this.sendJson(res, 503, {
-                  error: `The voice listener is not holding port ${this.config.livePort}.`,
-                  reason: "listener-down",
-                  livePort: this.config.livePort
-                });
-                return;
-              }
-              if (!this.config.livePublicOrigin) {
-                this.sendJson(res, 409, {
-                  error: "No public voice origin is configured.",
-                  reason: "no-origin",
-                  livePort: this.config.livePort
-                });
-                return;
-              }
-              const minted = this.liveServer.mintSessionPath();
-              this.log.info("voice.linkMinted", {
-                origin: this.config.livePublicOrigin,
-                expiresAt: minted.expiresAt,
-                geminiConnected: this.geminiSession?.getConnected() ?? false,
-                rosterSize: this.latestSessions.length
-              });
-              this.sendJson(res, 200, {
-                status: "ok",
-                url: `${this.config.livePublicOrigin}${minted.path}`,
-                expiresAt: minted.expiresAt
-              });
-              return;
-            }
-            if (action === "live_end") {
-              this.liveServer?.revokeSessions();
-              this.sendJson(res, 200, { status: "ok" });
-              return;
-            }
-            if (action === "tool_result") {
-              const { callId, output } = payload;
-              const started = callId ? this.toolCallStarts.get(callId) : void 0;
-              if (callId) this.toolCallStarts.delete(callId);
-              if (callId && this.geminiSession) {
-                this.geminiSession.sendToolResponse(callId, output || {});
-              }
-              if (started?.name) {
-                const durationMs = started ? Date.now() - started.startedAt : 0;
-                const errorMsg = output?.error;
-                const statusMsg = output?.message || output?.status;
-                const resultText = errorMsg ? `[Error] ${started.name} error: ${errorMsg} (${durationMs}ms)` : `[Tool] ${started.name} done${statusMsg ? `: ${statusMsg}` : ""} (${durationMs}ms)`;
-                const doneNow = Date.now();
-                this.pendingTranscripts.push({ role: "tool", text: resultText, timestamp: doneNow });
-                this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
-                this.broadcastWs({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
-                this.liveServer?.broadcast({ type: "toolCallEnd", callId, name: started.name });
-              }
-              this.log.info("tool.completed", {
-                callId,
-                name: started?.name ?? "unknown",
-                executor: "panel",
-                durationMs: started ? Date.now() - started.startedAt : null,
-                failed: Boolean(output?.error),
-                error: output?.error,
-                // A result arriving with no recorded dispatch means the panel
-                // answered a call this process never queued (a reconnect, or a
-                // second panel), which would otherwise look like a normal reply.
-                orphaned: !started,
-                delivered: Boolean(this.geminiSession)
-              });
-              this.sendJson(res, 200, { status: "ok" });
-              return;
-            }
-            if (action === "session_snapshot") {
-              if (typeof payload?.directory === "string" && payload.directory.trim()) {
-                const next = payload.directory.trim();
-                if (next !== this.activeDirectory) {
-                  this.log.info("directory.changed", { from: this.activeDirectory, to: next, source: "panel" });
-                  this.activeDirectory = next;
-                }
-              }
-              if (Array.isArray(payload?.sessions)) {
-                this.log.debug("roster.updated", {
-                  source: "panel",
-                  count: payload.sessions.length,
-                  previousCount: this.latestSessions.length
-                });
-                this.latestSessions = payload.sessions;
-                this.pushSessionsToLive();
-                this.checkSessionTransitions(payload.sessions);
-              }
-              this.sendJson(res, 200, { status: "ok", sessionCount: this.latestSessions.length });
-              return;
-            }
-            if (action === "get_session_details") {
-              const sessionId = payload?.sessionId;
-              if (!sessionId) {
-                this.sendJson(res, 400, { error: "sessionId is required" });
-                return;
-              }
-              const details = this.sessionReader.getSessionDetails(sessionId);
-              if (details) {
-                this.sendJson(res, 200, { status: "ok", details });
-                return;
-              }
-              const memSession = this.latestSessions.find((s) => s.id === sessionId);
-              if (memSession) {
-                const now = Date.now();
-                const runningMs = memSession.createdAt ? Math.max(0, now - memSession.createdAt) : null;
-                const idleMs = memSession.updatedAt ? Math.max(0, now - memSession.updatedAt) : null;
-                this.sendJson(res, 200, {
-                  status: "ok",
-                  details: {
-                    id: memSession.id,
-                    title: memSession.title || memSession.id,
-                    activity: memSession.activity,
-                    worktree: memSession.worktree,
-                    directory: memSession.directory,
-                    runningDuration: formatDurationHuman(runningMs),
-                    idleDuration: formatDurationHuman(idleMs),
-                    runningSince: formatRunningSince(runningMs),
-                    lastActive: formatLastActive(idleMs),
-                    runningDurationMs: runningMs ?? 0,
-                    idleDurationMs: idleMs ?? 0,
-                    messageCount: 0,
-                    outcome: memSession.outcome || null,
-                    lastMessage: null
-                  }
-                });
-                return;
-              }
-              this.sendJson(res, 404, { error: `Session not found: ${sessionId}` });
-              return;
-            }
-            if (action === "get_taskboard_tasks") {
-              const result = await this.taskboardReader.getTasks(payload?.status);
-              this.sendJson(res, 200, { status: "ok", ...result });
-              return;
-            }
-            if (action === "get_taskboard_status") {
-              this.sendJson(res, 200, {
-                status: "ok",
-                installed: isTaskboardInstalled(),
-                enabled: this.taskboardReader.getEnabled()
-              });
-              return;
-            }
-            if (action === "prompt" || action === "proactive_alert") {
-              const alertText = payload?.text;
-              if (alertText && this.geminiSession) {
-                this.geminiSession.sendProactivePrompt(alertText);
-              }
-              this.sendJson(res, 200, { status: "ok", sent: Boolean(alertText) });
-              return;
-            }
-            this.sendJson(res, 400, { error: `Unknown control action: ${action}` });
-          } catch (err) {
-            this.sendJson(res, 400, { error: err.message || "Invalid control payload" });
-          }
+          await this.handleControlRequest(req, res);
           return;
         }
         if (pathname === "/logs" && req.method === "GET") {
