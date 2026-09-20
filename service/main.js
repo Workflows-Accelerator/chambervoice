@@ -320,7 +320,7 @@ var TOOL_DECLARATIONS = [
   },
   {
     name: "get_pending_question",
-    description: "Reads the question an agent session is blocked on, including every choice and its description. Call this whenever a session is waiting-question before telling the user to open OpenChamber.",
+    description: 'Reads the question an agent session is blocked on, including every choice, its description, and whether custom text input ("Type your own answer") is supported. Call this whenever a session is waiting-question before telling the user to open OpenChamber.',
     parameters: {
       type: "object",
       properties: {
@@ -334,7 +334,7 @@ var TOOL_DECLARATIONS = [
   },
   {
     name: "answer_session_question",
-    description: "Submits the user's chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order.",
+    description: `Submits the user's chosen answer or custom text to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order. Each answer can be an option label or custom text input ("Type your own answer").`,
     parameters: {
       type: "object",
       properties: {
@@ -344,14 +344,14 @@ var TOOL_DECLARATIONS = [
         },
         answer: {
           type: "string",
-          description: "The user's chosen option label, or their own answer when the question allows one (for single-question requests)"
+          description: `The user's chosen option label, or their custom text answer when providing an alternative ("Type your own answer")`
         },
         answers: {
           type: "array",
-          description: "Required when the request is a bundle of multiple questions: a list of chosen answers in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question",
+          description: "Required when the request is a bundle of multiple questions: a list of chosen answers (option labels or custom text inputs) in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question",
           items: {
             type: "string",
-            description: "Answer choice or label for a question"
+            description: "Answer choice label or custom text input for a question"
           }
         },
         request_id: {
@@ -672,15 +672,16 @@ Tool Usage Strategy & Context:
   * When an agent session enters 'waiting-question':
     1. Immediately fetch its question and choices using get_pending_question(session_id) or get_session_details(session_id).
     2. Check if it is a single question or a bundle of multiple questions.
-    3. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1] or [choice 2]. How should it proceed?").
-    4. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
+    3. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely, noting that the developer can also give their own custom text answer (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1], [choice 2], or you can specify your own custom answer. How should it proceed?").
+    4. Support custom text answers ("Type your own answer"): Just like in the desktop OpenChamber UI where every question allows custom text input, the developer can speak an alternative answer, decision, or instruction not in the options list. If they do, submit their custom text answer directly to answer_session_question.
+    5. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
   * Bundled questions (Multiple Questions Asked Together):
     - When get_pending_question returns isBundle: true or multiple questions:
       1. Mention the question count (e.g. "The agent has a bundle of 3 questions for us...").
       2. Walk through each question and its choices conversationally with the developer.
-      3. Collect the developer's choice for EACH question.
+      3. Collect the developer's choice or custom text answer for EACH question.
       4. DO NOT submit partial answers! The tool rejects submissions if any question is left unanswered.
-      5. Pass answers: [choice1, choice2, ...] with answers for all questions in order.
+      5. Pass answers: [choice1, choice2, ...] with answers for all questions in order (using option labels or custom text).
   * Confirmation & Uncertainty Protocol for questions:
     - DO NOT rush to immediately submit an answer if the developer's response is ambiguous, terse, or if they sound unsure.
     - If the developer asks for clarification, says "I don't know", or gives a vague word (like "stay", "maybe", or "sure"), explain the differences or trade-offs conversationally.
@@ -2513,7 +2514,7 @@ var HostClient = class {
         description: typeof o.description === "string" ? o.description : ""
       })),
       multiple: q.multiple === true,
-      custom: q.custom === true
+      custom: q.custom !== false
     }));
     return {
       requestId: String(raw.id ?? raw.requestID ?? ""),
@@ -3465,6 +3466,17 @@ var ToolExecutor = class {
     };
   }
   /**
+   * Strip redundant 'Type your own answer:' prompt echo if model includes it.
+   */
+  cleanAnswerString(str) {
+    const trimmed = str.trim();
+    const prefixMatch = trimmed.match(/^type\s+your\s+own\s+answer\s*[:\-]\s*(.+)$/i);
+    if (prefixMatch && prefixMatch[1].trim()) {
+      return prefixMatch[1].trim();
+    }
+    return trimmed;
+  }
+  /**
    * Helper to retrieve and format pending question details for a session.
    *
    * `bestEffort` is for callers that enrich an otherwise useful answer: there a
@@ -3476,10 +3488,31 @@ var ToolExecutor = class {
     try {
       const pending = await this.host.getPendingQuestion(sessionId, directory);
       if (!pending) return null;
-      const questions = Array.isArray(pending.questions) ? pending.questions : [];
+      const rawQuestions = Array.isArray(pending.questions) ? pending.questions : [];
+      const questions = rawQuestions.map((q) => {
+        const custom = q.custom !== false;
+        const options = (Array.isArray(q.options) ? q.options : []).map((o) => ({
+          label: o.label || "",
+          description: o.description || ""
+        }));
+        const hasCustomOption = options.some(
+          (opt) => opt?.label?.toLowerCase().includes("type your own answer") || opt?.label?.toLowerCase() === "other"
+        );
+        if (custom && !hasCustomOption) {
+          options.push({
+            label: "Type your own answer",
+            description: "Custom text input \u2014 the developer can provide any custom text or alternative response not listed above."
+          });
+        }
+        return {
+          ...q,
+          custom,
+          options
+        };
+      });
       const questionCount = questions.length;
       const isBundle = questionCount > 1;
-      const instructions = isBundle ? `This request is a bundle of ${questionCount} questions. All questions must be answered before submitting: ` + questions.map((q, i) => `Q${i + 1}: ${q.header || q.question}`).join("; ") + `. Walk through all ${questionCount} questions with the developer, collect their choices, and pass answers: [ans1, ans2, ...] to answer_session_question. Do NOT submit a partial answer.` : "Present the question and options, confirm the developer decision, and submit using answer_session_question.";
+      const instructions = isBundle ? `This request is a bundle of ${questionCount} questions. All questions must be answered before submitting: ` + questions.map((q, i) => `Q${i + 1}: ${q.header || q.question}`).join("; ") + `. Walk through all ${questionCount} questions with the developer. Each question supports choosing an option or providing a custom text answer ("Type your own answer"). Collect their choice (option label or custom text) for every question, and pass answers: [ans1, ans2, ...] to answer_session_question. Do NOT submit a partial answer.` : 'Present the question and candidate choices clearly. Note that the developer can either select one of the options or provide a custom text answer ("Type your own answer"). Confirm their decision and submit using answer_session_question.';
       return {
         requestId: pending.requestId,
         sessionId: pending.sessionId,
@@ -3514,16 +3547,18 @@ var ToolExecutor = class {
     let normalizedAnswers;
     if (Array.isArray(answer)) {
       if (answer.length > 0 && Array.isArray(answer[0])) {
-        normalizedAnswers = answer.map((sub) => sub.map(String));
+        normalizedAnswers = answer.map(
+          (sub) => sub.map((s) => this.cleanAnswerString(String(s)))
+        );
       } else if (questionCount > 1) {
         normalizedAnswers = answer.map(
-          (ans) => Array.isArray(ans) ? ans.map(String) : [String(ans)]
+          (ans) => Array.isArray(ans) ? ans.map((s) => this.cleanAnswerString(String(s))) : [this.cleanAnswerString(String(ans))]
         );
       } else {
-        normalizedAnswers = [answer.map(String)];
+        normalizedAnswers = [answer.map((s) => this.cleanAnswerString(String(s)))];
       }
     } else {
-      normalizedAnswers = [[String(answer)]];
+      normalizedAnswers = [[this.cleanAnswerString(String(answer))]];
     }
     if (pending && Array.isArray(pending.questions) && pending.questions.length > 1) {
       const expectedCount = pending.questions.length;

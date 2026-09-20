@@ -834,6 +834,18 @@ export class ToolExecutor {
   }
 
   /**
+   * Strip redundant 'Type your own answer:' prompt echo if model includes it.
+   */
+  private cleanAnswerString(str: string): string {
+    const trimmed = str.trim();
+    const prefixMatch = trimmed.match(/^type\s+your\s+own\s+answer\s*[:\-]\s*(.+)$/i);
+    if (prefixMatch && prefixMatch[1].trim()) {
+      return prefixMatch[1].trim();
+    }
+    return trimmed;
+  }
+
+  /**
    * Helper to retrieve and format pending question details for a session.
    *
    * `bestEffort` is for callers that enrich an otherwise useful answer: there a
@@ -850,14 +862,38 @@ export class ToolExecutor {
       const pending = await this.host.getPendingQuestion(sessionId, directory);
       if (!pending) return null;
 
-      const questions = Array.isArray(pending.questions) ? pending.questions : [];
+      const rawQuestions = Array.isArray(pending.questions) ? pending.questions : [];
+      const questions = rawQuestions.map((q: any) => {
+        const custom = q.custom !== false;
+        const options = (Array.isArray(q.options) ? q.options : []).map((o: any) => ({
+          label: o.label || '',
+          description: o.description || '',
+        }));
+        const hasCustomOption = options.some(
+          (opt: any) =>
+            opt?.label?.toLowerCase().includes('type your own answer')
+            || opt?.label?.toLowerCase() === 'other',
+        );
+        if (custom && !hasCustomOption) {
+          options.push({
+            label: 'Type your own answer',
+            description: 'Custom text input — the developer can provide any custom text or alternative response not listed above.',
+          });
+        }
+        return {
+          ...q,
+          custom,
+          options,
+        };
+      });
+
       const questionCount = questions.length;
       const isBundle = questionCount > 1;
       const instructions = isBundle
         ? `This request is a bundle of ${questionCount} questions. All questions must be answered before submitting: `
           + questions.map((q, i) => `Q${i + 1}: ${q.header || q.question}`).join('; ')
-          + `. Walk through all ${questionCount} questions with the developer, collect their choices, and pass answers: [ans1, ans2, ...] to answer_session_question. Do NOT submit a partial answer.`
-        : 'Present the question and options, confirm the developer decision, and submit using answer_session_question.';
+          + `. Walk through all ${questionCount} questions with the developer. Each question supports choosing an option or providing a custom text answer ("Type your own answer"). Collect their choice (option label or custom text) for every question, and pass answers: [ans1, ans2, ...] to answer_session_question. Do NOT submit a partial answer.`
+        : 'Present the question and candidate choices clearly. Note that the developer can either select one of the options or provide a custom text answer ("Type your own answer"). Confirm their decision and submit using answer_session_question.';
 
       return {
         requestId: pending.requestId,
@@ -903,18 +939,22 @@ export class ToolExecutor {
     let normalizedAnswers: string[][];
     if (Array.isArray(answer)) {
       if (answer.length > 0 && Array.isArray(answer[0])) {
-        normalizedAnswers = (answer as any[][]).map((sub) => sub.map(String));
+        normalizedAnswers = (answer as any[][]).map((sub) =>
+          sub.map((s) => this.cleanAnswerString(String(s))),
+        );
       } else if (questionCount > 1) {
         // Multi-question request: each array element answers one question
         normalizedAnswers = (answer as any[]).map((ans) =>
-          Array.isArray(ans) ? ans.map(String) : [String(ans)],
+          Array.isArray(ans)
+            ? ans.map((s) => this.cleanAnswerString(String(s)))
+            : [this.cleanAnswerString(String(ans))],
         );
       } else {
         // Single question with multiple choices: all choices answer question 0
-        normalizedAnswers = [(answer as any[]).map(String)];
+        normalizedAnswers = [(answer as any[]).map((s) => this.cleanAnswerString(String(s)))];
       }
     } else {
-      normalizedAnswers = [[String(answer)]];
+      normalizedAnswers = [[this.cleanAnswerString(String(answer))]];
     }
 
     // Guard: for bundled questions (multiple questions asked together), all questions must be answered!

@@ -127,7 +127,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   {
     name: 'get_pending_question',
     description:
-      'Reads the question an agent session is blocked on, including every choice and its description. Call this whenever a session is waiting-question before telling the user to open OpenChamber.',
+      'Reads the question an agent session is blocked on, including every choice, its description, and whether custom text input ("Type your own answer") is supported. Call this whenever a session is waiting-question before telling the user to open OpenChamber.',
     parameters: {
       type: 'object',
       properties: {
@@ -142,7 +142,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   {
     name: 'answer_session_question',
     description:
-      'Submits the user\'s chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order.',
+      'Submits the user\'s chosen answer or custom text to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order. Each answer can be an option label or custom text input ("Type your own answer").',
     parameters: {
       type: 'object',
       properties: {
@@ -152,14 +152,14 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         },
         answer: {
           type: 'string',
-          description: 'The user\'s chosen option label, or their own answer when the question allows one (for single-question requests)',
+          description: 'The user\'s chosen option label, or their custom text answer when providing an alternative ("Type your own answer")',
         },
         answers: {
           type: 'array',
-          description: 'Required when the request is a bundle of multiple questions: a list of chosen answers in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question',
+          description: 'Required when the request is a bundle of multiple questions: a list of chosen answers (option labels or custom text inputs) in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question',
           items: {
             type: 'string',
-            description: 'Answer choice or label for a question',
+            description: 'Answer choice label or custom text input for a question',
           },
         },
         request_id: {

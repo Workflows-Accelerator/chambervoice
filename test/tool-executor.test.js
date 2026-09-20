@@ -515,6 +515,46 @@ describe('Tool executor', () => {
       assert.equal(outcome.result.questions[0].header, 'Auth Provider');
     });
 
+    test('get_pending_question adds Type your own answer option when custom is enabled by default', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_pending_question', { session_id: 'ses_1' }, ctx(), 'c-q-custom');
+      const q = outcome.result.questions[0];
+      assert.equal(q.custom, true);
+      assert.ok(q.options.some((opt) => opt.label === 'Type your own answer'));
+    });
+
+    test('get_pending_question does not add Type your own answer option when custom is false', async () => {
+      const host = makeHost({
+        pendingQuestion: {
+          ...sampleQuestion,
+          questions: [{ ...sampleQuestion.questions[0], custom: false }],
+        },
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_pending_question', { session_id: 'ses_1' }, ctx(), 'c-q-nocustom');
+      const q = outcome.result.questions[0];
+      assert.equal(q.custom, false);
+      assert.ok(!q.options.some((opt) => opt.label === 'Type your own answer'));
+    });
+
+    test('answer_session_question strips Type your own answer prefix from custom answer string', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1', answer: 'Type your own answer: PostgreSQL database with Prisma' },
+        ctx(),
+        'c-a-custom-prefix',
+      );
+
+      const reply = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.deepEqual(reply.answers, [['PostgreSQL database with Prisma']]);
+    });
+
     test('get_session_details includes pendingQuestion when session has pending question', async () => {
       const host = makeHost({
         sessions: [session('ses_1', { title: 'Auth Setup' })],

@@ -773,7 +773,7 @@ export class HostClient {
             description: typeof o.description === 'string' ? o.description : '',
           })),
         multiple: q.multiple === true,
-        custom: q.custom === true,
+        custom: q.custom !== false,
       }));
 
     return {
