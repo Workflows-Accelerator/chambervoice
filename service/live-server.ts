@@ -4,6 +4,10 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 import { LiveSessionTokens } from './live-session.js';
 import { renderLivePage } from './live-page.js';
+import { renderCaptureWorkletSource, generateSilentWav } from './live-audio.js';
+
+const LIVE_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:;";
 
 export function reclaimStalePort(port: number): boolean {
   if (process.platform !== 'linux' || !port || port <= 0) return false;
@@ -345,6 +349,30 @@ export class ChamberVoiceLiveServer {
       }
     }
 
+    if (url.pathname === '/live/worklet.js' && req.method === 'GET') {
+      const code = renderCaptureWorkletSource();
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(code);
+      return;
+    }
+
+    if (url.pathname === '/live/silence.wav' && req.method === 'GET') {
+      const wav = generateSilentWav(1);
+      res.writeHead(200, {
+        'Content-Type': 'audio/wav',
+        'Content-Length': wav.length,
+        'Cache-Control': 'public, max-age=86400',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(wav);
+      return;
+    }
+
     if (url.pathname !== PAGE_PATH || req.method !== 'GET') {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not found');
@@ -364,7 +392,7 @@ export class ChamberVoiceLiveServer {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;",
+        'Content-Security-Policy': LIVE_CSP,
       });
       res.end(html);
       return;
@@ -382,7 +410,7 @@ export class ChamberVoiceLiveServer {
       'Referrer-Policy': 'no-referrer',
       // This page must keep a real origin to hold the microphone permission,
       // so it carries no sandbox directive. It loads no third-party code.
-      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;",
+      'Content-Security-Policy': LIVE_CSP,
     });
     res.end(html);
   }

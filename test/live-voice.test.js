@@ -238,4 +238,30 @@ describe('ChamberVoiceLiveServer', () => {
     const body = await res.json();
     assert.equal(body.surface, 'live');
   });
+
+  test('serves /live/worklet.js with application/javascript', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/live/worklet.js`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /application\/javascript/);
+    const body = await res.text();
+    assert.match(body, /chambervoice-capture/);
+  });
+
+  test('serves /live/silence.wav with audio/wav for iOS background audio', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/live/silence.wav`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /audio\/wav/);
+    const buffer = Buffer.from(await res.arrayBuffer());
+    assert.equal(buffer.toString('utf8', 0, 4), 'RIFF');
+    assert.equal(buffer.toString('utf8', 8, 12), 'WAVE');
+  });
+
+  test('CSP allows self scripts, workers, and media sources', async () => {
+    const { path } = server.mintSessionPath();
+    const res = await fetch(`http://127.0.0.1:${port}${path}`);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.match(csp, /script-src[^;]*'self'/);
+    assert.match(csp, /worker-src[^;]*'self'/);
+    assert.match(csp, /media-src[^;]*'self'/);
+  });
 });

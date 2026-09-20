@@ -298,6 +298,23 @@ describe('Voice window contents', () => {
   test('contains no emoji', () => {
     assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html));
   });
+
+  test('loads capture worklet via /live/worklet.js for mobile Safari', () => {
+    assert.match(html, /\/live\/worklet\.js/);
+  });
+
+  test('keeps background audio alive via looping silent audio and mediaSession', () => {
+    assert.match(html, /playsinline/);
+    assert.match(html, /ChamberVoice Call/);
+    assert.match(html, /OpenChamber/);
+    assert.match(html, /mediaSession/);
+  });
+
+  test('auto-resumes audio contexts on visibility and interruptions', () => {
+    assert.match(html, /visibilitychange/);
+    assert.match(html, /handleVisibility/);
+    assert.match(html, /onstatechange/);
+  });
 });
 
 describe('Voice window session display', () => {

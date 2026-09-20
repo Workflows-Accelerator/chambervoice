@@ -1630,6 +1630,29 @@ function renderOrbScript() {
 // service/live-audio.ts
 var TARGET_RATE = 16e3;
 var OUTPUT_RATE = 24e3;
+function generateSilentWav(durationSeconds = 1) {
+  const sampleRate = 8e3;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const bytesPerSample = bitsPerSample / 8;
+  const numSamples = Math.max(80, Math.round(sampleRate * durationSeconds));
+  const dataSize = numSamples * numChannels * bytesPerSample;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(numChannels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * numChannels * bytesPerSample, 28);
+  buffer.writeUInt16LE(numChannels * bytesPerSample, 32);
+  buffer.writeUInt16LE(bitsPerSample, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
 function renderCaptureWorkletSource() {
   return `
 class ChamberVoiceCapture extends AudioWorkletProcessor {
@@ -1672,6 +1695,7 @@ registerProcessor('chambervoice-capture', ChamberVoiceCapture);
 `;
 }
 function renderAudioScript() {
+  const silentWavBase64 = generateSilentWav(0.5).toString("base64");
   return `
 (function (global) {
   'use strict';
@@ -1679,6 +1703,7 @@ function renderAudioScript() {
   var TARGET_RATE = ${TARGET_RATE};
   var OUTPUT_RATE = ${OUTPUT_RATE};
   var WORKLET_SOURCE = ${JSON.stringify(renderCaptureWorkletSource())};
+  var SILENT_WAV_URL = 'data:audio/wav;base64,${silentWavBase64}';
 
   function createAudioEngine(options) {
     var onChunk = options.onChunk || function () {};
@@ -1693,6 +1718,7 @@ function renderAudioScript() {
     var workletNode = null;
     var scriptNode = null;
     var silentGain = null;
+    var silentAudio = null;
     var playHead = 0;
     var activeSources = [];
     var muted = false;
@@ -1772,9 +1798,12 @@ function renderAudioScript() {
      */
     function handleVisibility() {
       if (stopped) return;
-      if (document.visibilityState !== 'visible') return;
 
       requestWakeLock();
+
+      if (silentAudio && silentAudio.paused && !stopped) {
+        try { silentAudio.play().catch(function () {}); } catch (e) {}
+      }
 
       var contexts = [captureCtx, playCtx];
       var resumed = false;
@@ -1785,7 +1814,9 @@ function renderAudioScript() {
           try { ctx.resume(); } catch (e) {}
         }
       }
-      if (resumed) onNotice('Audio resumed after the screen was off.');
+      if (resumed && document.visibilityState === 'visible') {
+        onNotice('Audio resumed after the screen was off.');
+      }
     }
 
     // ---------- playback ----------
@@ -1848,11 +1879,8 @@ function renderAudioScript() {
     }
 
     function attachWorklet() {
-      var blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-      var url = URL.createObjectURL(blob);
-
-      return captureCtx.audioWorklet.addModule(url).then(function () {
-        URL.revokeObjectURL(url);
+      // First attempt loading from dedicated HTTP route to satisfy strict iOS Safari origin policies
+      return captureCtx.audioWorklet.addModule('/live/worklet.js').then(function () {
         workletNode = new AudioWorkletNode(captureCtx, 'chambervoice-capture');
         workletNode.port.onmessage = function (event) {
           var data = event.data;
@@ -1866,8 +1894,24 @@ function renderAudioScript() {
         workletNode.connect(silentGain);
         usingWorklet = true;
       }).catch(function () {
-        URL.revokeObjectURL(url);
-        attachScriptProcessor();
+        var blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+        var url = URL.createObjectURL(blob);
+        return captureCtx.audioWorklet.addModule(url).then(function () {
+          URL.revokeObjectURL(url);
+          workletNode = new AudioWorkletNode(captureCtx, 'chambervoice-capture');
+          workletNode.port.onmessage = function (event) {
+            var data = event.data;
+            if (!data) return;
+            if (data.samples) handleSamples(data.samples, data.rms);
+            else onLevel(data.rms);
+          };
+          sourceNode.connect(workletNode);
+          workletNode.connect(silentGain);
+          usingWorklet = true;
+        }).catch(function () {
+          URL.revokeObjectURL(url);
+          attachScriptProcessor();
+        });
       });
     }
 
@@ -1934,7 +1978,66 @@ function renderAudioScript() {
         silentGain.connect(captureCtx.destination);
 
         document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('pageshow', handleVisibility);
+        window.addEventListener('focus', handleVisibility);
+
+        if (captureCtx) {
+          captureCtx.onstatechange = function () {
+            if (!stopped && captureCtx && captureCtx.state === 'suspended') {
+              try { captureCtx.resume(); } catch (e) {}
+            }
+          };
+        }
+        if (playCtx) {
+          playCtx.onstatechange = function () {
+            if (!stopped && playCtx && playCtx.state === 'suspended') {
+              try { playCtx.resume(); } catch (e) {}
+            }
+          };
+        }
+
         requestWakeLock();
+
+        // Background silent audio playback loop keeps iOS WebKit active during screen lock
+        try {
+          if (!silentAudio) {
+            silentAudio = document.createElement('audio');
+            silentAudio.setAttribute('playsinline', '');
+            silentAudio.setAttribute('webkit-playsinline', '');
+            silentAudio.loop = true;
+            silentAudio.src = '/live/silence.wav';
+            silentAudio.volume = 0.01;
+            silentAudio.onpause = function () {
+              if (!stopped && silentAudio) {
+                setTimeout(function () {
+                  if (!stopped && silentAudio && silentAudio.paused) {
+                    try { silentAudio.play().catch(function () {}); } catch (e) {}
+                  }
+                }, 100);
+              }
+            };
+          }
+          var playPromise = silentAudio.play();
+          if (playPromise && playPromise.catch) {
+            playPromise.catch(function () {
+              if (silentAudio) {
+                silentAudio.src = SILENT_WAV_URL;
+                silentAudio.play().catch(function () {});
+              }
+            });
+          }
+        } catch (e) {}
+
+        // MediaSession integration maintains PlayAndRecord VoIP category in iOS
+        try {
+          if ('mediaSession' in navigator) {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: 'ChamberVoice Call',
+              artist: 'OpenChamber',
+            });
+            navigator.mediaSession.playbackState = 'playing';
+          }
+        } catch (e) {}
 
         if (captureCtx.audioWorklet && global.AudioWorkletNode) {
           return attachWorklet();
@@ -1952,6 +2055,24 @@ function renderAudioScript() {
     function teardown() {
       stopped = true;
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pageshow', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
+      if (captureCtx) { captureCtx.onstatechange = null; }
+      if (playCtx) { playCtx.onstatechange = null; }
+      if (silentAudio) {
+        try {
+          silentAudio.onpause = null;
+          silentAudio.pause();
+          silentAudio.removeAttribute('src');
+          silentAudio.load();
+        } catch (e) {}
+        silentAudio = null;
+      }
+      try {
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'none';
+        }
+      } catch (e) {}
       releaseWakeLock();
       stopPlayback();
       if (workletNode) { try { workletNode.disconnect(); workletNode.port.onmessage = null; } catch (e) {} workletNode = null; }
@@ -5637,6 +5758,7 @@ var LiveSessionTokens = class {
 };
 
 // service/live-server.ts
+var LIVE_CSP = "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:;";
 function reclaimStalePort(port) {
   if (process.platform !== "linux" || !port || port <= 0) return false;
   try {
@@ -5899,6 +6021,28 @@ var ChamberVoiceLiveServer = class {
         return;
       }
     }
+    if (url.pathname === "/live/worklet.js" && req.method === "GET") {
+      const code = renderCaptureWorkletSource();
+      res.writeHead(200, {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "public, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": "*"
+      });
+      res.end(code);
+      return;
+    }
+    if (url.pathname === "/live/silence.wav" && req.method === "GET") {
+      const wav = generateSilentWav(1);
+      res.writeHead(200, {
+        "Content-Type": "audio/wav",
+        "Content-Length": wav.length,
+        "Cache-Control": "public, max-age=86400",
+        "Access-Control-Allow-Origin": "*"
+      });
+      res.end(wav);
+      return;
+    }
     if (url.pathname !== PAGE_PATH || req.method !== "GET") {
       res.writeHead(404, { "Content-Type": "text/plain" });
       res.end("Not found");
@@ -5917,7 +6061,7 @@ var ChamberVoiceLiveServer = class {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;"
+        "Content-Security-Policy": LIVE_CSP
       });
       res.end(html2);
       return;
@@ -5933,7 +6077,7 @@ var ChamberVoiceLiveServer = class {
       "Referrer-Policy": "no-referrer",
       // This page must keep a real origin to hold the microphone permission,
       // so it carries no sandbox directive. It loads no third-party code.
-      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;"
+      "Content-Security-Policy": LIVE_CSP
     });
     res.end(html);
   }
@@ -6223,6 +6367,7 @@ export {
   formatRunningSince,
   formatTranscriptForClipboard,
   formatUsd,
+  generateSilentWav,
   getLogger,
   getToolDeclarations,
   isTaskboardInstalled,

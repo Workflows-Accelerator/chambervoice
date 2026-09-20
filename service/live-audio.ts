@@ -25,6 +25,42 @@ export const TARGET_RATE = 16000;
 export const OUTPUT_RATE = 24000;
 
 /**
+ * Generate a valid mono PCM WAV buffer of pure silence.
+ * Used for background audio playback on iOS WebKit to maintain VoIP/Audio session.
+ */
+export function generateSilentWav(durationSeconds = 1): Buffer {
+  const sampleRate = 8000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const bytesPerSample = bitsPerSample / 8;
+  const numSamples = Math.max(80, Math.round(sampleRate * durationSeconds));
+  const dataSize = numSamples * numChannels * bytesPerSample;
+  const buffer = Buffer.alloc(44 + dataSize);
+
+  // RIFF header
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8);
+
+  // fmt chunk
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20); // PCM
+  buffer.writeUInt16LE(numChannels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * numChannels * bytesPerSample, 28);
+  buffer.writeUInt16LE(numChannels * bytesPerSample, 32);
+  buffer.writeUInt16LE(bitsPerSample, 34);
+
+  // data chunk
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  // data bytes are already 0x00 (silence)
+
+  return buffer;
+}
+
+/**
  * The capture worklet, as a module source string.
  *
  * Loaded through a blob URL because the voice page is one self-contained
@@ -80,6 +116,7 @@ registerProcessor('chambervoice-capture', ChamberVoiceCapture);
  * and this owns the audio pipeline.
  */
 export function renderAudioScript(): string {
+  const silentWavBase64 = generateSilentWav(0.5).toString('base64');
   return `
 (function (global) {
   'use strict';
@@ -87,6 +124,7 @@ export function renderAudioScript(): string {
   var TARGET_RATE = ${TARGET_RATE};
   var OUTPUT_RATE = ${OUTPUT_RATE};
   var WORKLET_SOURCE = ${JSON.stringify(renderCaptureWorkletSource())};
+  var SILENT_WAV_URL = 'data:audio/wav;base64,${silentWavBase64}';
 
   function createAudioEngine(options) {
     var onChunk = options.onChunk || function () {};
@@ -101,6 +139,7 @@ export function renderAudioScript(): string {
     var workletNode = null;
     var scriptNode = null;
     var silentGain = null;
+    var silentAudio = null;
     var playHead = 0;
     var activeSources = [];
     var muted = false;
@@ -180,9 +219,12 @@ export function renderAudioScript(): string {
      */
     function handleVisibility() {
       if (stopped) return;
-      if (document.visibilityState !== 'visible') return;
 
       requestWakeLock();
+
+      if (silentAudio && silentAudio.paused && !stopped) {
+        try { silentAudio.play().catch(function () {}); } catch (e) {}
+      }
 
       var contexts = [captureCtx, playCtx];
       var resumed = false;
@@ -193,7 +235,9 @@ export function renderAudioScript(): string {
           try { ctx.resume(); } catch (e) {}
         }
       }
-      if (resumed) onNotice('Audio resumed after the screen was off.');
+      if (resumed && document.visibilityState === 'visible') {
+        onNotice('Audio resumed after the screen was off.');
+      }
     }
 
     // ---------- playback ----------
@@ -256,11 +300,8 @@ export function renderAudioScript(): string {
     }
 
     function attachWorklet() {
-      var blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-      var url = URL.createObjectURL(blob);
-
-      return captureCtx.audioWorklet.addModule(url).then(function () {
-        URL.revokeObjectURL(url);
+      // First attempt loading from dedicated HTTP route to satisfy strict iOS Safari origin policies
+      return captureCtx.audioWorklet.addModule('/live/worklet.js').then(function () {
         workletNode = new AudioWorkletNode(captureCtx, 'chambervoice-capture');
         workletNode.port.onmessage = function (event) {
           var data = event.data;
@@ -274,8 +315,24 @@ export function renderAudioScript(): string {
         workletNode.connect(silentGain);
         usingWorklet = true;
       }).catch(function () {
-        URL.revokeObjectURL(url);
-        attachScriptProcessor();
+        var blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+        var url = URL.createObjectURL(blob);
+        return captureCtx.audioWorklet.addModule(url).then(function () {
+          URL.revokeObjectURL(url);
+          workletNode = new AudioWorkletNode(captureCtx, 'chambervoice-capture');
+          workletNode.port.onmessage = function (event) {
+            var data = event.data;
+            if (!data) return;
+            if (data.samples) handleSamples(data.samples, data.rms);
+            else onLevel(data.rms);
+          };
+          sourceNode.connect(workletNode);
+          workletNode.connect(silentGain);
+          usingWorklet = true;
+        }).catch(function () {
+          URL.revokeObjectURL(url);
+          attachScriptProcessor();
+        });
       });
     }
 
@@ -342,7 +399,66 @@ export function renderAudioScript(): string {
         silentGain.connect(captureCtx.destination);
 
         document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('pageshow', handleVisibility);
+        window.addEventListener('focus', handleVisibility);
+
+        if (captureCtx) {
+          captureCtx.onstatechange = function () {
+            if (!stopped && captureCtx && captureCtx.state === 'suspended') {
+              try { captureCtx.resume(); } catch (e) {}
+            }
+          };
+        }
+        if (playCtx) {
+          playCtx.onstatechange = function () {
+            if (!stopped && playCtx && playCtx.state === 'suspended') {
+              try { playCtx.resume(); } catch (e) {}
+            }
+          };
+        }
+
         requestWakeLock();
+
+        // Background silent audio playback loop keeps iOS WebKit active during screen lock
+        try {
+          if (!silentAudio) {
+            silentAudio = document.createElement('audio');
+            silentAudio.setAttribute('playsinline', '');
+            silentAudio.setAttribute('webkit-playsinline', '');
+            silentAudio.loop = true;
+            silentAudio.src = '/live/silence.wav';
+            silentAudio.volume = 0.01;
+            silentAudio.onpause = function () {
+              if (!stopped && silentAudio) {
+                setTimeout(function () {
+                  if (!stopped && silentAudio && silentAudio.paused) {
+                    try { silentAudio.play().catch(function () {}); } catch (e) {}
+                  }
+                }, 100);
+              }
+            };
+          }
+          var playPromise = silentAudio.play();
+          if (playPromise && playPromise.catch) {
+            playPromise.catch(function () {
+              if (silentAudio) {
+                silentAudio.src = SILENT_WAV_URL;
+                silentAudio.play().catch(function () {});
+              }
+            });
+          }
+        } catch (e) {}
+
+        // MediaSession integration maintains PlayAndRecord VoIP category in iOS
+        try {
+          if ('mediaSession' in navigator) {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: 'ChamberVoice Call',
+              artist: 'OpenChamber',
+            });
+            navigator.mediaSession.playbackState = 'playing';
+          }
+        } catch (e) {}
 
         if (captureCtx.audioWorklet && global.AudioWorkletNode) {
           return attachWorklet();
@@ -360,6 +476,24 @@ export function renderAudioScript(): string {
     function teardown() {
       stopped = true;
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pageshow', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
+      if (captureCtx) { captureCtx.onstatechange = null; }
+      if (playCtx) { playCtx.onstatechange = null; }
+      if (silentAudio) {
+        try {
+          silentAudio.onpause = null;
+          silentAudio.pause();
+          silentAudio.removeAttribute('src');
+          silentAudio.load();
+        } catch (e) {}
+        silentAudio = null;
+      }
+      try {
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'none';
+        }
+      } catch (e) {}
       releaseWakeLock();
       stopPlayback();
       if (workletNode) { try { workletNode.disconnect(); workletNode.port.onmessage = null; } catch (e) {} workletNode = null; }
