@@ -52,9 +52,13 @@ export class ConversationCompactor {
   /**
    * Evaluates whether the accumulated entries exceed the minimum turns AND token threshold.
    */
-  public shouldCompact(entries: TranscriptEntry[]): boolean {
+  public shouldCompact(entries: TranscriptEntry[], promptTokens?: number): boolean {
+    if (typeof promptTokens === 'number' && promptTokens >= 24000 && entries.length >= this.verbatimTurns + 2) {
+      return true;
+    }
     const conversational = entries.filter((e) => e.role === 'user' || e.role === 'model');
-    if (conversational.length < this.minTurns) {
+    const totalEligible = entries.filter((e) => e.role === 'user' || e.role === 'model' || e.role === 'tool');
+    if (conversational.length < this.minTurns && totalEligible.length < this.minTurns * 2) {
       return false;
     }
     const estimatedTokens = this.estimateTokens(entries, this.activeSummary || '');

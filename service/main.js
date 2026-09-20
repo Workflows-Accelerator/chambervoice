@@ -6948,9 +6948,13 @@ var ConversationCompactor = class {
   /**
    * Evaluates whether the accumulated entries exceed the minimum turns AND token threshold.
    */
-  shouldCompact(entries) {
+  shouldCompact(entries, promptTokens) {
+    if (typeof promptTokens === "number" && promptTokens >= 24e3 && entries.length >= this.verbatimTurns + 2) {
+      return true;
+    }
     const conversational = entries.filter((e) => e.role === "user" || e.role === "model");
-    if (conversational.length < this.minTurns) {
+    const totalEligible = entries.filter((e) => e.role === "user" || e.role === "model" || e.role === "tool");
+    if (conversational.length < this.minTurns && totalEligible.length < this.minTurns * 2) {
       return false;
     }
     const estimatedTokens = this.estimateTokens(entries, this.activeSummary || "");
@@ -7326,20 +7330,53 @@ var ChamberVoiceServer = class {
       this.inactivityTimer = null;
     }
     this.inactivityTimer = setTimeout(() => {
-      if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+      const promptTokens = this.latestUsage?.promptTokens || 0;
+      if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries, promptTokens)) {
         this.log.info("compaction.inactivity_trigger", {
-          entriesCount: this.allTranscriptEntries.length
+          entriesCount: this.allTranscriptEntries.length,
+          promptTokens
         });
         void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
           if (res.compacted && res.summary) {
-            this.allTranscriptEntries = res.verbatimEntries;
-            this.geminiSession?.updateOptions({ compactedContext: res.summary });
-            this.broadcastCompactionUpdate(res);
+            this.applyCompactionAndReconnect(res);
           }
         });
       }
     }, 9e4);
     this.inactivityTimer.unref?.();
+  }
+  evaluateTurnCompaction() {
+    if (this.clientStandby || this.compactor.isCompacting()) return;
+    const promptTokens = this.latestUsage?.promptTokens || 0;
+    if (this.compactor.shouldCompact(this.allTranscriptEntries, promptTokens)) {
+      this.log.info("compaction.turn_trigger", {
+        entriesCount: this.allTranscriptEntries.length,
+        promptTokens
+      });
+      void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+        if (res.compacted && res.summary) {
+          this.applyCompactionAndReconnect(res);
+        }
+      });
+    }
+  }
+  applyCompactionAndReconnect(res) {
+    if (!res.compacted || !res.summary) return;
+    this.allTranscriptEntries = res.verbatimEntries;
+    this.geminiSession?.updateOptions({ compactedContext: res.summary });
+    this.broadcastCompactionUpdate(res);
+    if (this.geminiSession?.getConnected() && !this.clientStandby) {
+      this.log.info("compaction.soft_reconnect", {
+        savedTokens: res.savedTokens,
+        tokensAfter: res.tokensAfter
+      });
+      this.geminiSession.disconnect();
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.geminiSession.updateOptions({ apiKey, compactedContext: res.summary });
+      }
+      this.geminiSession.connect();
+    }
   }
   broadcastCompactionUpdate(res) {
     const payload = {
@@ -7762,15 +7799,15 @@ var ChamberVoiceServer = class {
       if (muted) {
         if (this.muteTimer) clearTimeout(this.muteTimer);
         this.muteTimer = setTimeout(() => {
-          if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+          const promptTokens = this.latestUsage?.promptTokens || 0;
+          if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries, promptTokens)) {
             this.log.info("compaction.mute_trigger", {
-              entriesCount: this.allTranscriptEntries.length
+              entriesCount: this.allTranscriptEntries.length,
+              promptTokens
             });
             void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
               if (res.compacted && res.summary) {
-                this.allTranscriptEntries = res.verbatimEntries;
-                this.geminiSession?.updateOptions({ compactedContext: res.summary });
-                this.broadcastCompactionUpdate(res);
+                this.applyCompactionAndReconnect(res);
               }
             });
           }
@@ -7907,6 +7944,9 @@ var ChamberVoiceServer = class {
       this.liveServer?.broadcast({ type: "transcript", data: evt });
       this.broadcastWs({ type: "transcript", data: evt });
       this.notifyPollers();
+    });
+    this.geminiSession.on("turnComplete", () => {
+      this.evaluateTurnCompaction();
     });
     this.geminiSession.on("interrupted", () => {
       this.pendingAudioChunks = [];

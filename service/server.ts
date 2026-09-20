@@ -159,20 +159,58 @@ export class ChamberVoiceServer {
       this.inactivityTimer = null;
     }
     this.inactivityTimer = setTimeout(() => {
-      if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+      const promptTokens = this.latestUsage?.promptTokens || 0;
+      if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries, promptTokens)) {
         this.log.info('compaction.inactivity_trigger', {
           entriesCount: this.allTranscriptEntries.length,
+          promptTokens,
         });
         void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
           if (res.compacted && res.summary) {
-            this.allTranscriptEntries = res.verbatimEntries;
-            this.geminiSession?.updateOptions({ compactedContext: res.summary });
-            this.broadcastCompactionUpdate(res);
+            this.applyCompactionAndReconnect(res);
           }
         });
       }
     }, 90000);
     this.inactivityTimer.unref?.();
+  }
+
+  private evaluateTurnCompaction(): void {
+    if (this.clientStandby || this.compactor.isCompacting()) return;
+    const promptTokens = this.latestUsage?.promptTokens || 0;
+    if (this.compactor.shouldCompact(this.allTranscriptEntries, promptTokens)) {
+      this.log.info('compaction.turn_trigger', {
+        entriesCount: this.allTranscriptEntries.length,
+        promptTokens,
+      });
+      void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+        if (res.compacted && res.summary) {
+          this.applyCompactionAndReconnect(res);
+        }
+      });
+    }
+  }
+
+  private applyCompactionAndReconnect(res: CompactionResult): void {
+    if (!res.compacted || !res.summary) return;
+    this.allTranscriptEntries = res.verbatimEntries;
+    this.geminiSession?.updateOptions({ compactedContext: res.summary });
+    this.broadcastCompactionUpdate(res);
+
+    // If actively in a live call (not in standby), perform seamless soft-reconnect
+    // to physically reset Google's server-side context window with the compacted context.
+    if (this.geminiSession?.getConnected() && !this.clientStandby) {
+      this.log.info('compaction.soft_reconnect', {
+        savedTokens: res.savedTokens,
+        tokensAfter: res.tokensAfter,
+      });
+      this.geminiSession.disconnect();
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.geminiSession.updateOptions({ apiKey, compactedContext: res.summary });
+      }
+      this.geminiSession.connect();
+    }
   }
 
   private broadcastCompactionUpdate(res: CompactionResult): void {
@@ -674,15 +712,15 @@ export class ChamberVoiceServer {
       if (muted) {
         if (this.muteTimer) clearTimeout(this.muteTimer);
         this.muteTimer = setTimeout(() => {
-          if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+          const promptTokens = this.latestUsage?.promptTokens || 0;
+          if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries, promptTokens)) {
             this.log.info('compaction.mute_trigger', {
               entriesCount: this.allTranscriptEntries.length,
+              promptTokens,
             });
             void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
               if (res.compacted && res.summary) {
-                this.allTranscriptEntries = res.verbatimEntries;
-                this.geminiSession?.updateOptions({ compactedContext: res.summary });
-                this.broadcastCompactionUpdate(res);
+                this.applyCompactionAndReconnect(res);
               }
             });
           }
@@ -842,6 +880,10 @@ export class ChamberVoiceServer {
       this.liveServer?.broadcast({ type: 'transcript', data: evt });
       this.broadcastWs({ type: 'transcript', data: evt });
       this.notifyPollers();
+    });
+
+    this.geminiSession.on('turnComplete', () => {
+      this.evaluateTurnCompaction();
     });
 
     this.geminiSession.on('interrupted', () => {

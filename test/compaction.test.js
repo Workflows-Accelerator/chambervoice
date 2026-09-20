@@ -46,6 +46,16 @@ describe('ConversationCompactor & Dynamic Background Compaction', () => {
     assert.equal(compactor.shouldCompact(eligibleTurns), true, 'Must compact when >= 8 turns and >= 3000 tokens');
   });
 
+  test('shouldCompact returns true when promptTokens exceeds high context threshold', () => {
+    const host = makeMockHostClient();
+    const compactor = new ConversationCompactor(host, { minTurns: 8, minTokens: 3000, verbatimTurns: 6 });
+
+    // 8 entries and high promptTokens (e.g. 25,000)
+    const entries = generateTurns(8, 100);
+    assert.equal(compactor.shouldCompact(entries, 25000), true, 'Must compact when promptTokens >= 24000');
+    assert.equal(compactor.shouldCompact(entries, 5000), false, 'Must not compact when under threshold');
+  });
+
   test('compacts older turns while preserving the last 6 turns verbatim', async () => {
     const host = makeMockHostClient({
       responseText: '- Working on payment integration\n- Completed stripe webhook validation',
