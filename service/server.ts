@@ -83,6 +83,7 @@ export class ChamberVoiceServer {
   private standbyStartedAt = 0;
   private totalStandbySavedSeconds = 0;
   private callStartedAt = 0;
+  private isSoftReconnecting = false;
   private inactivityTimer: NodeJS.Timeout | null = null;
   private muteTimer: NodeJS.Timeout | null = null;
 
@@ -204,6 +205,7 @@ export class ChamberVoiceServer {
         savedTokens: res.savedTokens,
         tokensAfter: res.tokensAfter,
       });
+      this.isSoftReconnecting = true;
       this.geminiSession.disconnect();
       const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
       if (apiKey) {
@@ -674,7 +676,17 @@ export class ChamberVoiceServer {
       } else if (activity === 'retrying') {
         const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") encountered an error and is retrying. Notify the developer.]`;
         this.dispatchSessionAlert(s.id, 'retrying', s.title, text);
-      } else if (activity === 'idle' && prev && (prev.activity === 'busy' || prev.activity === 'running')) {
+      } else if (
+        activity === 'idle' &&
+        ((prev &&
+          (prev.activity === 'busy' ||
+            prev.activity === 'running' ||
+            prev.activity === 'retrying' ||
+            prev.activity === 'waiting-permission' ||
+            prev.activity === 'waiting-question' ||
+            prev.activity === 'working')) ||
+          (s.updatedAt && this.callStartedAt > 0 && s.updatedAt >= this.callStartedAt))
+      ) {
         const isFailed = s.outcome === 'failed';
         const text = isFailed
           ? `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || 'default'}") stopped with an error or failure. Notify the developer.]`
@@ -1053,6 +1065,7 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('connected', () => {
+      this.isSoftReconnecting = false;
       if (this.liveAudioBuffer.length > 0) {
         const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
         for (const chunk of buffered) {
@@ -1090,6 +1103,10 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('disconnected', (info) => {
+      if (this.isSoftReconnecting) {
+        this.log.info('gemini.disconnected_soft_reconnect', { reason: info.reason });
+        return;
+      }
       this.log.info('gemini.disconnected', {
         code: info.code,
         reason: info.reason,
