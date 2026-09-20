@@ -173,4 +173,65 @@ describe('ChamberVoice Companion Service', () => {
     assert.ok(body.details.runningSince.startsWith('running since'));
     assert.ok(body.details.lastActive.startsWith('last active'));
   });
+
+  test('session_snapshot triggers proactive alerts for finished and waiting-question transitions', async () => {
+    const alerts = [];
+    const origSendProactivePrompt = server.geminiSession?.sendProactivePrompt;
+    server.geminiSession.sendProactivePrompt = (text) => {
+      alerts.push(text);
+      return true;
+    };
+    const origConnected = server.geminiSession.getConnected;
+    server.geminiSession.getConnected = () => true;
+
+    try {
+      // 1. Initial snapshot: session is busy
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_flow', title: 'Task Flow', activity: 'busy', worktree: 'feat-flow' }],
+          },
+        }),
+      });
+
+      // 2. Next snapshot: session transitioned from busy to idle (finished!)
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_flow', title: 'Task Flow', activity: 'idle', worktree: 'feat-flow' }],
+          },
+        }),
+      });
+
+      assert.equal(alerts.length, 1);
+      assert.match(alerts[0], /finished working and is now idle/);
+      assert.match(alerts[0], /Task Flow/);
+
+      // 3. Next snapshot: session entered waiting-question
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_flow', title: 'Task Flow', activity: 'waiting-question', worktree: 'feat-flow' }],
+          },
+        }),
+      });
+
+      assert.equal(alerts.length, 2);
+      assert.match(alerts[1], /waiting-question/);
+      assert.match(alerts[1], /get_pending_question/);
+      assert.match(alerts[1], /answer_session_question/);
+    } finally {
+      server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
+      server.geminiSession.getConnected = origConnected;
+    }
+  });
 });

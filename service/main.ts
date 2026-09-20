@@ -39,6 +39,7 @@ async function main() {
 
   try {
     const boundPort = await server.start();
+    server.startSessionMonitor();
     console.log(`[ChamberVoice Service] Ready and listening on 127.0.0.1:${boundPort}`);
 
     // Reclaim port if held by a previous stale instance

@@ -51,6 +51,11 @@ export class ChamberVoiceServer {
   private activeProjectId: string | null = null;
   private liveAudioBuffer: string[] = [];
 
+  /** Previous session activities for detecting finish/block/question transitions. */
+  private previousSessionStates = new Map<string, { activity: string; title: string; worktree: string | null }>();
+  private lastAlertTimestamps = new Map<string, number>();
+  private sessionMonitorTimer: NodeJS.Timeout | null = null;
+
   /**
    * When each pending tool call was dispatched, keyed by call id.
    *
@@ -219,6 +224,95 @@ export class ChamberVoiceServer {
    */
   public pushSessionsToLive(): void {
     this.liveServer?.broadcast({ type: 'sessions', sessions: this.enrichedSessions() });
+  }
+
+  /**
+   * Compare new session states with previously observed states to detect
+   * when agents finish their work, become blocked on a question or permission,
+   * or enter error retry. Dispatches proactive spoken alerts to Gemini Live.
+   */
+  public checkSessionTransitions(
+    sessions: Array<{ id: string; title: string; activity?: string; worktree?: string | null }>,
+  ): void {
+    const now = Date.now();
+
+    for (const s of sessions) {
+      if (!s || !s.id) continue;
+      const prev = this.previousSessionStates.get(s.id);
+      const currActivity = s.activity || 'unknown';
+
+      if (prev) {
+        const prevActivity = prev.activity;
+        const isFinished =
+          (prevActivity === 'busy' || prevActivity === 'running' || prevActivity === 'retrying') &&
+          currActivity === 'idle';
+        const isQuestion = currActivity === 'waiting-question' && prevActivity !== 'waiting-question';
+        const isPermission = currActivity === 'waiting-permission' && prevActivity !== 'waiting-permission';
+        const isError = currActivity === 'retrying' && prevActivity !== 'retrying';
+
+        let alertText: string | null = null;
+
+        if (isFinished) {
+          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
+        } else if (isQuestion) {
+          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}") (or get_session_details("${s.id}")), explain the question and candidate options concisely over voice, and ask the developer how to proceed before submitting their answer using answer_session_question("${s.id}", answer). Do NOT tell the developer to open OpenChamber on a desktop.]`;
+        } else if (isPermission) {
+          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
+        } else if (isError) {
+          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") encountered an error and is retrying. Notify the developer.]`;
+        }
+
+        if (alertText) {
+          const alertKey = `${s.id}:${currActivity}`;
+          const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
+          if (now - lastAlert > 10000) {
+            this.lastAlertTimestamps.set(alertKey, now);
+            this.log.info('session.alert', { sessionId: s.id, from: prevActivity, to: currActivity });
+            if (this.geminiSession && this.geminiSession.getConnected()) {
+              this.geminiSession.sendProactivePrompt(alertText);
+            }
+            this.liveServer?.broadcast({ type: 'sessionAlert', sessionId: s.id, activity: currActivity, alertText });
+            this.broadcastWs({ type: 'sessionAlert', sessionId: s.id, activity: currActivity, alertText });
+          }
+        }
+      }
+
+      this.previousSessionStates.set(s.id, {
+        activity: currActivity,
+        title: s.title || s.id,
+        worktree: s.worktree ?? null,
+      });
+    }
+  }
+
+  /**
+   * Proactively poll session activity from host when no panel is attached,
+   * enabling hands-free session completion and question notifications on mobile.
+   */
+  public async pollSessionActivity(): Promise<void> {
+    if (!this.hostClient.isConfigured() || !this.activeDirectory) return;
+    try {
+      const [sessions, activityMap] = await Promise.all([
+        this.hostClient.listSessions(this.activeDirectory),
+        this.hostClient.getSessionActivity().catch(() => ({} as Record<string, any>)),
+      ]);
+
+      const merged = sessions.map((s) => ({
+        id: s.id,
+        title: s.title,
+        directory: s.directory,
+        worktree: s.directory ? s.directory.split('/').filter(Boolean).pop() : null,
+        activity: activityMap[s.id] ?? 'unknown',
+        createdAt: s.createdAt,
+        updatedAt: s.updatedAt,
+      }));
+
+      this.latestSessions = merged;
+      this.checkSessionTransitions(merged);
+      this.pushSessionsToLive();
+    } catch {
+      // Host poll failed
+    }
   }
 
   public enrichedSessions(): any[] {
@@ -827,6 +921,7 @@ export class ChamberVoiceServer {
                 // The voice window has no subscription of its own, so session
                 // changes reach it through this push.
                 this.pushSessionsToLive();
+                this.checkSessionTransitions(payload.sessions);
               }
               this.sendJson(res, 200, { status: 'ok', sessionCount: this.latestSessions.length });
               return;
@@ -1008,6 +1103,30 @@ export class ChamberVoiceServer {
     });
   }
 
+  /**
+   * Poll host session activity while a call or voice window is live.
+   *
+   * The panel pushes snapshots on a desktop, but a phone has no panel: without
+   * this ticker the supervisor would never learn an agent finished or blocked.
+   * Polling runs only while something is listening, so an idle service is free.
+   */
+  public startSessionMonitor(intervalMs = 5000): void {
+    if (this.sessionMonitorTimer) return;
+    this.sessionMonitorTimer = setInterval(() => {
+      const hasListener = this.geminiSession?.getConnected() || this.liveServer?.isLinked();
+      if (hasListener) void this.pollSessionActivity();
+    }, intervalMs);
+    // The monitor must never hold the process open on its own.
+    this.sessionMonitorTimer.unref?.();
+  }
+
+  public stopSessionMonitor(): void {
+    if (this.sessionMonitorTimer) {
+      clearInterval(this.sessionMonitorTimer);
+      this.sessionMonitorTimer = null;
+    }
+  }
+
   private broadcastWs(msg: any): void {
     if (!this.wss) return;
     const text = JSON.stringify(msg);
@@ -1020,6 +1139,7 @@ export class ChamberVoiceServer {
 
   public stop(): Promise<void> {
     return new Promise((resolve) => {
+      this.stopSessionMonitor();
       this.geminiSession?.disconnect();
       if (this.wss) {
         for (const client of this.wss.clients) {

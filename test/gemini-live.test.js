@@ -131,8 +131,8 @@ describe('Gemini Live Protocol & Framing', () => {
 
   test('Setup message is sent before connected event so buffered audio cannot precede setup', async () => {
     const receivedFrames = [];
-    const customPort = 33998;
-    const customServer = new WebSocketServer({ port: customPort });
+    const customServer = new WebSocketServer({ port: 0 });
+    const customPort = customServer.address().port;
     customServer.on('connection', (ws) => {
       ws.on('message', (raw) => {
         receivedFrames.push(JSON.parse(raw.toString()));
