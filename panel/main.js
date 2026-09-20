@@ -1515,15 +1515,15 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
   };
 
-  // shared/session-request.js
+  // shared/session-request.ts
   function sanitizeBranchName(name) {
     if (!name || typeof name !== "string") return "task";
     const clean = name.trim().replace(/[^a-zA-Z0-9._-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
     return (clean || "task").slice(0, 80);
   }
   function buildStartSessionRequest(args, options) {
-    const branch = sanitizeBranchName(args?.branch_name);
-    const prompt = typeof args?.prompt === "string" ? args.prompt.trim() : "";
+    const branch = sanitizeBranchName(args.branch_name);
+    const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
     const providerId = options?.providerId || "gemini-live";
     const id = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const title = `Voice: ${branch}`.slice(0, 150);
@@ -1536,7 +1536,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       worktree: {
         kind: "new",
         name: branch,
-        baseBranch: args?.base_branch || void 0
+        baseBranch: args.base_branch || void 0
       }
     };
     if (options?.projectId) {
@@ -1545,7 +1545,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     return request;
   }
 
-  // shared/duration.js
+  // shared/duration.ts
   function formatRelativeTime(ms) {
     if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
     if (ms < 5e3) return "just now";
@@ -1575,7 +1575,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     return `last active ${rel}`;
   }
 
-  // shared/transcript-export.js
+  // shared/transcript-export.ts
   function formatTranscriptForClipboard(messages) {
     if (!Array.isArray(messages)) return "";
     return messages.filter((m) => m && typeof m.text === "string" && m.text.trim().length > 0).map((m) => {

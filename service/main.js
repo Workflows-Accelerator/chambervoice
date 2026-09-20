@@ -5020,7 +5020,7 @@ import path3 from "node:path";
 import os2 from "node:os";
 import { DatabaseSync } from "node:sqlite";
 
-// shared/duration.js
+// shared/duration.ts
 function formatDurationHuman(ms) {
   if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
   if (ms < 5e3) return "just now";
@@ -6134,15 +6134,15 @@ function searchRoster(entries, options) {
   }).slice(0, limit);
 }
 
-// shared/session-request.js
+// shared/session-request.ts
 function sanitizeBranchName(name) {
   if (!name || typeof name !== "string") return "task";
   const clean = name.trim().replace(/[^a-zA-Z0-9._-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
   return (clean || "task").slice(0, 80);
 }
 function buildStartSessionRequest(args, options) {
-  const branch = sanitizeBranchName(args?.branch_name);
-  const prompt = typeof args?.prompt === "string" ? args.prompt.trim() : "";
+  const branch = sanitizeBranchName(args.branch_name);
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
   const providerId = options?.providerId || "gemini-live";
   const id = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const title = `Voice: ${branch}`.slice(0, 150);
@@ -6155,7 +6155,7 @@ function buildStartSessionRequest(args, options) {
     worktree: {
       kind: "new",
       name: branch,
-      baseBranch: args?.base_branch || void 0
+      baseBranch: args.base_branch || void 0
     }
   };
   if (options?.projectId) {
@@ -7113,21 +7113,18 @@ ${conversationText}`;
   }
 };
 
-// shared/transcript.js
-var __defProp = Object.defineProperty;
-var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+// shared/transcript.ts
 var normalizeRole = (role) => {
   if (role === "user") return "user";
   if (role === "tool") return "tool";
   return "model";
 };
 var TranscriptLog = class {
+  entries = [];
+  openTurns = /* @__PURE__ */ new Map();
+  counter = 0;
+  limit;
   constructor(options = {}) {
-    __publicField(this, "entries", []);
-    __publicField(this, "openTurns", /* @__PURE__ */ new Map());
-    __publicField(this, "counter", 0);
-    __publicField(this, "limit");
     this.limit = options.limit ?? 400;
   }
   /**
@@ -9304,7 +9301,7 @@ var ChamberVoiceLiveServer = class {
   }
 };
 
-// shared/transcript-export.js
+// shared/transcript-export.ts
 function formatTranscriptForClipboard(messages) {
   if (!Array.isArray(messages)) return "";
   return messages.filter((m) => m && typeof m.text === "string" && m.text.trim().length > 0).map((m) => {
@@ -9420,6 +9417,7 @@ export {
   TOOL_DECLARATIONS,
   TaskboardReader,
   ToolExecutor,
+  TranscriptLog,
   UI_ACTIONS,
   buildLiveSystemPrompt,
   buildRoster,
@@ -9450,6 +9448,7 @@ export {
   resolvePricing,
   resolveProjectDirectory,
   rosterEntryForTool,
+  sanitizeBranchName,
   sanitizeLogValue,
   searchRoster,
   setLogger,

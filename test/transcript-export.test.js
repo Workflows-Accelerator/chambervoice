@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTranscriptForClipboard } from '../shared/transcript-export.js';
+import { formatTranscriptForClipboard } from '../service/main.js';
 
 test('formatTranscriptForClipboard formats transcript entries cleanly', () => {
   const items = [

@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TranscriptLog } from '../shared/transcript.js';
+import { TranscriptLog } from '../service/main.js';
 
 describe('TranscriptLog', () => {
   test('joins streamed fragments of one turn into a single entry', () => {

@@ -8,7 +8,9 @@
     "build:service": "esbuild service/main.ts --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=service/main.js",
     "build": "npm run build:panel && npm run build:service",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.js"
+    "pretest": "npm run build",
+    "test": "node --test test/*.test.js",
+    "verify": "npm run typecheck && npm test"
   },
   "openchamber": {
     "apiVersion": 1,

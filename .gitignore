@@ -1,8 +1,13 @@
 node_modules/
 .DS_Store
 
-# Compiled service modules. Only service/main.js is a real build output (the
-# manifest entry); per-module .js files shadow their .ts sources when esbuild
-# resolves a ./name.js import, which silently builds stale code.
+# Compiled modules beside their .ts sources. Only service/main.js and
+# panel/main.js are real build outputs (the manifest entry and the panel
+# bundle); any other per-module .js file shadows its .ts source when esbuild
+# or node resolves a ./name.js import, which silently runs stale code while
+# typecheck reads the fresh .ts and reports success.
 service/*.js
 !service/main.js
+shared/*.js
+live/*.js
+!live/main.js
