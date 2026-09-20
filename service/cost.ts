@@ -189,7 +189,12 @@ export function calculateLiveSessionCost(
       (usage as any).candidates_token_count ??
       (usage as any).response_token_count ??
       0;
-    outputText = candCount;
+    const isLiveAudio = !model || model.toLowerCase().includes('live');
+    if (isLiveAudio) {
+      outputAudio = candCount;
+    } else {
+      outputText = candCount;
+    }
   }
 
   // Thoughts tokens are billed as output text
@@ -277,11 +282,7 @@ export class LiveCostTracker {
     const searchCount =
       Number(metadata.searchQueriesCount ?? metadata.search_queries_count) || 0;
 
-    // Check if the metadata is reporting cumulative counts or deltas
-    const isCumulative =
-      rawPrompt >= this.lastPromptTokens &&
-      rawCandidates >= this.lastCandidatesTokens &&
-      (rawPrompt > 0 || rawCandidates > 0);
+    const isLiveAudio = !this.model || this.model.toLowerCase().includes('live');
 
     let currentInputText = 0;
     let currentInputAudio = 0;
@@ -291,7 +292,7 @@ export class LiveCostTracker {
 
     const promptDetails =
       metadata.promptTokensDetails ?? metadata.prompt_tokens_details;
-    if (Array.isArray(promptDetails)) {
+    if (Array.isArray(promptDetails) && promptDetails.length > 0) {
       for (const d of promptDetails) {
         const m = (d.modality || '').toUpperCase();
         const c = Number(d.tokenCount ?? d.token_count) || 0;
@@ -305,7 +306,7 @@ export class LiveCostTracker {
 
     const candidatesDetails =
       metadata.candidatesTokensDetails ?? metadata.candidates_tokens_details;
-    if (Array.isArray(candidatesDetails)) {
+    if (Array.isArray(candidatesDetails) && candidatesDetails.length > 0) {
       for (const d of candidatesDetails) {
         const m = (d.modality || '').toUpperCase();
         const c = Number(d.tokenCount ?? d.token_count) || 0;
@@ -313,35 +314,43 @@ export class LiveCostTracker {
         else if (m === 'AUDIO') currentOutputAudio += c;
       }
     } else {
-      currentOutputText = rawCandidates;
+      if (isLiveAudio) {
+        currentOutputAudio = rawCandidates;
+      } else {
+        currentOutputText = rawCandidates;
+      }
     }
 
-    if (isCumulative) {
-      this.usage.promptTokens = rawPrompt;
+    // In Gemini Live, promptTokenCount represents the instantaneous context window
+    // (conversation history + system prompt + tools). It is never compounded additively.
+    this.usage.promptTokens = rawPrompt;
+    this.usage.inputTextTokens = currentInputText;
+    this.usage.inputAudioTokens = currentInputAudio;
+    this.usage.inputImageTokens = currentInputImage;
+
+    // For candidates, detect if incoming frame is cumulative or a new turn delta
+    const isCumulativeCandidates =
+      rawCandidates >= this.lastCandidatesTokens &&
+      (rawCandidates > 0 || this.lastCandidatesTokens === 0);
+
+    if (isCumulativeCandidates) {
       this.usage.candidatesTokens = rawCandidates;
-      this.usage.thoughtsTokens = rawThoughts;
-      this.usage.totalTokens = rawTotal;
-      this.usage.inputTextTokens = currentInputText;
-      this.usage.inputAudioTokens = currentInputAudio;
-      this.usage.inputImageTokens = currentInputImage;
       this.usage.outputTextTokens = currentOutputText;
       this.usage.outputAudioTokens = currentOutputAudio;
-      this.usage.searchQueriesCount = Math.max(this.usage.searchQueriesCount, searchCount);
+      this.lastCandidatesTokens = rawCandidates;
     } else {
-      this.usage.promptTokens += rawPrompt;
+      // New turn reporting turn-specific candidate tokens
       this.usage.candidatesTokens += rawCandidates;
-      this.usage.thoughtsTokens += rawThoughts;
-      this.usage.totalTokens += rawTotal;
-      this.usage.inputTextTokens += currentInputText;
-      this.usage.inputAudioTokens += currentInputAudio;
-      this.usage.inputImageTokens += currentInputImage;
       this.usage.outputTextTokens += currentOutputText;
       this.usage.outputAudioTokens += currentOutputAudio;
-      this.usage.searchQueriesCount += searchCount;
+      this.lastCandidatesTokens = this.usage.candidatesTokens;
     }
 
-    this.lastPromptTokens = this.usage.promptTokens;
-    this.lastCandidatesTokens = this.usage.candidatesTokens;
+    this.usage.thoughtsTokens = Math.max(this.usage.thoughtsTokens, rawThoughts);
+    this.usage.totalTokens = this.usage.promptTokens + this.usage.candidatesTokens;
+    this.usage.searchQueriesCount = Math.max(this.usage.searchQueriesCount, searchCount);
+
+    this.lastPromptTokens = rawPrompt;
 
     if (metadata.promptTokensDetails) {
       this.usage.promptTokensDetails = metadata.promptTokensDetails;

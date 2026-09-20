@@ -205,7 +205,7 @@ describe('Gemini Live Pricing & Cost Engine', () => {
       assert.equal(resetState.cost.totalCost, 0);
     });
 
-    test('handles fallback when modality details are missing', () => {
+    test('handles fallback when modality details are missing and defaults to audio for live models', () => {
       const tracker = new LiveCostTracker({ model: 'gemini-3.8-live' });
       const snap = tracker.recordUsage({
         promptTokenCount: 1000,
@@ -214,8 +214,42 @@ describe('Gemini Live Pricing & Cost Engine', () => {
 
       assert.equal(snap.usage.promptTokens, 1000);
       assert.equal(snap.usage.candidatesTokens, 500);
+      assert.equal(snap.usage.outputAudioTokens, 500, 'For gemini-3.8-live, missing candidates details must default to output audio');
+      assert.equal(snap.usage.outputTextTokens, 0);
       assert.equal(snap.usage.totalTokens, 1500);
       assert.ok(snap.cost.totalCost > 0);
+      assert.equal(snap.cost.outputAudioCost, (500 / 1_000_000) * 12.0);
+    });
+
+    test('prevents prompt compounding latch when candidate tokens drop on subsequent turns', () => {
+      const tracker = new LiveCostTracker({ model: 'gemini-3.8-live' });
+
+      // Turn 1: Initial context ~4,500 tokens, model speaks 200 tokens
+      const turn1 = tracker.recordUsage({
+        promptTokenCount: 4500,
+        candidatesTokenCount: 200,
+      });
+      assert.equal(turn1.usage.promptTokens, 4500);
+      assert.equal(turn1.usage.candidatesTokens, 200);
+
+      // Turn 2: Context grew slightly to 5,000, but model gives short 40-token response
+      const turn2 = tracker.recordUsage({
+        promptTokenCount: 5000,
+        candidatesTokenCount: 40,
+      });
+
+      // Context should NOT compound 4500 + 5000 = 9500! Context is 5000 tokens.
+      assert.equal(turn2.usage.promptTokens, 5000, 'Prompt context must reflect current context size, not compounded sum');
+      // Total candidates across turns should accumulate: 200 + 40 = 240
+      assert.equal(turn2.usage.candidatesTokens, 240, 'Candidate tokens should accumulate across turns');
+
+      // Turn 3: Context is 5,500, model speaks 60 tokens
+      const turn3 = tracker.recordUsage({
+        promptTokenCount: 5500,
+        candidatesTokenCount: 60,
+      });
+      assert.equal(turn3.usage.promptTokens, 5500, 'Prompt context must be 5500, not 15000');
+      assert.equal(turn3.usage.candidatesTokens, 300, 'Candidate tokens should be 200 + 40 + 60 = 300');
     });
 
     test('parses protobuf snake_case usage metadata fields correctly', () => {
