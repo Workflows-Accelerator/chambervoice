@@ -1157,146 +1157,6 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
 .oc-sdk-text img { display: block; max-width: 100%; margin: 8px 0; border-radius: 8px; border: 1px solid ${mix(border, 60)}; }
 `;
 
-  // panel/audio-recorder.ts
-  var AudioRecorder = class _AudioRecorder {
-    audioCtx = null;
-    mediaStream = null;
-    processor = null;
-    sourceNode = null;
-    isRecording = false;
-    isMuted = false;
-    options;
-    constructor(options) {
-      this.options = options;
-    }
-    /** True when this document can legally hold a microphone permission. */
-    static canCaptureHere() {
-      return typeof window !== "undefined" && window.isSecureContext === true && window.location.origin !== "null" && Boolean(navigator.mediaDevices?.getUserMedia);
-    }
-    async start() {
-      if (this.isRecording) return;
-      if (!_AudioRecorder.canCaptureHere()) {
-        throw new Error(
-          "This document has no secure origin, so the browser will not grant microphone access. Use the voice window."
-        );
-      }
-      const constraints = {
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      this.mediaStream = stream;
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      this.audioCtx = new AudioContextClass();
-      if (this.audioCtx.state === "suspended") {
-        await this.audioCtx.resume();
-      }
-      this.sourceNode = this.audioCtx.createMediaStreamSource(this.mediaStream);
-      this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
-      const muteGain = this.audioCtx.createGain();
-      muteGain.gain.value = 0;
-      this.sourceNode.connect(this.processor);
-      this.processor.connect(muteGain);
-      muteGain.connect(this.audioCtx.destination);
-      const inputSampleRate = this.audioCtx.sampleRate;
-      const outputSampleRate = 16e3;
-      this.processor.onaudioprocess = (e) => {
-        const out = e.outputBuffer.getChannelData(0);
-        out.fill(0);
-        if (this.isMuted) {
-          this.options.onVolumeChange?.(0);
-          return;
-        }
-        const input = e.inputBuffer.getChannelData(0);
-        let sum = 0;
-        for (let i = 0; i < input.length; i++) {
-          sum += input[i] * input[i];
-        }
-        const rms = Math.sqrt(sum / input.length);
-        this.options.onVolumeChange?.(Math.min(1, rms * 5));
-        const downsampled = this.downsampleBuffer(input, inputSampleRate, outputSampleRate);
-        const int16Buffer = new Int16Array(downsampled.length);
-        for (let i = 0; i < downsampled.length; i++) {
-          const s = Math.max(-1, Math.min(1, downsampled[i]));
-          int16Buffer[i] = s < 0 ? s * 32768 : s * 32767;
-        }
-        const base64 = this.arrayBufferToBase64(int16Buffer.buffer);
-        this.options.onPcmChunk(base64);
-      };
-      this.isRecording = true;
-    }
-    stop() {
-      if (!this.isRecording) return;
-      this.isRecording = false;
-      if (this.processor) {
-        this.processor.disconnect();
-        this.processor = null;
-      }
-      if (this.sourceNode) {
-        this.sourceNode.disconnect();
-        this.sourceNode = null;
-      }
-      if (this.mediaStream) {
-        this.mediaStream.getTracks().forEach((track) => track.stop());
-        this.mediaStream = null;
-      }
-      if (this.audioCtx) {
-        this.audioCtx.close().catch(() => {
-        });
-        this.audioCtx = null;
-      }
-      this.options.onVolumeChange?.(0);
-    }
-    setMuted(muted2) {
-      this.isMuted = muted2;
-      if (muted2) {
-        this.options.onVolumeChange?.(0);
-      }
-    }
-    getIsMuted() {
-      return this.isMuted;
-    }
-    getIsRecording() {
-      return this.isRecording;
-    }
-    downsampleBuffer(buffer, inputRate, outputRate) {
-      if (outputRate === inputRate) {
-        return buffer;
-      }
-      const sampleRateRatio = inputRate / outputRate;
-      const newLength = Math.round(buffer.length / sampleRateRatio);
-      const result = new Float32Array(newLength);
-      let offsetResult = 0;
-      let offsetBuffer = 0;
-      while (offsetResult < result.length) {
-        const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
-        let accum = 0;
-        let count = 0;
-        for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
-          accum += buffer[i];
-          count++;
-        }
-        result[offsetResult] = count > 0 ? accum / count : buffer[offsetBuffer];
-        offsetResult++;
-        offsetBuffer = nextOffsetBuffer;
-      }
-      return result;
-    }
-    arrayBufferToBase64(buffer) {
-      let binary = "";
-      const bytes = new Uint8Array(buffer);
-      const len = bytes.byteLength;
-      for (let i = 0; i < len; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      return window.btoa(binary);
-    }
-  };
-
   // panel/audio-player.ts
   var AudioPlayer = class {
     audioCtx = null;
@@ -1608,13 +1468,12 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var activeModel = DEFAULT_GEMINI_MODEL;
   var activeModelName = () => modelDisplayName(activeModel);
   var host = connectHost();
-  var audioRecorder = null;
   var audioPlayer = null;
   var visualizer = null;
+  var micMuted = false;
   var isConnected = false;
   var isPolling = false;
   var voiceLinked = false;
-  var directWs = null;
   var activeSessions = [];
   var activeProjectId = null;
   var activeProjectDirectory = null;
@@ -1657,7 +1516,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     elStatusBadge.className = "status-badge";
     if (status === "live") {
       elStatusBadge.classList.add("live");
-      visualizer?.setMode(audioRecorder?.getIsMuted() ? "muted" : "listening");
+      visualizer?.setMode(micMuted ? "muted" : "listening");
     } else if (status === "speaking") {
       elStatusBadge.classList.add("speaking");
       visualizer?.setMode("speaking");
@@ -1820,28 +1679,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         } else {
           if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
           updateActivity(`Model: ${activeModelName()} | Standby`);
-          visualizer?.setMode(audioRecorder?.getIsMuted() ? "muted" : "listening");
-          elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? "Microphone muted" : "Listening for speech...";
+          visualizer?.setMode(micMuted ? "muted" : "listening");
+          elVoiceStatusText.textContent = micMuted ? "Microphone muted" : "Listening for speech...";
           if (isConnected) updateStatus("live", "Connected");
-        }
-      }
-    });
-    audioRecorder = new AudioRecorder({
-      onPcmChunk: (base64Pcm) => {
-        sendAudioChunk(base64Pcm);
-      },
-      onVolumeChange: (vol) => {
-        if (!audioPlayer?.getIsPlaying() && !audioRecorder?.getIsMuted()) {
-          visualizer?.setVolume(vol);
-          if (vol > 0.05) {
-            visualizer?.setMode("listening");
-            elVoiceStatusText.textContent = "Hearing your voice...";
-            updateActivity("Listening: Voice detected");
-          } else {
-            visualizer?.setMode("listening");
-            elVoiceStatusText.textContent = "Listening for speech...";
-            updateActivity(`Model: ${activeModelName()} | Standby`);
-          }
         }
       }
     });
@@ -1909,24 +1749,6 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       return false;
     }
   }
-  async function sendAudioChunk(base64Pcm) {
-    if (directWs && directWs.readyState === WebSocket.OPEN) {
-      directWs.send(JSON.stringify({ type: "audioInput", pcmBase64: base64Pcm }));
-      return;
-    }
-    try {
-      const res = await host.serviceRequest({
-        method: "POST",
-        path: "/audio/input",
-        body: JSON.stringify({ pcmBase64: base64Pcm })
-      });
-      if (res.status === 200 && res.body) {
-        const data = JSON.parse(res.body);
-        handleServicePayload(data);
-      }
-    } catch {
-    }
-  }
   async function startEventPolling() {
     if (isPolling) return;
     isPolling = true;
@@ -1965,6 +1787,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
     if (typeof data.liveLinked === "boolean") {
       setVoiceLinkState(data.liveLinked);
+    }
+    if (typeof data.micMuted === "boolean" && data.micMuted !== micMuted) {
+      renderMicMuted(data.micMuted);
     }
     if (data.cost || data.usage) {
       updateCostUI(data.cost, data.usage);
@@ -2300,7 +2125,6 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     if (isConnected) {
       isConnected = false;
       isPolling = false;
-      audioRecorder?.stop();
       audioPlayer?.stopPlayback();
       voiceLinked = false;
       for (const bubble of openTurnBubbles.values()) bubble.classList.remove("streaming");
@@ -2371,7 +2195,6 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       elVoiceStatusText.textContent = micReady ? "Waiting for voice window to connect..." : "Connected (output active)";
       updateActivity(`Model: ${model} | Standby`);
     } catch (err) {
-      audioRecorder?.stop();
       updateStatus("error", "Connection failed");
       elConnectLabel.textContent = "Connect";
       elBtnConnect.className = "btn btn-primary";
@@ -2451,23 +2274,38 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     });
   } catch {
   }
-  elBtnMute.onclick = () => {
-    if (!audioRecorder) return;
-    const newMuted = !audioRecorder.getIsMuted();
-    audioRecorder.setMuted(newMuted);
-    if (newMuted) {
-      elMuteLabel.textContent = "Unmute";
-      elBtnMute.classList.add("btn-danger");
+  function renderMicMuted(muted2) {
+    micMuted = muted2;
+    elMuteLabel.textContent = muted2 ? "Unmute" : "Mute";
+    elBtnMute.classList.toggle("btn-danger", muted2);
+    elBtnMute.setAttribute("aria-pressed", muted2 ? "true" : "false");
+    if (muted2) {
       elVoiceStatusText.textContent = "Microphone muted";
       visualizer?.setMode("muted");
       updateActivity("Microphone muted");
     } else {
-      elMuteLabel.textContent = "Mute";
-      elBtnMute.classList.remove("btn-danger");
       elVoiceStatusText.textContent = "Listening for speech...";
       visualizer?.setMode("listening");
       updateActivity(`Model: ${activeModelName()} | Standby`);
     }
+  }
+  elBtnMute.onclick = () => {
+    if (!voiceLinked) {
+      updateActivity("Open the voice window to control the microphone");
+      elVoiceStatusText.textContent = "No microphone: the voice window is closed";
+      return;
+    }
+    const next = !micMuted;
+    void host.serviceRequest({
+      method: "POST",
+      path: "/control",
+      body: JSON.stringify({ action: "mute", payload: { muted: next } })
+    }).then((res) => {
+      if (res.status === 200) renderMicMuted(next);
+      else updateActivity("Mute failed: the microphone is unchanged");
+    }).catch(() => {
+      updateActivity("Mute failed: the microphone is unchanged");
+    });
   };
   elBtnConnect.onclick = () => {
     void toggleConnection();

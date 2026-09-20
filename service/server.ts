@@ -88,6 +88,15 @@ export class ChamberVoiceServer {
   private muteTimer: NodeJS.Timeout | null = null;
 
   /**
+   * Authoritative microphone mute state.
+   *
+   * Held here because two surfaces show it and only one of them owns the
+   * microphone: the panel cannot open a mic at all, so it has to be told. Any
+   * surface that renders a mute indicator reads this rather than assuming.
+   */
+  private micMuted = false;
+
+  /**
    * When each pending tool call was dispatched, keyed by call id.
    *
    * A tool that never comes back is the failure that leaves the user listening
@@ -737,6 +746,10 @@ export class ChamberVoiceServer {
       this.liveServer?.endCall();
       this.callStartedAt = 0;
       this.totalStandbySavedSeconds = 0;
+      // Clear the mic state with the call. A mute left set would make the next
+      // call start with the indicator claiming muted, or worse, disagreeing
+      // with the fresh voice window that has an open microphone.
+      this.micMuted = false;
       this.notifyPollers();
       return;
     }
@@ -754,6 +767,14 @@ export class ChamberVoiceServer {
 
     if (action === 'mute') {
       const muted = payload.muted === true;
+      this.micMuted = muted;
+
+      // The microphone lives in the voice window, so the window is the only
+      // place a mute can actually take effect. Relaying it is what makes mute
+      // real when the request came from the panel, which holds no microphone
+      // and could otherwise only relabel its own button.
+      this.liveServer?.broadcast({ type: 'control', action: 'mute', payload: { muted } });
+
       this.broadcastWs({ type: 'micMuted', muted });
       this.pendingTranscripts.push({
         role: 'model',
@@ -1318,6 +1339,10 @@ export class ChamberVoiceServer {
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
             cost: this.getEnrichedCost(),
             connected: this.geminiSession?.getConnected() || false,
+            // Authoritative mic state, so the panel indicator follows the real
+            // microphone instead of guessing from its own button presses.
+            micMuted: this.micMuted,
+            liveLinked: this.liveServer?.isLinked() ?? false,
           });
           return;
         }
@@ -1642,6 +1667,7 @@ export class ChamberVoiceServer {
             servicePort: this.config.port,
             liveLinked: this.liveServer?.isLinked() || false,
             liveListening: this.liveServer?.isListening() || false,
+            micMuted: this.micMuted,
             livePort: this.config.livePort,
             livePageVersion: LIVE_PAGE_VERSION,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),

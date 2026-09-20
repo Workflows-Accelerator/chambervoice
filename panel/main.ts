@@ -1,6 +1,5 @@
 import { connectHost } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
-import { AudioRecorder } from './audio-recorder.js';
 import { AudioPlayer } from './audio-player.js';
 import { AudioVisualizer } from './visualizer.js';
 import { buildStartSessionRequest } from '../shared/session-request.js';
@@ -46,9 +45,19 @@ const activeModelName = (): string => modelDisplayName(activeModel);
 
 const host = connectHost();
 
-let audioRecorder: AudioRecorder | null = null;
 let audioPlayer: AudioPlayer | null = null;
 let visualizer: AudioVisualizer | null = null;
+
+/**
+ * Whether the microphone is muted.
+ *
+ * The microphone belongs to the voice window - this panel runs in a sandboxed
+ * iframe with an opaque origin, where getUserMedia is refused outright - so
+ * this is a reflection of state the service reports, never a local guess. The
+ * panel previously toggled a recorder it had never started, which left the
+ * button claiming "Microphone muted" while the real microphone stayed live.
+ */
+let micMuted = false;
 
 let isConnected = false;
 let isPolling = false;
@@ -103,7 +112,7 @@ function updateStatus(status: 'disconnected' | 'connecting' | 'live' | 'speaking
   elStatusBadge.className = 'status-badge';
   if (status === 'live') {
     elStatusBadge.classList.add('live');
-    visualizer?.setMode(audioRecorder?.getIsMuted() ? 'muted' : 'listening');
+    visualizer?.setMode(micMuted ? 'muted' : 'listening');
   } else if (status === 'speaking') {
     elStatusBadge.classList.add('speaking');
     visualizer?.setMode('speaking');
@@ -302,32 +311,13 @@ function setupAudioPipeline() {
       } else {
         if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
         updateActivity(`Model: ${activeModelName()} | Standby`);
-        visualizer?.setMode(audioRecorder?.getIsMuted() ? 'muted' : 'listening');
-        elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? 'Microphone muted' : 'Listening for speech...';
+        visualizer?.setMode(micMuted ? 'muted' : 'listening');
+        elVoiceStatusText.textContent = micMuted ? 'Microphone muted' : 'Listening for speech...';
         if (isConnected) updateStatus('live', 'Connected');
       }
     },
   });
 
-  audioRecorder = new AudioRecorder({
-    onPcmChunk: (base64Pcm) => {
-      sendAudioChunk(base64Pcm);
-    },
-    onVolumeChange: (vol) => {
-      if (!audioPlayer?.getIsPlaying() && !audioRecorder?.getIsMuted()) {
-        visualizer?.setVolume(vol);
-        if (vol > 0.05) {
-          visualizer?.setMode('listening');
-          elVoiceStatusText.textContent = 'Hearing your voice...';
-          updateActivity('Listening: Voice detected');
-        } else {
-          visualizer?.setMode('listening');
-          elVoiceStatusText.textContent = 'Listening for speech...';
-          updateActivity(`Model: ${activeModelName()} | Standby`);
-        }
-      }
-    },
-  });
 }
 
 /**
@@ -490,6 +480,13 @@ function handleServicePayload(data: any) {
   // 3b. Reflect whether the voice window is currently streaming audio
   if (typeof data.liveLinked === 'boolean') {
     setVoiceLinkState(data.liveLinked);
+  }
+
+  // 3b-ii. Follow the authoritative microphone state. This is what makes the
+  // indicator honest: a mute tapped in the voice window shows up here too, and
+  // a mute that failed to apply never shows up at all.
+  if (typeof data.micMuted === 'boolean' && data.micMuted !== micMuted) {
+    renderMicMuted(data.micMuted);
   }
 
   // 3c. Real-time cost and usage telemetry HUD
@@ -873,7 +870,6 @@ async function toggleConnection() {
     // 1. Instant local shutdown and state update (zero lag)
     isConnected = false;
     isPolling = false;
-    audioRecorder?.stop();
     audioPlayer?.stopPlayback();
     voiceLinked = false;
     // Close any turn still streaming, so a half-finished sentence is not left
@@ -958,7 +954,6 @@ async function toggleConnection() {
       : 'Connected (output active)';
     updateActivity(`Model: ${model} | Standby`);
   } catch (err: any) {
-    audioRecorder?.stop();
     updateStatus('error', 'Connection failed');
     elConnectLabel.textContent = 'Connect';
     elBtnConnect.className = 'btn btn-primary';
@@ -1047,23 +1042,56 @@ try {
   });
 } catch {}
 
-elBtnMute.onclick = () => {
-  if (!audioRecorder) return;
-  const newMuted = !audioRecorder.getIsMuted();
-  audioRecorder.setMuted(newMuted);
-  if (newMuted) {
-    elMuteLabel.textContent = 'Unmute';
-    elBtnMute.classList.add('btn-danger');
+/**
+ * Show the microphone state the service reports.
+ *
+ * Called when a mute is acknowledged rather than when the button is pressed, so
+ * the indicator describes the real microphone instead of an intention.
+ */
+function renderMicMuted(muted: boolean): void {
+  micMuted = muted;
+  elMuteLabel.textContent = muted ? 'Unmute' : 'Mute';
+  elBtnMute.classList.toggle('btn-danger', muted);
+  elBtnMute.setAttribute('aria-pressed', muted ? 'true' : 'false');
+
+  if (muted) {
     elVoiceStatusText.textContent = 'Microphone muted';
     visualizer?.setMode('muted');
     updateActivity('Microphone muted');
   } else {
-    elMuteLabel.textContent = 'Mute';
-    elBtnMute.classList.remove('btn-danger');
     elVoiceStatusText.textContent = 'Listening for speech...';
     visualizer?.setMode('listening');
     updateActivity(`Model: ${activeModelName()} | Standby`);
   }
+}
+
+elBtnMute.onclick = () => {
+  // The microphone is held by the voice window, so muting has to travel:
+  // panel -> service -> window. Without the window linked there is no
+  // microphone to mute and pretending otherwise is what made this button lie.
+  if (!voiceLinked) {
+    updateActivity('Open the voice window to control the microphone');
+    elVoiceStatusText.textContent = 'No microphone: the voice window is closed';
+    return;
+  }
+
+  const next = !micMuted;
+
+  void host
+    .serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({ action: 'mute', payload: { muted: next } }),
+    })
+    .then((res) => {
+      // Only claim the change once the service has taken it. The broadcast
+      // that follows is what actually settles the indicator.
+      if (res.status === 200) renderMicMuted(next);
+      else updateActivity('Mute failed: the microphone is unchanged');
+    })
+    .catch(() => {
+      updateActivity('Mute failed: the microphone is unchanged');
+    });
 };
 
 elBtnConnect.onclick = () => {

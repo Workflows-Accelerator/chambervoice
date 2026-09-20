@@ -4668,6 +4668,10 @@ function renderLivePage(options) {
       if (msg.type === 'control') {
         if (msg.action === 'standby') enterStandby((msg.payload && msg.payload.reason) || '');
         else if (msg.action === 'wake') wakeFromStandby('agent');
+        // A mute issued from the panel: the panel holds no microphone, so it
+        // can only take effect here. Applied without echoing a control back,
+        // which would loop.
+        else if (msg.action === 'mute') applyMute(!!(msg.payload && msg.payload.muted));
         return;
       }
       if (msg.type === 'status') {
@@ -4905,16 +4909,28 @@ function renderLivePage(options) {
     });
   }
 
-  btnMute.addEventListener('click', function () {
-    muted = !muted;
+  /**
+   * Put the microphone into the given state and show it.
+   *
+   * Shared by the button here and by a mute relayed from the service, so a
+   * mute issued from the panel takes exactly the same path as a local tap and
+   * the two surfaces cannot drift into disagreeing about the mic.
+   */
+  function applyMute(next) {
+    if (muted === next) return;
+    muted = next;
     audio.setMuted(muted);
     setMuteVisual(muted);
     btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
-    send({ type: 'control', action: 'mute', payload: { muted: muted } });
     if (!speaking) {
       if (muted) { setStatus('muted', 'Muted'); setStage('Muted', 'Tap the microphone to speak again'); }
       else { setStatus('live', 'Listening'); setStage('Listening', 'Say what you need'); }
     }
+  }
+
+  btnMute.addEventListener('click', function () {
+    applyMute(!muted);
+    send({ type: 'control', action: 'mute', payload: { muted: muted } });
   });
 
   btnHangUp.addEventListener('click', function () {
@@ -7272,6 +7288,14 @@ var ChamberVoiceServer = class {
   inactivityTimer = null;
   muteTimer = null;
   /**
+   * Authoritative microphone mute state.
+   *
+   * Held here because two surfaces show it and only one of them owns the
+   * microphone: the panel cannot open a mic at all, so it has to be told. Any
+   * surface that renders a mute indicator reads this rather than assuming.
+   */
+  micMuted = false;
+  /**
    * When each pending tool call was dispatched, keyed by call id.
    *
    * A tool that never comes back is the failure that leaves the user listening
@@ -7821,6 +7845,7 @@ var ChamberVoiceServer = class {
       this.liveServer?.endCall();
       this.callStartedAt = 0;
       this.totalStandbySavedSeconds = 0;
+      this.micMuted = false;
       this.notifyPollers();
       return;
     }
@@ -7835,6 +7860,8 @@ var ChamberVoiceServer = class {
     }
     if (action === "mute") {
       const muted = payload.muted === true;
+      this.micMuted = muted;
+      this.liveServer?.broadcast({ type: "control", action: "mute", payload: { muted } });
       this.broadcastWs({ type: "micMuted", muted });
       this.pendingTranscripts.push({
         role: "model",
@@ -8304,7 +8331,11 @@ var ChamberVoiceServer = class {
             toolCalls,
             usage: this.latestUsage || this.geminiSession?.getUsage() || null,
             cost: this.getEnrichedCost(),
-            connected: this.geminiSession?.getConnected() || false
+            connected: this.geminiSession?.getConnected() || false,
+            // Authoritative mic state, so the panel indicator follows the real
+            // microphone instead of guessing from its own button presses.
+            micMuted: this.micMuted,
+            liveLinked: this.liveServer?.isLinked() ?? false
           });
           return;
         }
@@ -8581,6 +8612,7 @@ var ChamberVoiceServer = class {
             servicePort: this.config.port,
             liveLinked: this.liveServer?.isLinked() || false,
             liveListening: this.liveServer?.isListening() || false,
+            micMuted: this.micMuted,
             livePort: this.config.livePort,
             livePageVersion: LIVE_PAGE_VERSION,
             liveOriginConfigured: Boolean(this.config.livePublicOrigin),

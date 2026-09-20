@@ -249,6 +249,9 @@ describe('Live call behaviour', () => {
     const payload = await fetch(`http://127.0.0.1:${config.port}/audio/events`).then((r) => r.json());
     const texts = payload.transcripts.map((t) => t.text).join(' ');
     assert.match(texts, /Microphone muted/);
+    // The transcript notice alone is just text. The panel indicator follows
+    // this flag, so it is what keeps the two surfaces honest with each other.
+    assert.equal(payload.micMuted, true, 'the mic state must be reported, not just narrated');
 
     socket.close();
     await new Promise((r) => socket.on('close', r));

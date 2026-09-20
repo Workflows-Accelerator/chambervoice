@@ -2203,6 +2203,10 @@ export function renderLivePage(options: LivePageOptions): string {
       if (msg.type === 'control') {
         if (msg.action === 'standby') enterStandby((msg.payload && msg.payload.reason) || '');
         else if (msg.action === 'wake') wakeFromStandby('agent');
+        // A mute issued from the panel: the panel holds no microphone, so it
+        // can only take effect here. Applied without echoing a control back,
+        // which would loop.
+        else if (msg.action === 'mute') applyMute(!!(msg.payload && msg.payload.muted));
         return;
       }
       if (msg.type === 'status') {
@@ -2440,16 +2444,28 @@ export function renderLivePage(options: LivePageOptions): string {
     });
   }
 
-  btnMute.addEventListener('click', function () {
-    muted = !muted;
+  /**
+   * Put the microphone into the given state and show it.
+   *
+   * Shared by the button here and by a mute relayed from the service, so a
+   * mute issued from the panel takes exactly the same path as a local tap and
+   * the two surfaces cannot drift into disagreeing about the mic.
+   */
+  function applyMute(next) {
+    if (muted === next) return;
+    muted = next;
     audio.setMuted(muted);
     setMuteVisual(muted);
     btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
-    send({ type: 'control', action: 'mute', payload: { muted: muted } });
     if (!speaking) {
       if (muted) { setStatus('muted', 'Muted'); setStage('Muted', 'Tap the microphone to speak again'); }
       else { setStatus('live', 'Listening'); setStage('Listening', 'Say what you need'); }
     }
+  }
+
+  btnMute.addEventListener('click', function () {
+    applyMute(!muted);
+    send({ type: 'control', action: 'mute', payload: { muted: muted } });
   });
 
   btnHangUp.addEventListener('click', function () {
