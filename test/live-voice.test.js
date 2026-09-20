@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
 
 import { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from '../service/main.js';
-import { renderLivePage } from '../service/main.js';
+import { renderLivePage, readLiveScript } from '../service/main.js';
 import { ChamberVoiceLiveServer } from '../service/main.js';
 
 describe('LiveSessionTokens', () => {
@@ -90,11 +90,21 @@ describe('LiveSessionTokens', () => {
 });
 
 describe('renderLivePage', () => {
-  test('embeds the token and streams at 16kHz', () => {
+  test('passes the token to the page as config data', () => {
+    // The token used to be interpolated into JavaScript source as
+    // `var TOKEN = '...'`. It now travels in a JSON block, so assert the value
+    // arrives rather than the shape of a line of code.
     const html = renderLivePage({ token: 'abc123' });
-    assert.match(html, /var TOKEN = 'abc123'/);
-    assert.match(html, /TARGET_RATE = 16000/);
-    assert.match(html, /getUserMedia/);
+    const config = JSON.parse(html.match(/id="live-config"[^>]*>([\s\S]*?)<\/script>/i)[1]);
+    assert.equal(config.token, 'abc123');
+  });
+
+  test('capture and playback rates live in the bundled client', () => {
+    const client = readLiveScript();
+    // esbuild rewrites 16000 as 16e3, so match the value rather than digits.
+    assert.match(client, /TARGET_RATE\s*=\s*16e?3?0*/, 'capture rate must reach the client');
+    assert.match(client, /OUTPUT_RATE\s*=\s*24e?3?0*/, 'playback rate must reach the client');
+    assert.match(client, /getUserMedia/, 'the client is what opens the microphone');
   });
 
   test('carries no sandbox directive that would reopen the origin bug', () => {
@@ -102,10 +112,15 @@ describe('renderLivePage', () => {
     assert.ok(!/sandbox/i.test(html), 'voice page must keep a real origin');
   });
 
-  test('escapes a hostile token rather than breaking out of the script', () => {
-    const html = renderLivePage({ token: "'; alert(1); var x='" });
-    assert.ok(!html.includes("'; alert(1); var x='"));
-    assert.ok(!/<\/script>/i.test(html.split('var TOKEN')[1].split('\n')[0]));
+  test('a hostile token cannot break out of the config block', () => {
+    const hostile = "'; alert(1); var x='";
+    const html = renderLivePage({ token: hostile });
+
+    // As JSON data the value is inert: it round-trips exactly and cannot become
+    // code, which is what the old interpolated form risked.
+    const config = JSON.parse(html.match(/id="live-config"[^>]*>([\s\S]*?)<\/script>/i)[1]);
+    assert.equal(config.token, hostile);
+    assert.ok(!/<script>\s*['"]?;\s*alert/i.test(html), 'token must not become executable');
   });
 
   test('contains no emoji', () => {

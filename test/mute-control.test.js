@@ -110,15 +110,21 @@ describe('mute control reaches the window that owns the microphone', () => {
 
 describe('the voice page acts on a relayed mute', () => {
   test('the page handles a mute control from the service', async () => {
-    const { renderLivePage } = await import('../service/main.js');
-    const html = renderLivePage({ token: 't', wsPath: '/live/ws', needsAuth: false });
+    const { liveClientSource } = await import('./helpers/live-surface.js');
+    const client = liveClientSource();
 
-    // The page already routes 'control' messages for standby and wake; mute
-    // must be routed the same way or a panel-issued mute dies in transit.
+    // The page routes 'control' messages for standby and wake; mute must be
+    // routed the same way or a panel-issued mute dies in transit. Checked in
+    // the source: the bundle minifies quotes and property access.
     assert.match(
-      html,
-      /msg\.action === 'mute'/,
+      client,
+      /msg\.action\s*===\s*['"]mute['"]/,
       'the voice page must handle a relayed mute control'
+    );
+    assert.match(
+      client,
+      /applyMute\(/,
+      'a relayed mute must go through the same path as a local one'
     );
   });
 });

@@ -110,9 +110,16 @@ export { GeminiLiveSession } from './gemini-live.js';
 export { ChamberVoiceServer } from './server.js';
 export { ChamberVoiceLiveServer } from './live-server.js';
 export { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from './live-session.js';
-export { renderLivePage, renderWebManifest } from './live-page.js';
-export { renderOrbScript, ORB_PALETTES } from './live-orb.js';
-export { renderAudioScript, renderCaptureWorkletSource, generateSilentWav, TARGET_RATE, OUTPUT_RATE } from './live-audio.js';
+export {
+  renderLivePage,
+  renderWebManifest,
+  readLiveMarkup,
+  readLiveStyles,
+  readLiveScript,
+  readLiveWorklet,
+  LIVE_PAGE_VERSION,
+} from './live-page.js';
+export { generateSilentWav } from './silence-wav.js';
 export {
   ChamberVoiceLogger,
   getLogger,

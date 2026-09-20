@@ -1,6 +1,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChamberVoiceLiveServer, renderLivePage, renderWebManifest } from '../service/main.js';
+import { liveSurface } from './helpers/live-surface.js';
 
 describe('PWA & Live Voice Enhancements', () => {
   let server;
@@ -38,7 +39,7 @@ describe('PWA & Live Voice Enhancements', () => {
   });
 
   test('renderLivePage includes project selector, resume control, taskboard link, and close button', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('projectSelect'), 'HTML should contain project selector');
     assert.ok(html.includes('btnResume'), 'HTML should contain resume call control');
     assert.ok(html.includes('linkTaskboard'), 'HTML should contain taskboard link');
@@ -113,19 +114,19 @@ describe('PWA & Live Voice Enhancements', () => {
   });
 
   test('renderLivePage defines full-height responsive sheet and taskSheet', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('taskSheet'), 'HTML should contain taskSheet');
     assert.ok(html.includes('height: 75vh') || html.includes('height: 75dvh'), 'Sheet must have explicit height for full opening');
   });
 
   test('renderLivePage includes enhanced visual mute state with mic-slash', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('mic-slash') || html.includes('line-strike'), 'Mute icon must include visual slash/strike element');
     assert.ok(html.includes('muted-active') || html.includes('cbtn.muted'), 'Mute button must have dedicated muted style state');
   });
 
   test('renderLivePage includes responsive error card with copy button and dismiss action', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('id="errorCard"'), 'HTML must contain errorCard element');
     assert.ok(html.includes('id="btnCopyError"'), 'HTML must contain copy error button');
     assert.ok(html.includes('id="btnDismissError"'), 'HTML must contain dismiss error button');
@@ -136,14 +137,14 @@ describe('PWA & Live Voice Enhancements', () => {
 
 describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
   test('control row drops the ghost Stop button and stays centered', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(!html.includes('btnStopAudio'), 'Stop button must be removed entirely');
     assert.ok(!html.includes('stopLabel'), 'Stop label must be removed entirely');
     assert.match(html, /\.control-row\s*\{[^}]*justify-content:\s*center/, '.control-row must center its visible children');
   });
 
   test('renderLivePage includes Reset Conversation and Resume Call controls', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('id="btnReset"'), 'HTML must contain reset button');
     assert.ok(html.includes('id="btnResume"'), 'HTML must contain resume button');
     assert.ok(html.includes('Reset Conversation'), 'Reset button must be labelled');
@@ -151,24 +152,25 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
   });
 
   test('renderLivePage reset control clears the transcript and reconnects fresh', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('function resetTranscript'), 'must define resetTranscript');
     assert.ok(html.includes("btnReset.addEventListener"), 'reset button needs a click handler');
     assert.ok(html.includes('setCallControls'), 'controls must switch between active and stopped states');
   });
 
   test('renderLivePage keeps full-height sheet and adds touch snap gestures', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('height: 75vh') || html.includes('height: 75dvh'), 'Sheet must keep an explicit default height');
     assert.ok(html.includes('35dvh'), 'must define a compact snap point');
     assert.ok(html.includes('95dvh'), 'must define an expanded snap point');
-    assert.ok(html.includes("addEventListener('touchstart'"), 'must listen for touchstart');
-    assert.ok(html.includes("addEventListener('touchmove'"), 'must listen for touchmove');
-    assert.ok(html.includes("addEventListener('touchend'"), 'must listen for touchend');
+    // Event names survive minification; the quote style doesn't.
+    assert.match(html, /addEventListener\(['"]touchstart['"]/);
+    assert.match(html, /addEventListener\(['"]touchmove['"]/);
+    assert.match(html, /addEventListener\(['"]touchend['"]/);
   });
 
   test('renderLivePage styles rich task cards with repo, state, and colored labels', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('.task-card'), 'task card container must be styled');
     assert.ok(html.includes('.task-repo'), 'repo tag must be styled');
     assert.ok(html.includes('.task-state'), 'state pill must be styled');
@@ -177,7 +179,7 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
   });
 
   test('renderLivePage includes cost telemetry bottom sheet and clickable pill', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('id="btnCostDetails"'), 'must have clickable cost pill button');
     assert.ok(html.includes('id="costSheet"'), 'must have cost bottom sheet');
     assert.ok(html.includes('id="csTotalCost"'), 'must show total cost in sheet');
@@ -190,8 +192,13 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
   });
 
   test('renderLivePage guards standby state so cold-disconnect does not end call or show error', () => {
-    const html = renderLivePage({ token: 'test-token' });
+    const html = liveSurface();
     assert.ok(html.includes('msg.standby === true'), 'must check msg.standby on status messages');
-    assert.ok(html.includes("msg.reason !== 'Client requested disconnect'"), 'must not treat requested disconnect as error');
+    // Quote style varies with minification; the comparison itself is the invariant.
+    assert.match(
+      html,
+      /msg\.reason\s*!==\s*['"]Client requested disconnect['"]/,
+      'must not treat requested disconnect as error'
+    );
   });
 });

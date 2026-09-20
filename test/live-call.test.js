@@ -4,6 +4,10 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 import { ChamberVoiceServer, GeminiLiveSession, ChamberVoiceLiveServer } from '../service/main.js';
 import { renderLivePage } from '../service/main.js';
+import { liveSurface } from './helpers/live-surface.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Regression tests for the faults reported from a real call:
@@ -259,7 +263,9 @@ describe('Live call behaviour', () => {
 });
 
 describe('Voice window contents', () => {
-  const html = renderLivePage({ token: 'abc123' });
+  // The page is served as markup plus stylesheet plus client bundle, so these
+  // assertions look at the whole surface the browser receives.
+  const html = liveSurface({ token: 'abc123' });
 
   test('plays audio in the same document that captures it', () => {
     assert.match(html, /playPcmChunk/);
@@ -293,8 +299,9 @@ describe('Voice window contents', () => {
   });
 
   test('plays output at 24kHz and captures at 16kHz', () => {
-    assert.match(html, /OUTPUT_RATE = 24000/);
-    assert.match(html, /TARGET_RATE = 16000/);
+    // Rates are exported constants now; esbuild emits them as 24e3 / 16e3.
+    assert.match(html, /OUTPUT_RATE\s*=\s*24e?3?0*/);
+    assert.match(html, /TARGET_RATE\s*=\s*16e?3?0*/);
   });
 
   test('still carries no sandbox directive', () => {
@@ -324,8 +331,14 @@ describe('Voice window contents', () => {
 });
 
 describe('Voice window session display', () => {
-  const page = renderLivePage({ token: 'x' });
-  const script = page.match(/<script>([\s\S]*?)<\/script>/g).join('\n');
+  const page = liveSurface({ token: 'x' });
+  // Client logic is checked against its source, not the minified bundle:
+  // esbuild rewrites identifiers and literals, so matching bundle text asserts
+  // the bundler's output format rather than the program's behaviour.
+  const script = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'live', 'main.ts'),
+    'utf8',
+  );
 
   test('renders session state, worktree and idle duration', () => {
     assert.match(page, /idleMs/);
@@ -360,7 +373,8 @@ describe('Voice window session display', () => {
 
   test('the orb is the stage centre piece', () => {
     assert.match(page, /id="orb"/);
-    assert.match(page, /ChamberVoiceOrb\.create/);
+    // The orb was reached through a window global; it is a module import now.
+    assert.match(script, /createOrb\(/);
   });
 
   test('retains extensive transcript history and styles tool calls', () => {

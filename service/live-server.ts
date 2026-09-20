@@ -3,11 +3,20 @@ import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 
 import { LiveSessionTokens } from './live-session.js';
-import { renderLivePage } from './live-page.js';
-import { renderCaptureWorkletSource, generateSilentWav } from './live-audio.js';
+import { renderLivePage, readLiveStyles, readLiveScript, readLiveWorklet } from './live-page.js';
+import { generateSilentWav } from './silence-wav.js';
 
+/**
+ * The client program is an external module now, so no inline script needs
+ * permitting and 'unsafe-inline' is gone from script-src. Styles keep it for
+ * the handful of inline style attributes in the markup.
+ *
+ * script-src stays 'self' because the bundle is served from this origin. The
+ * page carries no sandbox directive: capture is refused on an opaque origin, so
+ * a real origin is exactly what makes the microphone work.
+ */
 const LIVE_CSP =
-  "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:;";
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:;";
 
 export function reclaimStalePort(port: number): boolean {
   if (process.platform !== 'linux' || !port || port <= 0) return false;
@@ -351,12 +360,38 @@ export class ChamberVoiceLiveServer {
     }
 
     if (url.pathname === '/live/worklet.js' && req.method === 'GET') {
-      const code = renderCaptureWorkletSource();
+      const code = readLiveWorklet();
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'public, max-age=3600',
         'X-Content-Type-Options': 'nosniff',
         'Access-Control-Allow-Origin': '*',
+      });
+      res.end(code);
+      return;
+    }
+
+    // The page's own assets. Deliberately not behind the one-time token: the
+    // page redeems its token once, and requiring one per asset would break
+    // every reload - which on a phone means a dropped call. They contain no
+    // secrets, only the same program shipped inside the extension.
+    if (url.pathname === '/live/styles.css' && req.method === 'GET') {
+      const css = readLiveStyles();
+      res.writeHead(200, {
+        'Content-Type': 'text/css; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(css);
+      return;
+    }
+
+    if (url.pathname === '/live/main.js' && req.method === 'GET') {
+      const code = readLiveScript();
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
       });
       res.end(code);
       return;

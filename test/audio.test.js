@@ -1,4 +1,9 @@
 import { test, describe } from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 import assert from 'node:assert/strict';
 
 describe('Web Audio PCM Pipeline & Resampling', () => {
@@ -66,14 +71,15 @@ describe('Web Audio PCM Pipeline & Resampling', () => {
   });
 
   test('AudioWorklet source includes 350ms pre-roll circular buffer and hangover VAD', async () => {
-    const { renderCaptureWorkletSource, renderAudioScript } = await import('../service/main.js');
-    const worklet = renderCaptureWorkletSource();
+    // The worklet is a real module now, so read it from source - which is also
+    // where the values actually live rather than in a rendered string.
+    const worklet = fs.readFileSync(path.join(root, 'live', 'worklet.ts'), 'utf8');
     assert.match(worklet, /_preRollCapacity\s*=\s*Math\.round\(rate\s*\*\s*0\.35\)/, 'Must have 350ms pre-roll buffer');
     assert.match(worklet, /_ringBuffer\s*=\s*new Float32Array/, 'Must maintain Float32 ring buffer');
     assert.match(worklet, /_hangoverSamples\s*=\s*Math\.round\(rate\s*\*\s*0\.60\)/, 'Must maintain 600ms hangover');
     assert.match(worklet, /_noiseFloor/, 'Must track adaptive noise floor');
 
-    const script = renderAudioScript();
-    assert.match(script, /hangoverSamples\s*=\s*Math\.round\(captureCtx\.sampleRate\s*\*\s*0\.60\)/, 'ScriptProcessor fallback must have hangover');
+    const script = fs.readFileSync(path.join(root, 'live', 'audio.ts'), 'utf8');
+    assert.match(script, /hangoverSamples\s*=\s*Math\.round\(capCtx\.sampleRate\s*\*\s*0\.60\)/, 'ScriptProcessor fallback must have hangover');
   });
 });

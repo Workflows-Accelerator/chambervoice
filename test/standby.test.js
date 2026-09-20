@@ -4,9 +4,17 @@ import {
   ChamberVoiceServer,
   GeminiLiveSession,
   renderLivePage,
-  renderAudioScript,
   TOOL_DECLARATIONS,
 } from '../service/main.js';
+import { liveSurface, liveClientSource } from './helpers/live-surface.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const liveAudioSource = () => fs.readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'live', 'audio.ts'),
+  'utf8',
+);
 
 describe('Voice standby surface', () => {
   test('declares the enter_standby and resume_standby tools', () => {
@@ -16,31 +24,36 @@ describe('Voice standby surface', () => {
   });
 
   test('live page exposes standby and wake controls with wiring', () => {
-    const html = renderLivePage({ token: 'standby-token' });
+    // Client wiring and constants live in the bundle/source, not the markup.
+    const html = liveSurface();
     assert.ok(html.includes('id="btnStandby"'), 'standby button must exist');
     assert.ok(html.includes('id="btnWake"'), 'wake button must exist');
-    assert.ok(html.includes('function enterStandby'), 'page must define enterStandby');
-    assert.ok(html.includes('function wakeFromStandby'), 'page must define wakeFromStandby');
-    assert.ok(html.includes("msg.type === 'sessionAlert'"), 'page must react to session alerts');
-    assert.ok(html.includes("msg.action === 'standby'"), 'page must react to a standby control');
-    assert.ok(html.includes("msg.action === 'wake'"), 'page must react to a wake control');
+    const client = liveClientSource();
+    assert.ok(client.includes('function enterStandby'), 'page must define enterStandby');
+    assert.ok(client.includes('function wakeFromStandby'), 'page must define wakeFromStandby');
+    assert.match(client, /msg\.type\s*===\s*['"]sessionAlert['"]/, 'page must react to session alerts');
+    assert.match(client, /msg\.action\s*===\s*['"]standby['"]/, 'page must react to a standby control');
+    assert.match(client, /msg\.action\s*===\s*['"]wake['"]/, 'page must react to a wake control');
   });
 
   test('live page sets up 90-second inactivity auto-standby and heartbeat keepalive', () => {
-    const html = renderLivePage({ token: 'standby-token' });
-    assert.match(html, /INACTIVITY_STANDBY_MS\s*=\s*90000/);
-    assert.match(html, /startHeartbeat/);
-    assert.match(html, /type:\s*'heartbeat'/);
+    // Client wiring and constants live in the bundle/source, not the markup.
+    const client = liveClientSource();
+    assert.match(client, /INACTIVITY_STANDBY_MS\s*=\s*90000/, 'inactivity must be 90s');
+    assert.ok(client.includes('startHeartbeat'), 'page must keep the socket alive');
+    assert.match(client, /type:\s*['"]heartbeat['"]/, 'heartbeat must be sent on the socket');
   });
 
   test('live page uses beforeunload rather than pagehide to avoid dropping background calls', () => {
-    const html = renderLivePage({ token: 'standby-token' });
-    assert.ok(html.includes("addEventListener('beforeunload'"), 'must use beforeunload');
-    assert.ok(!html.includes("addEventListener('pagehide'"), 'must not drop calls on pagehide');
+    // Client wiring and constants live in the bundle/source, not the markup.
+    const client = liveClientSource();
+    assert.ok(/addEventListener\(['"]beforeunload['"]/.test(client), 'must use beforeunload');
+    assert.ok(!/addEventListener\(['"]pagehide['"]/.test(client), 'must not drop calls on pagehide');
   });
 
   test('audio engine synthesizes a wake chime', () => {
-    const script = renderAudioScript();
+    // The audio engine is live/audio.ts now; assert against its source.
+    const script = liveAudioSource();
     assert.ok(script.includes('function playWakeChime'), 'audio engine must define playWakeChime');
     assert.match(script, /playWakeChime:\s*playWakeChime/, 'playWakeChime must be exposed on the API');
   });

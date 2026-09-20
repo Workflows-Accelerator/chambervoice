@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="chambervoice-page-version" content="__PAGE_VERSION__">
+<meta name="theme-color" content="#0b0f17">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ChamberVoice">
+<link rel="manifest" href="__MANIFEST_HREF__">
+<link rel="stylesheet" href="/live/styles.css">
+<title>ChamberVoice Live</title>
+</head>
+<body>
+
+<div class="main-col">
+  <header class="topbar">
+    <span class="brand">ChamberVoice</span>
+    <div class="topbar-right">
+      <div class="pill" id="statusPill">
+        <span class="dot"></span>
+        <span id="statusText">Starting</span>
+      </div>
+      <button id="btnCostDetails" class="cost-pill-btn" type="button" aria-label="View Cost & Usage Details">
+        <span class="call-duration" id="callDuration" style="font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--txt-muted);">00:00</span>
+        <span class="pill-divider" id="pillDivider" style="opacity: 0.4; margin: 0 4px; font-family: var(--mono); font-size: 11px; color: var(--txt-muted);">·</span>
+        <span class="cost" id="cost"></span>
+      </button>
+    </div>
+  </header>
+
+  <div class="subbar">
+    <div class="project-selector-wrap">
+      <svg class="proj-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+      </svg>
+      <select id="projectSelect" class="project-select" aria-label="Select Project">
+        <option value="">Current Project</option>
+      </select>
+    </div>
+    <div class="subbar-actions">
+      <button id="linkTaskboard" class="subbar-btn" type="button" title="Open Task Board">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>Tasks</span>
+      </button>
+      <button id="btnCloseWindow" class="subbar-btn btn-close" type="button" title="Close Window" style="display:none;">
+        <span>Close</span>
+      </button>
+    </div>
+  </div>
+
+  <main class="stage">
+    <div class="stage-hero">
+      <div class="orb-wrap">
+        <canvas id="orb"></canvas>
+      </div>
+
+      <div class="stage-text">
+        <h1 class="voice-state" id="voiceState">Requesting microphone</h1>
+        <p class="voice-hint" id="voiceHint">Allow access when your browser asks</p>
+      </div>
+    </div>
+
+    <div class="captions" id="captions"></div>
+
+    <div class="error-card" id="errorCard" role="alert" aria-live="assertive">
+      <div class="error-card-header">
+        <span class="error-card-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span id="errorTitle">Connection error</span>
+        </span>
+        <button class="btn-dismiss-error" id="btnDismissError" type="button" aria-label="Dismiss error">&times;</button>
+      </div>
+      <div class="error-card-text" id="errorText"></div>
+      <div class="error-card-actions">
+        <button class="btn-copy-error" id="btnCopyError" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span id="btnCopyErrorLabel">Copy error</span>
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <div class="controls">
+    <button class="sheet-handle" id="sheetOpen" type="button">
+      Sessions <span class="count" id="sessionCount">0</span>
+    </button>
+
+    <div class="control-row">
+      <div class="cbtn-cell" id="muteCell">
+        <button class="cbtn" id="btnMute" type="button" disabled aria-label="Mute microphone">
+          <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+            <line class="mic-slash" x1="2" y1="2" x2="22" y2="22" stroke="currentColor" stroke-width="2.5" />
+          </svg>
+        </button>
+        <span class="cbtn-label" id="muteLabel">Mute</span>
+      </div>
+
+      <div class="cbtn-cell" id="hangCell">
+        <button class="cbtn hang" id="btnHangUp" type="button" disabled aria-label="End call">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+            <line x1="23" y1="1" x2="1" y2="23"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">End</span>
+      </div>
+
+      <div class="cbtn-cell" id="standbyCell">
+        <button class="cbtn" id="btnStandby" type="button" aria-label="Enter standby">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">Standby</span>
+      </div>
+
+      <div class="cbtn-cell" id="wakeCell" style="display:none;">
+        <button class="cbtn go" id="btnWake" type="button" aria-label="Wake the call">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>
+        </button>
+        <span class="cbtn-label">Wake</span>
+      </div>
+
+      <button class="action-btn" id="btnReset" type="button" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 2v6h6"/>
+          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L3 8"/>
+        </svg>
+        Reset Conversation
+      </button>
+      <button class="action-btn primary" id="btnResume" type="button" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+          <path d="M23 1l-9 9"/>
+          <path d="M17 1h6v6"/>
+        </svg>
+        Resume Call
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<aside class="sheet" id="sheet">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">Active sessions</span>
+    <button class="sheet-close" id="sheetClose" type="button">Done</button>
+  </div>
+  <div class="session-list" id="sessionList">
+    <div class="empty">No sessions yet.</div>
+  </div>
+</aside>
+
+<aside class="sheet" id="taskSheet">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head">
+    <span class="sheet-title" id="taskSheetTitle">Task Board</span>
+    <button class="sheet-close" id="taskSheetClose" type="button">Done</button>
+  </div>
+  <div class="task-list" id="taskList">
+    <div class="empty">No tasks yet.</div>
+  </div>
+</aside>
+
+<aside class="sheet" id="costSheet">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">Cost & Usage Telemetry</span>
+    <button class="sheet-close" id="costSheetClose" type="button">Done</button>
+  </div>
+  <div class="cost-sheet-body">
+    <div class="cost-summary-card">
+      <div class="cost-summary-label">Estimated Total Cost</div>
+      <div class="cost-summary-val" id="csTotalCost">$0.0000</div>
+      <div class="cost-summary-sub" id="csModelName">&mdash;</div>
+    </div>
+
+    <div class="cost-grid" style="margin-bottom: 2px;">
+      <div class="cost-grid-item" style="grid-column: 1 / -1;">
+        <div class="cost-item-label">Call Duration</div>
+        <div class="cost-item-val" id="csCallDurationVal">00:00</div>
+        <div class="cost-item-sub" id="csCallDurationSub">0s active</div>
+      </div>
+    </div>
+
+    <div class="cost-grid">
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Input Audio</div>
+        <div class="cost-item-val" id="csAudioInVal">$0.0000</div>
+        <div class="cost-item-sub" id="csAudioInTok">0 tokens</div>
+      </div>
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Output Audio</div>
+        <div class="cost-item-val" id="csAudioOutVal">$0.0000</div>
+        <div class="cost-item-sub" id="csAudioOutTok">0 tokens</div>
+      </div>
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Context (Input Text)</div>
+        <div class="cost-item-val" id="csTextInVal">$0.0000</div>
+        <div class="cost-item-sub" id="csTextInTok">0 tokens</div>
+      </div>
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Model Thinking</div>
+        <div class="cost-item-val" id="csThinkVal">$0.0000</div>
+        <div class="cost-item-sub" id="csThinkTok">0 tokens</div>
+      </div>
+    </div>
+
+    <div class="cost-section-title">Optimization & Savings</div>
+    <div class="savings-card">
+      <div class="savings-row">
+        <span>Cold Standby Saved</span>
+        <strong id="csStandbySaved" style="color: var(--succ);">$0.0000</strong>
+      </div>
+      <div class="savings-sub" id="csStandbyTime">0s cold sleep ($0 token burn)</div>
+      <div class="savings-divider"></div>
+      <div class="savings-row">
+        <span>Compaction Status</span>
+        <strong id="csCompactionStatus" style="color: var(--txt-muted);">Monitoring</strong>
+      </div>
+      <div class="savings-sub" id="csCompactionSaved">Preserving recent verbatim turns</div>
+    </div>
+  </div>
+</aside>
+
+<div class="notice" id="notice"></div>
+
+<div id="authModal" class="auth-modal" style="display:none;">
+  <div class="auth-card">
+    <div class="auth-title">Unlock ChamberVoice</div>
+    <p class="auth-desc">Enter your OpenChamber password to connect</p>
+    <form id="authForm" onsubmit="return false;">
+      <input type="password" id="authPassword" class="auth-input" placeholder="Password" autocomplete="current-password" required />
+      <div id="authError" class="auth-error" style="display:none;"></div>
+      <button type="submit" id="btnAuthSubmit" class="btn-auth">Connect</button>
+    </form>
+  </div>
+</div>
+
+<!--
+  Configuration as data, not code. The service fills this block; the browser
+  never executes a JSON script, so no page value can break out into the program.
+-->
+<script id="live-config" type="application/json">__LIVE_CONFIG__</script>
+<script type="module" src="/live/main.js"></script>
+</body>
+</html>
