@@ -19,6 +19,15 @@ export interface PendingToolCall {
   timestamp: number;
 }
 
+function formatToolCallArgs(args: any): string {
+  if (!args || typeof args !== 'object' || Object.keys(args).length === 0) return '';
+  const entries = Object.entries(args).map(([k, v]) => {
+    const val = typeof v === 'string' ? (v.length > 35 ? `${v.slice(0, 32)}...` : v) : JSON.stringify(v);
+    return `${k}: ${val}`;
+  });
+  return entries.join(', ');
+}
+
 export class ChamberVoiceServer {
   private config: ServiceConfig;
   private geminiSession: GeminiLiveSession | null = null;
@@ -52,9 +61,11 @@ export class ChamberVoiceServer {
   private liveAudioBuffer: string[] = [];
 
   /** Previous session activities for detecting finish/block/question transitions. */
-  private previousSessionStates = new Map<string, { activity: string; title: string; worktree: string | null }>();
+  private previousSessionStates = new Map<string, { activity: string; title: string; worktree: string | null; outcome?: string | null }>();
+  private activeAlertedActivities = new Map<string, string>();
   private lastAlertTimestamps = new Map<string, number>();
   private pendingIdleTimers = new Map<string, NodeJS.Timeout>();
+  private pendingPermissionTimers = new Map<string, NodeJS.Timeout>();
   private sessionMonitorTimer: NodeJS.Timeout | null = null;
 
   /**
@@ -171,6 +182,7 @@ export class ChamberVoiceServer {
       tools: this.voiceToolNames(),
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
       cost: this.latestCost || this.geminiSession?.getCost() || null,
+      standby: this.clientStandby,
     };
   }
 
@@ -214,8 +226,11 @@ export class ChamberVoiceServer {
       this.geminiSession.updateOptions({ apiKey });
     }
     this.liveAudioBuffer = [];
+    this.clientStandby = false;
     if (this.geminiSession && !this.geminiSession.getConnected()) {
       this.geminiSession.connect();
+    } else if (this.geminiSession?.getConnected()) {
+      void this.reconcileSessionsOnConnect();
     }
     return { ok: true };
   }
@@ -253,9 +268,17 @@ export class ChamberVoiceServer {
         const isFinished =
           (prevActivity === 'busy' || prevActivity === 'running' || prevActivity === 'retrying') &&
           currActivity === 'idle';
-        const isQuestion = currActivity === 'waiting-question' && prevActivity !== 'waiting-question';
-        const isPermission = currActivity === 'waiting-permission' && prevActivity !== 'waiting-permission';
+        const isQuestion =
+          currActivity === 'waiting-question' &&
+          this.activeAlertedActivities.get(s.id) !== 'waiting-question';
+        const isPermission =
+          currActivity === 'waiting-permission' &&
+          this.activeAlertedActivities.get(s.id) !== 'waiting-permission';
         const isError = currActivity === 'retrying' && prevActivity !== 'retrying';
+
+        if (currActivity !== 'waiting-question' && currActivity !== 'waiting-permission') {
+          this.activeAlertedActivities.delete(s.id);
+        }
 
         if (isFinished) {
           // OpenCode agents frequently touch idle for a few hundred milliseconds between
@@ -266,8 +289,11 @@ export class ChamberVoiceServer {
               this.pendingIdleTimers.delete(s.id);
               const latest = this.previousSessionStates.get(s.id);
               if (latest && latest.activity === 'idle') {
-                const text = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
-                this.dispatchSessionAlert(s.id, 'idle', s.title, text);
+                const isFailed = latest.outcome === 'failed';
+                const text = isFailed
+                  ? `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || 'default'}") stopped with an error or failure. Notify the developer that the agent failed or encountered an error, and offer to inspect the error messages or check git status.]`
+                  : `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
+                this.dispatchSessionAlert(s.id, isFailed ? 'failed' : 'idle', latest.title, text);
               }
             }, 1500);
             timer.unref?.();
@@ -286,9 +312,34 @@ export class ChamberVoiceServer {
         if (isQuestion) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}"). Note: If the request is a bundle of multiple questions, walk through ALL questions conversationally with the developer to collect their choice for each one, then submit answers: [ans1, ans2, ...] together. Partial answers will be rejected by the tool. Do NOT tell the developer to open OpenChamber on a desktop.]`;
         } else if (isPermission) {
-          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
+          // Debounce permission alerts (600ms settling window) to prevent race conditions
+          // where auto-accept or background replies resolve the request before user notification.
+          if (!this.pendingPermissionTimers.has(s.id)) {
+            const permTimer = setTimeout(async () => {
+              this.pendingPermissionTimers.delete(s.id);
+              const latest = this.previousSessionStates.get(s.id);
+              if (latest && latest.activity === 'waiting-permission') {
+                const isAuto = await this.hostClient.getSessionAutoAccept(s.id).catch(() => false);
+                if (isAuto) return;
+                const title = latest.title || s.title;
+                const worktree = latest.worktree || s.worktree || 'default';
+                const text = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${title}" (worktree "${worktree}") is in 'waiting-permission' state and requires permission approval. Call get_session_details("${s.id}") to inspect the requested permission. Inform the developer and ask if they'd like you to approve it, deny it, or enable auto-accept mode so future permissions run hands-free. Call approve_permission("${s.id}"), deny_permission("${s.id}"), or set_session_auto_accept("${s.id}", true) directly over voice.]`;
+                this.dispatchSessionAlert(s.id, 'waiting-permission', title, text);
+              }
+            }, 600);
+            permTimer.unref?.();
+            this.pendingPermissionTimers.set(s.id, permTimer);
+          }
         } else if (isError) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") encountered an error and is retrying. Notify the developer.]`;
+        }
+
+        if (currActivity !== 'waiting-permission') {
+          const permTimer = this.pendingPermissionTimers.get(s.id);
+          if (permTimer) {
+            clearTimeout(permTimer);
+            this.pendingPermissionTimers.delete(s.id);
+          }
         }
 
         if (alertText) {
@@ -300,6 +351,7 @@ export class ChamberVoiceServer {
         activity: currActivity,
         title: s.title || s.id,
         worktree: s.worktree ?? null,
+        outcome: (s as any).outcome ?? null,
       });
     }
   }
@@ -313,6 +365,10 @@ export class ChamberVoiceServer {
     const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
     if (now - lastAlert < 8000) return;
     this.lastAlertTimestamps.set(alertKey, now);
+
+    if (activity === 'waiting-permission' || activity === 'waiting-question') {
+      this.activeAlertedActivities.set(sessionId, activity);
+    }
 
     this.log.info('session.alert', { sessionId, activity });
 
@@ -362,24 +418,81 @@ export class ChamberVoiceServer {
     try {
       const [sessions, activityMap] = await Promise.all([
         this.hostClient.listSessions(this.activeDirectory),
-        this.hostClient.getSessionActivity().catch(() => ({} as Record<string, any>)),
+        this.hostClient.getSessionActivity(this.activeDirectory).catch(() => ({} as Record<string, any>)),
       ]);
 
-      const merged = sessions.map((s) => ({
-        id: s.id,
-        title: s.title,
-        directory: s.directory,
-        worktree: worktreeLabel(s.directory, this.activeDirectory),
-        activity: activityMap[s.id] ?? 'unknown',
-        createdAt: s.createdAt,
-        updatedAt: s.updatedAt,
-      }));
+      const existingMap = new Map(this.latestSessions.map((s) => [s.id, s]));
+      const merged = sessions.map((s) => {
+        const existing = existingMap.get(s.id);
+        return {
+          id: s.id,
+          title: s.title || existing?.title || s.id,
+          directory: s.directory || existing?.directory || null,
+          worktree: existing?.worktree || worktreeLabel(s.directory, this.activeDirectory),
+          activity: activityMap[s.id] ?? existing?.activity ?? 'unknown',
+          createdAt: s.createdAt ?? existing?.createdAt ?? null,
+          updatedAt: s.updatedAt ?? existing?.updatedAt ?? null,
+          outcome: existing?.outcome ?? null,
+        };
+      });
 
       this.latestSessions = merged;
       this.checkSessionTransitions(merged);
       this.pushSessionsToLive();
     } catch {
       // Host poll failed
+    }
+  }
+
+  /**
+   * Reconciles session states when a call starts or resumes, ensuring that any
+   * blockers or finished sessions that occurred while away are immediately reported.
+   */
+  public async reconcileSessionsOnConnect(): Promise<void> {
+    if (!this.hostClient.isConfigured()) return;
+    if (!this.activeDirectory) {
+      this.activeDirectory = resolveProjectDirectory();
+      if (!this.activeDirectory) {
+        const projects = await this.hostClient.listProjects().catch(() => []);
+        if (projects.length > 0) this.activeDirectory = projects[0].path;
+      }
+    }
+    if (!this.activeDirectory) return;
+
+    // Snapshot what was known before this poll
+    const prevStates = new Map(this.previousSessionStates);
+
+    // Reset alert tracking so the fresh Gemini session receives current blockers
+    this.activeAlertedActivities.clear();
+    this.lastAlertTimestamps.clear();
+
+    await this.pollSessionActivity();
+
+    // Check current sessions for active blockers or sessions that finished while away
+    for (const s of this.latestSessions) {
+      if (!s || !s.id) continue;
+      const activity = s.activity;
+      const prev = prevStates.get(s.id);
+
+      if (activity === 'waiting-question') {
+        const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") is currently waiting for your answer to a question. Call get_pending_question("${s.id}") and inform the developer immediately.]`;
+        this.dispatchSessionAlert(s.id, 'waiting-question', s.title, text);
+      } else if (activity === 'waiting-permission') {
+        const isAuto = await this.hostClient.getSessionAutoAccept(s.id).catch(() => false);
+        if (!isAuto) {
+          const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") is currently waiting for permission approval. Call get_session_details("${s.id}") to inspect it, and inform the developer so you can approve, deny, or enable auto-accept mode.]`;
+          this.dispatchSessionAlert(s.id, 'waiting-permission', s.title, text);
+        }
+      } else if (activity === 'retrying') {
+        const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") encountered an error and is retrying. Notify the developer.]`;
+        this.dispatchSessionAlert(s.id, 'retrying', s.title, text);
+      } else if (activity === 'idle' && prev && (prev.activity === 'busy' || prev.activity === 'running')) {
+        const isFailed = s.outcome === 'failed';
+        const text = isFailed
+          ? `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || 'default'}") stopped with an error or failure. Notify the developer.]`
+          : `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || 'default'}") finished working and is now idle. Summarize that the agent completed its task.]`;
+        this.dispatchSessionAlert(s.id, isFailed ? 'failed' : 'idle', s.title, text);
+      }
     }
   }
 
@@ -410,6 +523,8 @@ export class ChamberVoiceServer {
     }
 
     if (action === 'disconnect') {
+      this.clientStandby = false;
+      this.pendingStandbyAlerts = [];
       this.geminiSession?.disconnect();
       this.pendingAudioChunks = [];
       this.pendingToolCalls = [];
@@ -426,6 +541,7 @@ export class ChamberVoiceServer {
 
     if (action === 'wake') {
       this.setClientStandby(false);
+      void this.reconcileSessionsOnConnect();
       return;
     }
 
@@ -473,13 +589,18 @@ export class ChamberVoiceServer {
       rosterSize: this.latestSessions.length,
       pendingTools: this.pendingToolCalls.length,
     });
-    if (linked && this.geminiSession && !this.geminiSession.getConnected()) {
-      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
-      if (apiKey) {
-        this.config.geminiApiKey = apiKey;
-        this.geminiSession.updateOptions({ apiKey });
+    if (linked && this.geminiSession) {
+      this.clientStandby = false;
+      if (!this.geminiSession.getConnected()) {
+        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+        if (apiKey) {
+          this.config.geminiApiKey = apiKey;
+          this.geminiSession.updateOptions({ apiKey });
+        }
+        this.geminiSession.connect();
+      } else {
+        void this.reconcileSessionsOnConnect();
       }
-      this.geminiSession.connect();
     }
     if (!linked) {
       // A window that went away can never send 'wake', so standby ends with
@@ -552,6 +673,14 @@ export class ChamberVoiceServer {
 
       this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
 
+      const argsSummary = formatToolCallArgs(call.args);
+      const callText = `[Tool] Calling: ${call.name}${argsSummary ? `(${argsSummary})` : '()'}`;
+      const now = Date.now();
+      this.pendingTranscripts.push({ role: 'tool', text: callText, timestamp: now });
+      this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: callText, timestamp: now } });
+      this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: callText, timestamp: now } });
+      this.liveServer?.broadcast({ type: 'toolCallStart', callId: call.callId, name: call.name });
+
       // Standby is a voice-window control, not a host action: route it to the
       // window and answer the model here. Without a linked window there is no
       // microphone to idle, so the call is refused rather than holding alerts
@@ -571,7 +700,16 @@ export class ChamberVoiceServer {
           action: entering ? 'standby' : 'wake',
           payload: { reason: call.args?.reason || '', source: 'agent' },
         });
+        const started = this.toolCallStarts.get(call.callId);
+        const durationMs = started ? Date.now() - started.startedAt : 0;
         this.toolCallStarts.delete(call.callId);
+        const standbyText = `[Tool] ${call.name} -> ${entering ? 'standby' : 'active'} (${durationMs}ms)`;
+        const sNow = Date.now();
+        this.pendingTranscripts.push({ role: 'tool', text: standbyText, timestamp: sNow });
+        this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: standbyText, timestamp: sNow } });
+        this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: standbyText, timestamp: sNow } });
+        this.liveServer?.broadcast({ type: 'toolCallEnd', callId: call.callId, name: call.name });
+
         this.geminiSession?.sendToolResponse(call.callId, entering
           ? { status: 'standby', note: 'Microphone is idle. You will be woken when a session needs attention.' }
           : { status: 'active', note: 'Listening again.' });
@@ -604,15 +742,40 @@ export class ChamberVoiceServer {
         .then((outcome) => {
           if (outcome.delegated) return;
 
+          const started = this.toolCallStarts.get(call.callId);
+          const durationMs = started ? Date.now() - started.startedAt : 0;
           this.toolCallStarts.delete(call.callId);
+
+          const errorMsg = outcome.result?.error;
+          const statusMsg = outcome.result?.message || outcome.result?.status;
+          const resultText = errorMsg
+            ? `[Error] ${call.name} error: ${errorMsg} (${durationMs}ms)`
+            : `[Tool] ${call.name} done${statusMsg ? `: ${statusMsg}` : ''} (${durationMs}ms)`;
+
+          const doneNow = Date.now();
+          this.pendingTranscripts.push({ role: 'tool', text: resultText, timestamp: doneNow });
+          this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: resultText, timestamp: doneNow } });
+          this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: resultText, timestamp: doneNow } });
+          this.liveServer?.broadcast({ type: 'toolCallEnd', callId: call.callId, name: call.name });
+
           this.geminiSession?.sendToolResponse(call.callId, outcome.result ?? {});
         })
         .catch((error) => {
           // Reaching here means the executor's own guard failed. The model is
           // still told, because an unanswered call is the one outcome that
           // leaves the user listening to nothing.
+          const started = this.toolCallStarts.get(call.callId);
+          const durationMs = started ? Date.now() - started.startedAt : 0;
           this.toolCallStarts.delete(call.callId);
           this.log.error('tool.dispatchFailed', { callId: call.callId, name: call.name, err: error });
+
+          const errText = `[Error] ${call.name} failed: ${error?.message || 'The tool failed unexpectedly.'} (${durationMs}ms)`;
+          const errNow = Date.now();
+          this.pendingTranscripts.push({ role: 'tool', text: errText, timestamp: errNow });
+          this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: errText, timestamp: errNow } });
+          this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: errText, timestamp: errNow } });
+          this.liveServer?.broadcast({ type: 'toolCallEnd', callId: call.callId, name: call.name });
+
           this.geminiSession?.sendToolResponse(call.callId, {
             error: error?.message || 'The tool failed unexpectedly.',
           });
@@ -640,6 +803,7 @@ export class ChamberVoiceServer {
       this.liveServer?.broadcast({ type: 'status', connected: true, model: this.config.model });
       this.broadcastWs({ type: 'status', connected: true });
       this.notifyPollers();
+      void this.reconcileSessionsOnConnect();
     });
 
     this.geminiSession.on('error', (err: Error) => {
@@ -1014,6 +1178,20 @@ export class ChamberVoiceServer {
 
               if (callId && this.geminiSession) {
                 this.geminiSession.sendToolResponse(callId, output || {});
+              }
+
+              if (started?.name) {
+                const durationMs = started ? Date.now() - started.startedAt : 0;
+                const errorMsg = output?.error;
+                const statusMsg = output?.message || output?.status;
+                const resultText = errorMsg
+                  ? `[Error] ${started.name} error: ${errorMsg} (${durationMs}ms)`
+                  : `[Tool] ${started.name} done${statusMsg ? `: ${statusMsg}` : ''} (${durationMs}ms)`;
+                const doneNow = Date.now();
+                this.pendingTranscripts.push({ role: 'tool', text: resultText, timestamp: doneNow });
+                this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: resultText, timestamp: doneNow } });
+                this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: resultText, timestamp: doneNow } });
+                this.liveServer?.broadcast({ type: 'toolCallEnd', callId, name: started.name });
               }
 
               this.log.info('tool.completed', {

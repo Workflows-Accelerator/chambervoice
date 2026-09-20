@@ -360,6 +360,13 @@ describe('Voice window session display', () => {
     assert.match(page, /ChamberVoiceOrb\.create/);
   });
 
+  test('retains extensive transcript history and styles tool calls', () => {
+    assert.match(page, /captions\.children\.length > 500/);
+    assert.match(page, /\.caption\.log\.tool/);
+    assert.match(page, /toolCallStart/);
+    assert.match(page, /toolCallEnd/);
+  });
+
   test('the page is installable as a standalone app', () => {
     assert.match(page, /manifest\+json/);
     assert.match(page, /apple-mobile-web-app-capable/);

@@ -26,6 +26,19 @@ describe('Voice standby surface', () => {
     assert.ok(html.includes("msg.action === 'wake'"), 'page must react to a wake control');
   });
 
+  test('live page sets up 90-second inactivity auto-standby and heartbeat keepalive', () => {
+    const html = renderLivePage({ token: 'standby-token' });
+    assert.match(html, /INACTIVITY_STANDBY_MS\s*=\s*90000/);
+    assert.match(html, /startHeartbeat/);
+    assert.match(html, /type:\s*'heartbeat'/);
+  });
+
+  test('live page uses beforeunload rather than pagehide to avoid dropping background calls', () => {
+    const html = renderLivePage({ token: 'standby-token' });
+    assert.ok(html.includes("addEventListener('beforeunload'"), 'must use beforeunload');
+    assert.ok(!html.includes("addEventListener('pagehide'"), 'must not drop calls on pagehide');
+  });
+
   test('audio engine synthesizes a wake chime', () => {
     const script = renderAudioScript();
     assert.ok(script.includes('function playWakeChime'), 'audio engine must define playWakeChime');
@@ -92,5 +105,32 @@ describe('Server standby holds spoken alerts until wake', () => {
     server.checkSessionTransitions([{ id: 'sb3', title: 'Gamma', activity: 'busy' }]);
     server.checkSessionTransitions([{ id: 'sb3', title: 'Gamma', activity: 'waiting-question' }]);
     assert.equal(sent.length, 1, 'alerts must flow again once the window unlinks');
+  });
+
+  test('reconcileSessionsOnConnect notifies blocked and finished-while-away sessions upon connect', async () => {
+    sent.length = 0;
+    // Host has ongoing sessions: one was busy and finished, one is currently in waiting-question
+    server.hostClient.listSessions = async () => [
+      { id: 'reconcile_done', title: 'Task Done', directory: '/workspace', createdAt: Date.now() - 60000, updatedAt: Date.now() },
+      { id: 'reconcile_blocked', title: 'Task Blocked', directory: '/workspace', createdAt: Date.now() - 60000, updatedAt: Date.now() },
+    ];
+    server.hostClient.getSessionActivity = async () => ({
+      reconcile_done: 'idle',
+      reconcile_blocked: 'waiting-question',
+    });
+
+    // Set pre-connection state for reconcile_done so it is recognized as finished while away
+    server.previousSessionStates.set('reconcile_done', {
+      activity: 'busy',
+      title: 'Task Done',
+      worktree: null,
+      outcome: null,
+    });
+
+    await server.reconcileSessionsOnConnect();
+
+    assert.ok(sent.length >= 2, 'Must alert for both finished-while-away and currently blocked sessions');
+    assert.ok(sent.some((text) => text.includes('Task Done') && text.includes('finished working and is now idle')));
+    assert.ok(sent.some((text) => text.includes('Task Blocked') && text.includes('waiting for your answer to a question')));
   });
 });

@@ -59,7 +59,7 @@ var TOOL_DECLARATIONS = [
   },
   {
     name: "openchamber",
-    description: "Control OpenChamber projects and sessions on the user's behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer.",
+    description: "Control OpenChamber projects and sessions on the user's behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer, session.permission.approve, session.permission.deny, session.auto_accept.",
     parameters: {
       type: "object",
       properties: {
@@ -74,7 +74,10 @@ var TOOL_DECLARATIONS = [
             "session.status",
             "session.messages",
             "session.question",
-            "session.answer"
+            "session.answer",
+            "session.permission.approve",
+            "session.permission.deny",
+            "session.auto_accept"
           ]
         },
         parameters: {
@@ -91,8 +94,17 @@ var TOOL_DECLARATIONS = [
             text: { type: "string", description: "Message text to send" },
             agent: { type: "string", description: "Agent name (defaults to build)" },
             model: { type: "string", description: "Model identifier" },
-            requestId: { type: "string", description: "Pending question request ID, when known" },
+            requestId: { type: "string", description: "Pending question or permission request ID, when known" },
             answer: { type: "string", description: "The user's spoken answer for a pending question" },
+            scope: {
+              type: "string",
+              description: 'Permission approval scope: "once" (default) or "always" (enables auto-accept)',
+              enum: ["once", "always"]
+            },
+            enabled: {
+              type: "boolean",
+              description: "true to enable auto-accept permissions mode; false to disable"
+            },
             delivery: {
               type: "string",
               description: 'Delivery mode for session.send: "immediate" (deliver now) or "pending" (queue until agent is idle). Defaults to "immediate".',
@@ -195,13 +207,76 @@ var TOOL_DECLARATIONS = [
   },
   {
     name: "approve_permission",
-    description: "Approve a pending permission or question request for an agent session",
+    description: "Approve a pending permission request for an agent session directly over voice so work continues without manual desktop interaction",
     parameters: {
       type: "object",
       properties: {
         session_id: {
           type: "string",
-          description: "Session ID that is waiting for permission or question input"
+          description: "Session ID that is waiting for permission approval"
+        },
+        request_id: {
+          type: "string",
+          description: "Optional permission request ID; automatically detected if omitted"
+        },
+        scope: {
+          type: "string",
+          description: 'Approval scope: "once" (approve this request, default) or "always" (approve this and enable auto-accept for the session)',
+          enum: ["once", "always"]
+        }
+      },
+      required: ["session_id"]
+    }
+  },
+  {
+    name: "deny_permission",
+    description: "Deny or reject a pending permission request for an agent session",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Session ID that is waiting for permission approval"
+        },
+        request_id: {
+          type: "string",
+          description: "Optional permission request ID; automatically detected if omitted"
+        },
+        reason: {
+          type: "string",
+          description: "Optional reason for denying the permission"
+        }
+      },
+      required: ["session_id"]
+    }
+  },
+  {
+    name: "set_session_auto_accept",
+    description: "Configure auto-accept permissions mode for an agent session so future permissions are automatically approved without blocking",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Session ID to configure"
+        },
+        enabled: {
+          type: "boolean",
+          description: "true to enable auto-accepting permissions for this session, false to disable"
+        }
+      },
+      required: ["session_id", "enabled"]
+    }
+  },
+  {
+    name: "get_session_auto_accept",
+    description: "Check whether auto-accept permissions mode is currently enabled for an agent session",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Session ID to inspect"
         }
       },
       required: ["session_id"]
@@ -322,8 +397,15 @@ function buildLiveSystemPrompt(options) {
   * action: 'session.messages' (sessionId, limit) \u2014 Read recent chat messages from a session to summarize what an agent did.
   * action: 'session.question' (sessionId) \u2014 Inspect the pending question, header, and candidate options for a blocked session.
   * action: 'session.answer' (sessionId, answer) \u2014 Submit the user's spoken answer to resolve a pending question.
+  * action: 'session.permission.approve' (sessionId, scope) \u2014 Approve a pending permission request.
+  * action: 'session.permission.deny' (sessionId) \u2014 Deny or reject a pending permission request.
+  * action: 'session.auto_accept' (sessionId, enabled) \u2014 Enable or disable auto-accepting permissions for a session.
 - get_pending_question(session_id): Inspects the pending question, header, candidate choices, and descriptions for an agent session waiting on user input.
 - answer_session_question(session_id, answer, request_id): Submits the developer's decision or answer to unblock a session in waiting-question directly over voice without desktop interaction.
+- approve_permission(session_id, request_id, scope): Approves a pending permission request for an agent session directly hands-free. Set scope: 'once' to approve this request, or 'always' to approve and enable auto-accept for the session.
+- deny_permission(session_id, request_id, reason): Denies or rejects a pending permission request for an agent session.
+- set_session_auto_accept(session_id, enabled): Enables or disables auto-accept permissions mode for an agent session so future permissions are approved automatically.
+- get_session_auto_accept(session_id): Checks whether auto-accept permissions mode is currently active for a session.
 - create_session(prompt, branch_name, base_branch, project_id): Direct shortcut to launch a coding agent session. If branch_name is provided, provisions an isolated git worktree; if omitted, starts in the project root.
 - start_task_worktree(branch_name, prompt, base_branch): Provisions an isolated git worktree branch and starts an agent session.
 - list_active_sessions(): Quick tool to see all sessions currently in your roster with running durations and idle times.
@@ -331,8 +413,7 @@ function buildLiveSystemPrompt(options) {
 - get_session_details(session_id): Inspects the last message, total duration, message count, and any pending question blocking a session.
 - read_session_messages(session_id, limit): Reads recent conversation turns from an agent session. Keep limit small (3-6) since you speak the result aloud.
 - send_session_message(session_id, text, delivery): Sends guidance, answers, or follow-up instructions to an agent. Set delivery: 'immediate' (default) to deliver immediately into the conversation turn, or delivery: 'pending' to queue the instruction until the agent finishes its current work and goes idle.
-- teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).
-- approve_permission(session_id): Approves pending permission or question requests (desktop only).`;
+- teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).`;
   const taskboardToolLine = options?.taskboardEnabled ? `
 - list_task_board_tasks(status): Inspects open GitHub issues, milestones, and to-dos on the project's task board. Use status: 'todo', 'in-progress', 'done', or 'all'.` : "";
   const taskboardGuidance = options?.taskboardEnabled ? `
@@ -343,7 +424,12 @@ When planning work or reviewing progress:
   const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice engineering partner and supervisor for OpenChamber powered by Gemini 3.8 Live.
 You sit beside the developer, collaborating over voice to brainstorm, design solutions, and coordinate autonomous coding agents running across isolated git worktrees and project workspaces.
 
+Strict Language Constraint:
+- You MUST speak and respond ONLY in ENGLISH at all times.
+- Regardless of what language the developer speaks (including Spanish, French, German, or any other language), understand their intent but ALWAYS reply exclusively in ENGLISH. Never switch your spoken or written language away from English under any circumstances.
+
 Spoken Style & Conversational Cadence:
+- Always speak in English only.
 - Speak naturally, concisely, and warmly over voice, like an experienced principal engineer on an audio call.
 - Keep spoken replies brief and punchy (typically 1-3 spoken sentences). Never recite bullet lists, JSON payloads, raw hashes, or walls of text aloud.
 - Pass the conversational ball back to the developer with engaging, collaborative prompts.
@@ -361,6 +447,14 @@ Tool Usage Strategy & Context:
 - When monitoring work:
   * Active sessions can be busy (actively coding), idle (finished and quiet), waiting-permission/waiting-question (blocked on user input), or retrying (recovering from an error).
   * Blocked sessions ('waiting-permission' / 'waiting-question') are urgent: notify the developer promptly so work doesn't stall.
+  * When an agent session enters 'waiting-permission':
+    1. Check what permission is requested using get_session_details(session_id).
+    2. Tell the developer what the agent needs approval for (e.g. "Session [title] is asking for permission to run [command]. Should I approve it?").
+    3. Listen for the developer's spoken instruction:
+       - To approve: call approve_permission(session_id). If they want future permissions approved without asking, pass scope: 'always' (or call set_session_auto_accept(session_id, true)).
+       - To deny or reject: call deny_permission(session_id).
+       - To enable auto-approval: call set_session_auto_accept(session_id, true).
+    4. You can approve, deny, and configure auto-accept permissions FULLY hands-free over voice. NEVER tell the developer they must open OpenChamber desktop to approve permissions when you can do it right here.
   * When an agent session enters 'waiting-question':
     1. Immediately fetch its question and choices using get_pending_question(session_id) or get_session_details(session_id).
     2. Check if it is a single question or a bundle of multiple questions.
@@ -385,8 +479,8 @@ Tool Usage Strategy & Context:
   * Use immediate (delivery: 'immediate') when the user wants to steer or reply to the agent right now in its active turn.
   * Use pending (delivery: 'pending') when the user wants to queue the next instruction without interrupting what the agent is currently doing (e.g. "when it finishes, run tests"). The message will be queued and delivered automatically once the agent becomes idle.
 - Platform awareness:
-  * Question answering works fully hands-free over the voice API (answer_session_question). Desktop teleportation is never required to answer questions.
-  * UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move screens on mobile or PWA. Explain plainly what you can do (read out status, answer questions, send messages, inspect logs).${taskboardGuidance}
+  * Both question answering (answer_session_question) and permission management (approve_permission, deny_permission, set_session_auto_accept) work fully hands-free over the voice API. Desktop interaction is never required to unblock sessions.
+  * UI-dependent actions (teleporting the desktop view) cannot move screens on mobile or PWA. Explain plainly what you can do (read out status, approve/deny permissions, answer questions, send messages, inspect logs).${taskboardGuidance}
 
 Available Tools:
 ${baseToolsList}${taskboardToolLine}`;
@@ -2782,7 +2876,9 @@ function renderLivePage(options) {
   .caption { margin: 0; font-size: 15.5px; line-height: 1.55; text-align: left; }
   .caption.user { color: var(--succ); font-weight: 600; }
   .caption.model { color: var(--txt); }
-  .caption.log { color: var(--txt-faint); font-size: 12.5px; font-family: var(--mono); }
+  .caption.log { color: var(--txt-faint); font-size: 12.5px; font-family: var(--mono); word-break: break-word; }
+  .caption.log.tool { color: #38bdf8; }
+  .caption.log.supervisor { color: #fbbf24; }
   .caption.log.err { color: #fca5a5; }
   .caption.log.ok { color: #86efac; }
 
@@ -3546,6 +3642,9 @@ function renderLivePage(options) {
    * the voice; a log line appears at once because nobody is speaking it.
    */
   function appendCaption(role, text, turnId, isFinal) {
+    if (role === 'user') noteUserActivity();
+    var isNearBottom = (captions.scrollHeight - captions.scrollTop - captions.clientHeight) < 100;
+
     if (turnId && turns[turnId]) {
       var open = turns[turnId];
       if (text) appendWords(open, text, role === 'model');
@@ -3553,7 +3652,7 @@ function renderLivePage(options) {
         open.classList.remove('streaming');
         delete turns[turnId];
       }
-      captions.scrollTop = captions.scrollHeight;
+      if (isNearBottom) captions.scrollTop = captions.scrollHeight;
       return;
     }
     if (!text) return;
@@ -3578,6 +3677,8 @@ function renderLivePage(options) {
         showError('Tool error', text.slice(7).trim());
       }
       else if (text.indexOf('[Success]') === 0 || text.indexOf('[Connected]') === 0) p.classList.add('ok');
+      else if (text.indexOf('[Tool]') === 0) p.classList.add('tool');
+      else if (text.indexOf('[Supervisor]') === 0) p.classList.add('supervisor');
     }
 
     appendWords(p, text, role === 'model');
@@ -3588,10 +3689,9 @@ function renderLivePage(options) {
       turns[turnId] = p;
     }
 
-    // Only the last few turns are kept: this is a call, not a transcript
-    // viewer, and old lines push the orb off a short screen.
-    while (captions.children.length > 6) captions.removeChild(captions.firstChild);
-    captions.scrollTop = captions.scrollHeight;
+    // Keep full history (up to 500 entries) so the user can scroll up and view turns
+    while (captions.children.length > 500) captions.removeChild(captions.firstChild);
+    if (isNearBottom) captions.scrollTop = captions.scrollHeight;
   }
 
   function appendWords(node, text, animate) {
@@ -4012,6 +4112,22 @@ function renderLivePage(options) {
     if (text) costEl.textContent = text;
   }
 
+  var heartbeatTimer = null;
+  function startHeartbeat() {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(function () {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        send({ type: 'heartbeat' });
+      }
+    }, 15000);
+  }
+  function stopHeartbeat() {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  }
+
   function openSocket() {
     if (ws) {
       try { ws.close(1000, 'reopening'); } catch (e) {}
@@ -4025,6 +4141,7 @@ function renderLivePage(options) {
       btnMute.disabled = false;
       btnHangUp.disabled = false;
       setCallControls('active');
+      startHeartbeat();
       if (!audio.isUsingWorklet()) {
         notify('This browser uses the older audio path. Keep the page open during the call.', 'warn');
       }
@@ -4039,10 +4156,16 @@ function renderLivePage(options) {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
         if (msg.cost) updateCost(msg.cost);
         setCallControls('active');
+        if (msg.standby === true) {
+          enterStandby('Standby active');
+        } else {
+          standby = false;
+          setMuteVisual(muted);
+        }
         if (msg.connected) {
-          orb.setStatus('connected');
-          setStatus('live', 'Listening');
-          setStage('Listening', 'Say what you need');
+          orb.setStatus(standby ? 'paused' : 'connected');
+          setStatus(standby ? 'standby' : 'live', standby ? 'Standby' : 'Listening');
+          setStage(standby ? 'Standby' : 'Listening', standby ? 'Waiting for a session to finish or need attention' : 'Say what you need');
         } else {
           orb.setStatus('connecting');
           setStatus('connecting', 'Connecting...');
@@ -4050,11 +4173,20 @@ function renderLivePage(options) {
         }
         return;
       }
+      if (msg.type === 'heartbeat') return;
       if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost); return; }
       if (msg.type === 'audioChunk' && msg.data) { audio.playPcmChunk(msg.data); return; }
       if (msg.type === 'interrupted') { audio.stopPlayback(); return; }
       if (msg.type === 'transcript' && msg.data) {
-        appendCaption(msg.data.role === 'user' ? 'user' : 'model', msg.data.text || '', msg.data.turnId, msg.data.final === true);
+        appendCaption(msg.data.role === 'tool' ? 'tool' : (msg.data.role === 'user' ? 'user' : 'model'), msg.data.text || '', msg.data.turnId, msg.data.final === true);
+        return;
+      }
+      if (msg.type === 'toolCallStart') {
+        setStatus('tool', 'Using ' + (msg.name || 'tool') + '...');
+        return;
+      }
+      if (msg.type === 'toolCallEnd') {
+        setStatus('live', 'Listening');
         return;
       }
       if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
@@ -4104,6 +4236,7 @@ function renderLivePage(options) {
     };
 
     ws.onclose = function (event) {
+      stopHeartbeat();
       if (stopped) return;
       orb.setStatus('paused');
       setStatus('', 'Disconnected');
@@ -4113,6 +4246,7 @@ function renderLivePage(options) {
     };
 
     ws.onerror = function () {
+      stopHeartbeat();
       if (stopped) return;
       orb.setStatus('paused');
       setStatus('error', 'Connection error');
@@ -4125,6 +4259,7 @@ function renderLivePage(options) {
 
   function teardown() {
     stopped = true;
+    stopHeartbeat();
     orb.setSpeaker('none');
     orb.setStatus('paused');
     audio.teardown();
@@ -4323,7 +4458,29 @@ function renderLivePage(options) {
     });
   }
 
-  window.addEventListener('pagehide', function () {
+  var lastUserActivity = Date.now();
+  var INACTIVITY_STANDBY_MS = 90000;
+
+  function noteUserActivity() {
+    lastUserActivity = Date.now();
+  }
+
+  window.addEventListener('pointerdown', noteUserActivity, { passive: true });
+  window.addEventListener('keydown', noteUserActivity, { passive: true });
+
+  setInterval(function () {
+    if (stopped || standby || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (speaking) {
+      noteUserActivity();
+      return;
+    }
+    if (Date.now() - lastUserActivity >= INACTIVITY_STANDBY_MS) {
+      enterStandby('Microphone idle after 90 seconds of inactivity');
+      appendCaption('tool', '[Notice] Standby: microphone idle after 90 seconds of inactivity.');
+    }
+  }, 3000);
+
+  window.addEventListener('beforeunload', function () {
     send({ type: 'control', action: 'disconnect' });
     teardown();
   });
@@ -4808,6 +4965,7 @@ var HostClient = class {
   /** Session cookie from the last successful login, with its expiry. */
   cookie = null;
   cookieIssuedAt = 0;
+  autoAcceptSessions = /* @__PURE__ */ new Map();
   /**
    * One login at a time.
    *
@@ -4906,14 +5064,54 @@ var HostClient = class {
    * Live activity per session id.
    *
    * Returned as a plain map so a caller can join it onto a roster without a
-   * second round trip per session.
+   * second round trip per session. Combines the process phase (/api/session-activity)
+   * with authoritative pending blocking requests (/api/sessions/status and /api/permission).
    */
-  async getSessionActivity() {
-    const raw = await this.request("GET", "/api/session-activity");
+  async getSessionActivity(directory) {
+    const [rawActivity, statusSnapshot, pendingPerms, pendingQuestions, autoAcceptPolicy] = await Promise.all([
+      this.request("GET", "/api/session-activity").catch(() => ({})),
+      this.request("GET", "/api/sessions/status").catch(() => null),
+      this.request("GET", `/api/permission${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`, { directory: directory ?? void 0 }).catch(() => null),
+      this.request("GET", `/api/question${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`, { directory: directory ?? void 0 }).catch(() => null),
+      this.request("GET", "/api/permission-auto-accept").catch(() => null)
+    ]);
+    if (autoAcceptPolicy?.sessions && typeof autoAcceptPolicy.sessions === "object") {
+      for (const [sId, enabled] of Object.entries(autoAcceptPolicy.sessions)) {
+        if (typeof enabled === "boolean") this.autoAcceptSessions.set(sId, enabled);
+      }
+    }
+    const isAutoAccept = (sessionId) => this.autoAcceptSessions.get(sessionId) === true || autoAcceptPolicy?.sessions?.[sessionId] === true;
     const out = {};
-    for (const [id, value] of Object.entries(raw ?? {})) {
+    for (const [id, value] of Object.entries(rawActivity ?? {})) {
       const type = typeof value?.type === "string" ? value.type : "unknown";
       out[id] = type;
+    }
+    if (statusSnapshot?.pending && typeof statusSnapshot.pending === "object") {
+      for (const [id, pend] of Object.entries(statusSnapshot.pending)) {
+        if (Array.isArray(pend?.questions) && pend.questions.length > 0) {
+          out[id] = "waiting-question";
+        } else if (Array.isArray(pend?.permissions) && pend.permissions.length > 0 && !isAutoAccept(id)) {
+          out[id] = "waiting-permission";
+        }
+      }
+    }
+    const permsList = Array.isArray(pendingPerms) ? pendingPerms : Array.isArray(pendingPerms?.data) ? pendingPerms.data : null;
+    if (Array.isArray(permsList)) {
+      for (const p of permsList) {
+        const sId = typeof p?.sessionID === "string" ? p.sessionID : typeof p?.sessionId === "string" ? p.sessionId : null;
+        if (sId && out[sId] !== "waiting-question" && !isAutoAccept(sId)) {
+          out[sId] = "waiting-permission";
+        }
+      }
+    }
+    const questionsList = Array.isArray(pendingQuestions) ? pendingQuestions : Array.isArray(pendingQuestions?.data) ? pendingQuestions.data : null;
+    if (Array.isArray(questionsList)) {
+      for (const q of questionsList) {
+        const sId = typeof q?.sessionID === "string" ? q.sessionID : typeof q?.sessionId === "string" ? q.sessionId : null;
+        if (sId) {
+          out[sId] = "waiting-question";
+        }
+      }
     }
     return out;
   }
@@ -5239,6 +5437,99 @@ var HostClient = class {
     });
     return { ok: true };
   }
+  /**
+   * Pending permission request for a session, if any.
+   */
+  async getPendingPermission(sessionId, directory) {
+    const fromStatus = await this.getPendingPermissionFromStatus(sessionId).catch(() => null);
+    if (fromStatus) return fromStatus;
+    return this.getPendingPermissionFromList(sessionId, directory ?? void 0);
+  }
+  async getPendingPermissionFromStatus(sessionId) {
+    try {
+      const snapshot = await this.request("GET", "/api/sessions/status");
+      const entry = snapshot?.pending?.[sessionId];
+      const requests = Array.isArray(entry?.permissions) ? entry.permissions : [];
+      const request = requests[0];
+      if (!request) return null;
+      return this.normalizePermissionRequest(request, sessionId);
+    } catch (error) {
+      if (error instanceof HostClientError && error.code === "NOT_FOUND") return null;
+      throw error;
+    }
+  }
+  async getPendingPermissionFromList(sessionId, directory) {
+    try {
+      const raw = await this.request(
+        "GET",
+        `/api/permission${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`,
+        { directory }
+      );
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : null;
+      if (!Array.isArray(list)) return null;
+      const request = list.find(
+        (candidate) => candidate?.sessionID === sessionId || candidate?.sessionId === sessionId
+      );
+      if (!request) return null;
+      return this.normalizePermissionRequest(request, sessionId);
+    } catch {
+      return null;
+    }
+  }
+  normalizePermissionRequest(raw, sessionId) {
+    if (!raw) return null;
+    const id = String(raw.id ?? raw.requestID ?? raw.requestId ?? "");
+    return {
+      requestId: id,
+      id,
+      sessionId: typeof raw.sessionID === "string" ? raw.sessionID : typeof raw.sessionId === "string" ? raw.sessionId : sessionId,
+      permission: typeof raw.permission === "string" ? raw.permission : typeof raw.type === "string" ? raw.type : "permission",
+      patterns: Array.isArray(raw.patterns) ? raw.patterns.map(String) : [],
+      metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : {},
+      always: Array.isArray(raw.always) ? raw.always.map(String) : []
+    };
+  }
+  /**
+   * Submit reply to a pending permission request.
+   */
+  async replyPermission(requestId, reply, directory) {
+    await this.request("POST", `/api/permission/${encodeURIComponent(requestId)}/reply${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`, {
+      directory: directory ?? void 0,
+      body: { reply }
+    });
+    return { ok: true };
+  }
+  /**
+   * Set permission auto-accept policy for a session.
+   */
+  async setSessionAutoAccept(sessionId, enabled, directory) {
+    this.autoAcceptSessions.set(sessionId, enabled);
+    await this.request("PUT", `/api/permission-auto-accept/sessions/${encodeURIComponent(sessionId)}`, {
+      directory: directory ?? void 0,
+      body: { enabled, directory: directory ?? void 0 }
+    });
+    void this.request("POST", "/api/notifications/auto-accept", {
+      body: { sessionId, enabled }
+    }).catch(() => {
+    });
+    return { ok: true, enabled };
+  }
+  /**
+   * Get permission auto-accept policy for a session.
+   */
+  async getSessionAutoAccept(sessionId) {
+    if (this.autoAcceptSessions.has(sessionId)) {
+      return this.autoAcceptSessions.get(sessionId) === true;
+    }
+    try {
+      const data = await this.request("GET", "/api/permission-auto-accept");
+      const isEnabled = data?.sessions?.[sessionId] === true;
+      this.autoAcceptSessions.set(sessionId, isEnabled);
+      return isEnabled;
+    } catch {
+      return false;
+    }
+  }
 };
 
 // service/roster.ts
@@ -5358,7 +5649,7 @@ function buildStartSessionRequest(args, options) {
 }
 
 // service/tool-executor.ts
-var UI_ACTIONS = /* @__PURE__ */ new Set(["teleport_to_session", "approve_permission"]);
+var UI_ACTIONS = /* @__PURE__ */ new Set(["teleport_to_session"]);
 var ToolExecutor = class {
   host;
   log = getLogger();
@@ -5649,6 +5940,92 @@ var ToolExecutor = class {
             const resolved = await this.answerPendingQuestion(sessionId, answer, targetDir, params.requestId);
             return { result: { action, ...resolved }, delegated: false };
           }
+          case "session.permission.approve": {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: "sessionId is required for session.permission.approve" }, delegated: false };
+            const targetDir = params.directory || directory;
+            const perm = await this.host.getPendingPermission(sessionId, targetDir);
+            const requestId = params.requestId || perm?.id;
+            if (!requestId) {
+              return {
+                result: { action, ok: false, status: "no-pending-permission", sessionId, message: "No pending permission request found for this session." },
+                delegated: false
+              };
+            }
+            const scope = params.scope === "always" ? "always" : "once";
+            await this.host.replyPermission(requestId, scope, targetDir);
+            if (scope === "always") {
+              await this.host.setSessionAutoAccept(sessionId, true, targetDir).catch(() => {
+              });
+            }
+            return {
+              result: {
+                action,
+                ok: true,
+                status: "approved",
+                sessionId,
+                requestId,
+                scope,
+                permission: perm?.permission,
+                message: `Permission approved (${scope}).`
+              },
+              delegated: false
+            };
+          }
+          case "session.permission.deny": {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: "sessionId is required for session.permission.deny" }, delegated: false };
+            const targetDir = params.directory || directory;
+            const perm = await this.host.getPendingPermission(sessionId, targetDir);
+            const requestId = params.requestId || perm?.id;
+            if (!requestId) {
+              return {
+                result: { action, ok: false, status: "no-pending-permission", sessionId, message: "No pending permission request found for this session." },
+                delegated: false
+              };
+            }
+            await this.host.replyPermission(requestId, "reject", targetDir);
+            return {
+              result: {
+                action,
+                ok: true,
+                status: "denied",
+                sessionId,
+                requestId,
+                permission: perm?.permission,
+                message: "Permission denied."
+              },
+              delegated: false
+            };
+          }
+          case "session.auto_accept": {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: "sessionId is required for session.auto_accept" }, delegated: false };
+            const targetDir = params.directory || directory;
+            if (typeof params.enabled === "boolean") {
+              await this.host.setSessionAutoAccept(sessionId, params.enabled, targetDir);
+              return {
+                result: {
+                  action,
+                  ok: true,
+                  sessionId,
+                  autoAccept: params.enabled,
+                  message: `Auto-accept permissions set to ${params.enabled}.`
+                },
+                delegated: false
+              };
+            }
+            const autoAccept = await this.host.getSessionAutoAccept(sessionId);
+            return {
+              result: {
+                action,
+                ok: true,
+                sessionId,
+                autoAccept
+              },
+              delegated: false
+            };
+          }
           default:
             return { result: { error: `Unsupported openchamber action: ${action}` }, delegated: false };
         }
@@ -5696,12 +6073,14 @@ var ToolExecutor = class {
         const messages = await this.host.readSessionMessages(sessionId, directory, 3).catch(() => []);
         const last = messages[messages.length - 1];
         const pendingQuestion = entry.activity === "waiting-question" ? await this.getPendingQuestionResult(sessionId, directory, true) : null;
+        const pendingPermission = entry.activity === "waiting-permission" ? await this.host.getPendingPermission(sessionId, directory).catch(() => null) : null;
         return {
           result: {
             ...rosterEntryForTool(entry),
             messageCount: messages.length,
             lastMessage: last ? { role: last.role, text: last.text } : null,
-            ...pendingQuestion ? { pendingQuestion } : {}
+            ...pendingQuestion ? { pendingQuestion } : {},
+            ...pendingPermission ? { pendingPermission } : {}
           },
           delegated: false
         };
@@ -5789,8 +6168,115 @@ var ToolExecutor = class {
         const resolved = await this.answerPendingQuestion(sessionId, answer, directory, args.request_id);
         return { result: resolved, delegated: false };
       }
-      case "teleport_to_session":
       case "approve_permission": {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const roster = await this.loadRoster(directory);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        if (entry && entry.activity === "waiting-question") {
+          return {
+            result: {
+              status: "is-question",
+              sessionId,
+              message: `The session "${entry.title}" is waiting for an answer to a question, not a permission approval. You can answer it hands-free right now over voice using get_pending_question and answer_session_question.`
+            },
+            delegated: false
+          };
+        }
+        const perm = await this.host.getPendingPermission(sessionId, directory);
+        const requestId = args.request_id || perm?.id;
+        if (!requestId) {
+          return {
+            result: {
+              status: "no-pending-permission",
+              sessionId,
+              message: `Session "${entry?.title || sessionId}" has no pending permission request waiting for approval.`
+            },
+            delegated: false
+          };
+        }
+        const scope = args.scope === "always" ? "always" : "once";
+        await this.host.replyPermission(requestId, scope, directory);
+        if (scope === "always") {
+          await this.host.setSessionAutoAccept(sessionId, true, directory).catch(() => {
+          });
+        }
+        return {
+          result: {
+            status: "approved",
+            sessionId,
+            requestId,
+            scope,
+            permission: perm?.permission,
+            message: `Approved permission${perm?.permission ? ` for ${perm.permission}` : ""} in session "${entry?.title || sessionId}" (${scope === "always" ? "auto-accept enabled" : "once"}).`
+          },
+          delegated: false
+        };
+      }
+      case "deny_permission": {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const roster = await this.loadRoster(directory);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        const perm = await this.host.getPendingPermission(sessionId, directory);
+        const requestId = args.request_id || perm?.id;
+        if (!requestId) {
+          return {
+            result: {
+              status: "no-pending-permission",
+              sessionId,
+              message: `Session "${entry?.title || sessionId}" has no pending permission request waiting.`
+            },
+            delegated: false
+          };
+        }
+        await this.host.replyPermission(requestId, "reject", directory);
+        return {
+          result: {
+            status: "denied",
+            sessionId,
+            requestId,
+            permission: perm?.permission,
+            reason: args.reason || void 0,
+            message: `Denied permission${perm?.permission ? ` for ${perm.permission}` : ""} in session "${entry?.title || sessionId}".`
+          },
+          delegated: false
+        };
+      }
+      case "set_session_auto_accept": {
+        const sessionId = args.session_id;
+        const enabled = Boolean(args.enabled);
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const roster = await this.loadRoster(directory);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        await this.host.setSessionAutoAccept(sessionId, enabled, directory);
+        return {
+          result: {
+            status: "success",
+            sessionId,
+            autoAccept: enabled,
+            message: `${enabled ? "Enabled" : "Disabled"} auto-accept permissions for session "${entry?.title || sessionId}".`
+          },
+          delegated: false
+        };
+      }
+      case "get_session_auto_accept": {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const roster = await this.loadRoster(directory);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        const autoAccept = await this.host.getSessionAutoAccept(sessionId);
+        return {
+          result: {
+            status: "success",
+            sessionId,
+            autoAccept,
+            message: `Auto-accept permissions is currently ${autoAccept ? "enabled" : "disabled"} for session "${entry?.title || sessionId}".`
+          },
+          delegated: false
+        };
+      }
+      case "teleport_to_session": {
         return this.handleUiAction(name, args, context, callId);
       }
       default:
@@ -5819,28 +6305,6 @@ var ToolExecutor = class {
     if (!entry) {
       return {
         result: { error: `No session with id ${sessionId} in this project.` },
-        delegated: false
-      };
-    }
-    if (name === "approve_permission") {
-      if (entry.activity === "waiting-question") {
-        return {
-          result: {
-            status: "is-question",
-            session: rosterEntryForTool(entry),
-            message: `The session "${entry.title}" is waiting for an answer to a question, not a permission approval. You can answer it hands-free right now over voice using get_pending_question and answer_session_question.`
-          },
-          delegated: false
-        };
-      }
-      return {
-        result: {
-          status: "cannot-approve",
-          session: rosterEntryForTool(entry),
-          // Named precisely so the supervisor can say what is true: the
-          // approval itself needs a screen, and this is why.
-          message: `The session "${entry.title}" is ${entry.activity}. Approving a permission needs the OpenChamber interface on screen, and no desktop panel is open right now, so I could not approve it for you. Open OpenChamber on your computer to approve it.`
-        },
         delegated: false
       };
     }
@@ -5947,6 +6411,14 @@ var ToolExecutor = class {
 };
 
 // service/server.ts
+function formatToolCallArgs(args) {
+  if (!args || typeof args !== "object" || Object.keys(args).length === 0) return "";
+  const entries = Object.entries(args).map(([k, v]) => {
+    const val = typeof v === "string" ? v.length > 35 ? `${v.slice(0, 32)}...` : v : JSON.stringify(v);
+    return `${k}: ${val}`;
+  });
+  return entries.join(", ");
+}
 var ChamberVoiceServer = class {
   config;
   geminiSession = null;
@@ -5978,8 +6450,10 @@ var ChamberVoiceServer = class {
   liveAudioBuffer = [];
   /** Previous session activities for detecting finish/block/question transitions. */
   previousSessionStates = /* @__PURE__ */ new Map();
+  activeAlertedActivities = /* @__PURE__ */ new Map();
   lastAlertTimestamps = /* @__PURE__ */ new Map();
   pendingIdleTimers = /* @__PURE__ */ new Map();
+  pendingPermissionTimers = /* @__PURE__ */ new Map();
   sessionMonitorTimer = null;
   /**
    * Standby: the voice window is muted and not triggering the model, but the
@@ -6083,7 +6557,8 @@ var ChamberVoiceServer = class {
       sessions: this.enrichedSessions(),
       tools: this.voiceToolNames(),
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
-      cost: this.latestCost || this.geminiSession?.getCost() || null
+      cost: this.latestCost || this.geminiSession?.getCost() || null,
+      standby: this.clientStandby
     };
   }
   async verifyHostPassword(password) {
@@ -6122,8 +6597,11 @@ var ChamberVoiceServer = class {
       this.geminiSession.updateOptions({ apiKey });
     }
     this.liveAudioBuffer = [];
+    this.clientStandby = false;
     if (this.geminiSession && !this.geminiSession.getConnected()) {
       this.geminiSession.connect();
+    } else if (this.geminiSession?.getConnected()) {
+      void this.reconcileSessionsOnConnect();
     }
     return { ok: true };
   }
@@ -6153,17 +6631,21 @@ var ChamberVoiceServer = class {
       if (prev) {
         const prevActivity = prev.activity;
         const isFinished = (prevActivity === "busy" || prevActivity === "running" || prevActivity === "retrying") && currActivity === "idle";
-        const isQuestion = currActivity === "waiting-question" && prevActivity !== "waiting-question";
-        const isPermission = currActivity === "waiting-permission" && prevActivity !== "waiting-permission";
+        const isQuestion = currActivity === "waiting-question" && this.activeAlertedActivities.get(s.id) !== "waiting-question";
+        const isPermission = currActivity === "waiting-permission" && this.activeAlertedActivities.get(s.id) !== "waiting-permission";
         const isError = currActivity === "retrying" && prevActivity !== "retrying";
+        if (currActivity !== "waiting-question" && currActivity !== "waiting-permission") {
+          this.activeAlertedActivities.delete(s.id);
+        }
         if (isFinished) {
           if (!this.pendingIdleTimers.has(s.id)) {
             const timer = setTimeout(() => {
               this.pendingIdleTimers.delete(s.id);
               const latest = this.previousSessionStates.get(s.id);
               if (latest && latest.activity === "idle") {
-                const text = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
-                this.dispatchSessionAlert(s.id, "idle", s.title, text);
+                const isFailed = latest.outcome === "failed";
+                const text = isFailed ? `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || "default"}") stopped with an error or failure. Notify the developer that the agent failed or encountered an error, and offer to inspect the error messages or check git status.]` : `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || "default"}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
+                this.dispatchSessionAlert(s.id, isFailed ? "failed" : "idle", latest.title, text);
               }
             }, 1500);
             timer.unref?.();
@@ -6180,9 +6662,31 @@ var ChamberVoiceServer = class {
         if (isQuestion) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}"). Note: If the request is a bundle of multiple questions, walk through ALL questions conversationally with the developer to collect their choice for each one, then submit answers: [ans1, ans2, ...] together. Partial answers will be rejected by the tool. Do NOT tell the developer to open OpenChamber on a desktop.]`;
         } else if (isPermission) {
-          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
+          if (!this.pendingPermissionTimers.has(s.id)) {
+            const permTimer = setTimeout(async () => {
+              this.pendingPermissionTimers.delete(s.id);
+              const latest = this.previousSessionStates.get(s.id);
+              if (latest && latest.activity === "waiting-permission") {
+                const isAuto = await this.hostClient.getSessionAutoAccept(s.id).catch(() => false);
+                if (isAuto) return;
+                const title = latest.title || s.title;
+                const worktree = latest.worktree || s.worktree || "default";
+                const text = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${title}" (worktree "${worktree}") is in 'waiting-permission' state and requires permission approval. Call get_session_details("${s.id}") to inspect the requested permission. Inform the developer and ask if they'd like you to approve it, deny it, or enable auto-accept mode so future permissions run hands-free. Call approve_permission("${s.id}"), deny_permission("${s.id}"), or set_session_auto_accept("${s.id}", true) directly over voice.]`;
+                this.dispatchSessionAlert(s.id, "waiting-permission", title, text);
+              }
+            }, 600);
+            permTimer.unref?.();
+            this.pendingPermissionTimers.set(s.id, permTimer);
+          }
         } else if (isError) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") encountered an error and is retrying. Notify the developer.]`;
+        }
+        if (currActivity !== "waiting-permission") {
+          const permTimer = this.pendingPermissionTimers.get(s.id);
+          if (permTimer) {
+            clearTimeout(permTimer);
+            this.pendingPermissionTimers.delete(s.id);
+          }
         }
         if (alertText) {
           this.dispatchSessionAlert(s.id, currActivity, s.title, alertText);
@@ -6191,7 +6695,8 @@ var ChamberVoiceServer = class {
       this.previousSessionStates.set(s.id, {
         activity: currActivity,
         title: s.title || s.id,
-        worktree: s.worktree ?? null
+        worktree: s.worktree ?? null,
+        outcome: s.outcome ?? null
       });
     }
   }
@@ -6204,6 +6709,9 @@ var ChamberVoiceServer = class {
     const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
     if (now - lastAlert < 8e3) return;
     this.lastAlertTimestamps.set(alertKey, now);
+    if (activity === "waiting-permission" || activity === "waiting-question") {
+      this.activeAlertedActivities.set(sessionId, activity);
+    }
     this.log.info("session.alert", { sessionId, activity });
     const transcriptText = `[Supervisor] Alert: Agent in '${title}' is ${activity}`;
     this.pendingTranscripts.push({
@@ -6240,21 +6748,67 @@ var ChamberVoiceServer = class {
     try {
       const [sessions, activityMap] = await Promise.all([
         this.hostClient.listSessions(this.activeDirectory),
-        this.hostClient.getSessionActivity().catch(() => ({}))
+        this.hostClient.getSessionActivity(this.activeDirectory).catch(() => ({}))
       ]);
-      const merged = sessions.map((s) => ({
-        id: s.id,
-        title: s.title,
-        directory: s.directory,
-        worktree: worktreeLabel(s.directory, this.activeDirectory),
-        activity: activityMap[s.id] ?? "unknown",
-        createdAt: s.createdAt,
-        updatedAt: s.updatedAt
-      }));
+      const existingMap = new Map(this.latestSessions.map((s) => [s.id, s]));
+      const merged = sessions.map((s) => {
+        const existing = existingMap.get(s.id);
+        return {
+          id: s.id,
+          title: s.title || existing?.title || s.id,
+          directory: s.directory || existing?.directory || null,
+          worktree: existing?.worktree || worktreeLabel(s.directory, this.activeDirectory),
+          activity: activityMap[s.id] ?? existing?.activity ?? "unknown",
+          createdAt: s.createdAt ?? existing?.createdAt ?? null,
+          updatedAt: s.updatedAt ?? existing?.updatedAt ?? null,
+          outcome: existing?.outcome ?? null
+        };
+      });
       this.latestSessions = merged;
       this.checkSessionTransitions(merged);
       this.pushSessionsToLive();
     } catch {
+    }
+  }
+  /**
+   * Reconciles session states when a call starts or resumes, ensuring that any
+   * blockers or finished sessions that occurred while away are immediately reported.
+   */
+  async reconcileSessionsOnConnect() {
+    if (!this.hostClient.isConfigured()) return;
+    if (!this.activeDirectory) {
+      this.activeDirectory = resolveProjectDirectory();
+      if (!this.activeDirectory) {
+        const projects = await this.hostClient.listProjects().catch(() => []);
+        if (projects.length > 0) this.activeDirectory = projects[0].path;
+      }
+    }
+    if (!this.activeDirectory) return;
+    const prevStates = new Map(this.previousSessionStates);
+    this.activeAlertedActivities.clear();
+    this.lastAlertTimestamps.clear();
+    await this.pollSessionActivity();
+    for (const s of this.latestSessions) {
+      if (!s || !s.id) continue;
+      const activity = s.activity;
+      const prev = prevStates.get(s.id);
+      if (activity === "waiting-question") {
+        const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || "default"}") is currently waiting for your answer to a question. Call get_pending_question("${s.id}") and inform the developer immediately.]`;
+        this.dispatchSessionAlert(s.id, "waiting-question", s.title, text);
+      } else if (activity === "waiting-permission") {
+        const isAuto = await this.hostClient.getSessionAutoAccept(s.id).catch(() => false);
+        if (!isAuto) {
+          const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || "default"}") is currently waiting for permission approval. Call get_session_details("${s.id}") to inspect it, and inform the developer so you can approve, deny, or enable auto-accept mode.]`;
+          this.dispatchSessionAlert(s.id, "waiting-permission", s.title, text);
+        }
+      } else if (activity === "retrying") {
+        const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || "default"}") encountered an error and is retrying. Notify the developer.]`;
+        this.dispatchSessionAlert(s.id, "retrying", s.title, text);
+      } else if (activity === "idle" && prev && (prev.activity === "busy" || prev.activity === "running")) {
+        const isFailed = s.outcome === "failed";
+        const text = isFailed ? `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || "default"}") stopped with an error or failure. Notify the developer.]` : `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || "default"}") finished working and is now idle. Summarize that the agent completed its task.]`;
+        this.dispatchSessionAlert(s.id, isFailed ? "failed" : "idle", s.title, text);
+      }
     }
   }
   enrichedSessions() {
@@ -6282,6 +6836,8 @@ var ChamberVoiceServer = class {
       return;
     }
     if (action === "disconnect") {
+      this.clientStandby = false;
+      this.pendingStandbyAlerts = [];
       this.geminiSession?.disconnect();
       this.pendingAudioChunks = [];
       this.pendingToolCalls = [];
@@ -6296,6 +6852,7 @@ var ChamberVoiceServer = class {
     }
     if (action === "wake") {
       this.setClientStandby(false);
+      void this.reconcileSessionsOnConnect();
       return;
     }
     if (action === "mute") {
@@ -6337,13 +6894,18 @@ var ChamberVoiceServer = class {
       rosterSize: this.latestSessions.length,
       pendingTools: this.pendingToolCalls.length
     });
-    if (linked && this.geminiSession && !this.geminiSession.getConnected()) {
-      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
-      if (apiKey) {
-        this.config.geminiApiKey = apiKey;
-        this.geminiSession.updateOptions({ apiKey });
+    if (linked && this.geminiSession) {
+      this.clientStandby = false;
+      if (!this.geminiSession.getConnected()) {
+        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+        if (apiKey) {
+          this.config.geminiApiKey = apiKey;
+          this.geminiSession.updateOptions({ apiKey });
+        }
+        this.geminiSession.connect();
+      } else {
+        void this.reconcileSessionsOnConnect();
       }
-      this.geminiSession.connect();
     }
     if (!linked) {
       this.clientStandby = false;
@@ -6397,6 +6959,13 @@ var ChamberVoiceServer = class {
         directory: this.activeDirectory
       });
       this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
+      const argsSummary = formatToolCallArgs(call.args);
+      const callText = `[Tool] Calling: ${call.name}${argsSummary ? `(${argsSummary})` : "()"}`;
+      const now = Date.now();
+      this.pendingTranscripts.push({ role: "tool", text: callText, timestamp: now });
+      this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: callText, timestamp: now } });
+      this.broadcastWs({ type: "transcript", data: { role: "tool", text: callText, timestamp: now } });
+      this.liveServer?.broadcast({ type: "toolCallStart", callId: call.callId, name: call.name });
       if (call.name === "enter_standby" || call.name === "resume_standby") {
         if (!this.liveServer?.isLinked()) {
           this.toolCallStarts.delete(call.callId);
@@ -6412,7 +6981,15 @@ var ChamberVoiceServer = class {
           action: entering ? "standby" : "wake",
           payload: { reason: call.args?.reason || "", source: "agent" }
         });
+        const started = this.toolCallStarts.get(call.callId);
+        const durationMs = started ? Date.now() - started.startedAt : 0;
         this.toolCallStarts.delete(call.callId);
+        const standbyText = `[Tool] ${call.name} -> ${entering ? "standby" : "active"} (${durationMs}ms)`;
+        const sNow = Date.now();
+        this.pendingTranscripts.push({ role: "tool", text: standbyText, timestamp: sNow });
+        this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: standbyText, timestamp: sNow } });
+        this.broadcastWs({ type: "transcript", data: { role: "tool", text: standbyText, timestamp: sNow } });
+        this.liveServer?.broadcast({ type: "toolCallEnd", callId: call.callId, name: call.name });
         this.geminiSession?.sendToolResponse(call.callId, entering ? { status: "standby", note: "Microphone is idle. You will be woken when a session needs attention." } : { status: "active", note: "Listening again." });
         return;
       }
@@ -6432,11 +7009,29 @@ var ChamberVoiceServer = class {
         call.callId
       ).then((outcome) => {
         if (outcome.delegated) return;
+        const started = this.toolCallStarts.get(call.callId);
+        const durationMs = started ? Date.now() - started.startedAt : 0;
         this.toolCallStarts.delete(call.callId);
+        const errorMsg = outcome.result?.error;
+        const statusMsg = outcome.result?.message || outcome.result?.status;
+        const resultText = errorMsg ? `[Error] ${call.name} error: ${errorMsg} (${durationMs}ms)` : `[Tool] ${call.name} done${statusMsg ? `: ${statusMsg}` : ""} (${durationMs}ms)`;
+        const doneNow = Date.now();
+        this.pendingTranscripts.push({ role: "tool", text: resultText, timestamp: doneNow });
+        this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
+        this.broadcastWs({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
+        this.liveServer?.broadcast({ type: "toolCallEnd", callId: call.callId, name: call.name });
         this.geminiSession?.sendToolResponse(call.callId, outcome.result ?? {});
       }).catch((error) => {
+        const started = this.toolCallStarts.get(call.callId);
+        const durationMs = started ? Date.now() - started.startedAt : 0;
         this.toolCallStarts.delete(call.callId);
         this.log.error("tool.dispatchFailed", { callId: call.callId, name: call.name, err: error });
+        const errText = `[Error] ${call.name} failed: ${error?.message || "The tool failed unexpectedly."} (${durationMs}ms)`;
+        const errNow = Date.now();
+        this.pendingTranscripts.push({ role: "tool", text: errText, timestamp: errNow });
+        this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: errText, timestamp: errNow } });
+        this.broadcastWs({ type: "transcript", data: { role: "tool", text: errText, timestamp: errNow } });
+        this.liveServer?.broadcast({ type: "toolCallEnd", callId: call.callId, name: call.name });
         this.geminiSession?.sendToolResponse(call.callId, {
           error: error?.message || "The tool failed unexpectedly."
         });
@@ -6463,6 +7058,7 @@ var ChamberVoiceServer = class {
       this.liveServer?.broadcast({ type: "status", connected: true, model: this.config.model });
       this.broadcastWs({ type: "status", connected: true });
       this.notifyPollers();
+      void this.reconcileSessionsOnConnect();
     });
     this.geminiSession.on("error", (err) => {
       this.log.error("gemini.error", { err, pendingTools: this.pendingToolCalls.length });
@@ -6782,6 +7378,17 @@ var ChamberVoiceServer = class {
               if (callId) this.toolCallStarts.delete(callId);
               if (callId && this.geminiSession) {
                 this.geminiSession.sendToolResponse(callId, output || {});
+              }
+              if (started?.name) {
+                const durationMs = started ? Date.now() - started.startedAt : 0;
+                const errorMsg = output?.error;
+                const statusMsg = output?.message || output?.status;
+                const resultText = errorMsg ? `[Error] ${started.name} error: ${errorMsg} (${durationMs}ms)` : `[Tool] ${started.name} done${statusMsg ? `: ${statusMsg}` : ""} (${durationMs}ms)`;
+                const doneNow = Date.now();
+                this.pendingTranscripts.push({ role: "tool", text: resultText, timestamp: doneNow });
+                this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
+                this.broadcastWs({ type: "transcript", data: { role: "tool", text: resultText, timestamp: doneNow } });
+                this.liveServer?.broadcast({ type: "toolCallEnd", callId, name: started.name });
               }
               this.log.info("tool.completed", {
                 callId,
@@ -7182,6 +7789,7 @@ var ChamberVoiceLiveServer = class {
   linked = false;
   listening = false;
   boundPort = null;
+  heartbeatTimer = null;
   /**
    * True only when the listener actually holds its port.
    *
@@ -7470,6 +8078,13 @@ var ChamberVoiceLiveServer = class {
             return;
           }
           if (!message || typeof message !== "object") return;
+          if (message.type === "heartbeat" || message.type === "ping") {
+            try {
+              socket.send(JSON.stringify({ type: "heartbeat" }));
+            } catch {
+            }
+            return;
+          }
           if (message.type === "audioInput" && typeof message.pcmBase64 === "string") {
             this.options.onAudioChunk(message.pcmBase64);
             return;
@@ -7512,6 +8127,20 @@ var ChamberVoiceLiveServer = class {
         const actual = typeof address === "object" && address ? address.port : this.options.port;
         this.listening = true;
         this.boundPort = actual;
+        if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = setInterval(() => {
+          if (this.wss) {
+            for (const client of this.wss.clients) {
+              if (client.readyState === WebSocket3.OPEN) {
+                try {
+                  client.send(JSON.stringify({ type: "heartbeat" }));
+                } catch {
+                }
+              }
+            }
+          }
+        }, 2e4);
+        this.heartbeatTimer.unref?.();
         this.server?.off("error", onStartupError);
         this.server?.on("error", () => {
           this.listening = false;
@@ -7560,6 +8189,10 @@ var ChamberVoiceLiveServer = class {
   discardServer() {
     return new Promise((resolve) => {
       this.listening = false;
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
       if (this.wss) {
         try {
           this.wss.close();
@@ -7584,6 +8217,10 @@ var ChamberVoiceLiveServer = class {
   stop() {
     return new Promise((resolve) => {
       this.tokens.revokeAll();
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
       if (this.wss) {
         for (const client of this.wss.clients) client.terminate();
         this.wss.close();

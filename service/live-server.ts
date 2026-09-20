@@ -119,6 +119,7 @@ export class ChamberVoiceLiveServer {
   private linked = false;
   private listening = false;
   private boundPort: number | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
 
   /**
    * True only when the listener actually holds its port.
@@ -451,6 +452,13 @@ export class ChamberVoiceLiveServer {
           }
           if (!message || typeof message !== 'object') return;
 
+          if (message.type === 'heartbeat' || message.type === 'ping') {
+            try {
+              socket.send(JSON.stringify({ type: 'heartbeat' }));
+            } catch {}
+            return;
+          }
+
           if (message.type === 'audioInput' && typeof message.pcmBase64 === 'string') {
             this.options.onAudioChunk(message.pcmBase64);
             return;
@@ -505,6 +513,19 @@ export class ChamberVoiceLiveServer {
         const actual = typeof address === 'object' && address ? address.port : this.options.port;
         this.listening = true;
         this.boundPort = actual;
+        if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = setInterval(() => {
+          if (this.wss) {
+            for (const client of this.wss.clients) {
+              if (client.readyState === WebSocket.OPEN) {
+                try {
+                  client.send(JSON.stringify({ type: 'heartbeat' }));
+                } catch {}
+              }
+            }
+          }
+        }, 20000);
+        this.heartbeatTimer.unref?.();
         // Past startup a socket error must not reject a settled promise, and
         // must not leave the listener marked live once it has gone away.
         this.server?.off('error', onStartupError);
@@ -558,6 +579,10 @@ export class ChamberVoiceLiveServer {
   private discardServer(): Promise<void> {
     return new Promise((resolve) => {
       this.listening = false;
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
       if (this.wss) {
         try {
           this.wss.close();
@@ -584,6 +609,10 @@ export class ChamberVoiceLiveServer {
   public stop(): Promise<void> {
     return new Promise((resolve) => {
       this.tokens.revokeAll();
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
       if (this.wss) {
         for (const client of this.wss.clients) client.terminate();
         this.wss.close();

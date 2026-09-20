@@ -550,7 +550,9 @@ export function renderLivePage(options: LivePageOptions): string {
   .caption { margin: 0; font-size: 15.5px; line-height: 1.55; text-align: left; }
   .caption.user { color: var(--succ); font-weight: 600; }
   .caption.model { color: var(--txt); }
-  .caption.log { color: var(--txt-faint); font-size: 12.5px; font-family: var(--mono); }
+  .caption.log { color: var(--txt-faint); font-size: 12.5px; font-family: var(--mono); word-break: break-word; }
+  .caption.log.tool { color: #38bdf8; }
+  .caption.log.supervisor { color: #fbbf24; }
   .caption.log.err { color: #fca5a5; }
   .caption.log.ok { color: #86efac; }
 
@@ -1314,6 +1316,9 @@ export function renderLivePage(options: LivePageOptions): string {
    * the voice; a log line appears at once because nobody is speaking it.
    */
   function appendCaption(role, text, turnId, isFinal) {
+    if (role === 'user') noteUserActivity();
+    var isNearBottom = (captions.scrollHeight - captions.scrollTop - captions.clientHeight) < 100;
+
     if (turnId && turns[turnId]) {
       var open = turns[turnId];
       if (text) appendWords(open, text, role === 'model');
@@ -1321,7 +1326,7 @@ export function renderLivePage(options: LivePageOptions): string {
         open.classList.remove('streaming');
         delete turns[turnId];
       }
-      captions.scrollTop = captions.scrollHeight;
+      if (isNearBottom) captions.scrollTop = captions.scrollHeight;
       return;
     }
     if (!text) return;
@@ -1346,6 +1351,8 @@ export function renderLivePage(options: LivePageOptions): string {
         showError('Tool error', text.slice(7).trim());
       }
       else if (text.indexOf('[Success]') === 0 || text.indexOf('[Connected]') === 0) p.classList.add('ok');
+      else if (text.indexOf('[Tool]') === 0) p.classList.add('tool');
+      else if (text.indexOf('[Supervisor]') === 0) p.classList.add('supervisor');
     }
 
     appendWords(p, text, role === 'model');
@@ -1356,10 +1363,9 @@ export function renderLivePage(options: LivePageOptions): string {
       turns[turnId] = p;
     }
 
-    // Only the last few turns are kept: this is a call, not a transcript
-    // viewer, and old lines push the orb off a short screen.
-    while (captions.children.length > 6) captions.removeChild(captions.firstChild);
-    captions.scrollTop = captions.scrollHeight;
+    // Keep full history (up to 500 entries) so the user can scroll up and view turns
+    while (captions.children.length > 500) captions.removeChild(captions.firstChild);
+    if (isNearBottom) captions.scrollTop = captions.scrollHeight;
   }
 
   function appendWords(node, text, animate) {
@@ -1780,6 +1786,22 @@ export function renderLivePage(options: LivePageOptions): string {
     if (text) costEl.textContent = text;
   }
 
+  var heartbeatTimer = null;
+  function startHeartbeat() {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(function () {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        send({ type: 'heartbeat' });
+      }
+    }, 15000);
+  }
+  function stopHeartbeat() {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  }
+
   function openSocket() {
     if (ws) {
       try { ws.close(1000, 'reopening'); } catch (e) {}
@@ -1793,6 +1815,7 @@ export function renderLivePage(options: LivePageOptions): string {
       btnMute.disabled = false;
       btnHangUp.disabled = false;
       setCallControls('active');
+      startHeartbeat();
       if (!audio.isUsingWorklet()) {
         notify('This browser uses the older audio path. Keep the page open during the call.', 'warn');
       }
@@ -1807,10 +1830,16 @@ export function renderLivePage(options: LivePageOptions): string {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
         if (msg.cost) updateCost(msg.cost);
         setCallControls('active');
+        if (msg.standby === true) {
+          enterStandby('Standby active');
+        } else {
+          standby = false;
+          setMuteVisual(muted);
+        }
         if (msg.connected) {
-          orb.setStatus('connected');
-          setStatus('live', 'Listening');
-          setStage('Listening', 'Say what you need');
+          orb.setStatus(standby ? 'paused' : 'connected');
+          setStatus(standby ? 'standby' : 'live', standby ? 'Standby' : 'Listening');
+          setStage(standby ? 'Standby' : 'Listening', standby ? 'Waiting for a session to finish or need attention' : 'Say what you need');
         } else {
           orb.setStatus('connecting');
           setStatus('connecting', 'Connecting...');
@@ -1818,11 +1847,20 @@ export function renderLivePage(options: LivePageOptions): string {
         }
         return;
       }
+      if (msg.type === 'heartbeat') return;
       if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost); return; }
       if (msg.type === 'audioChunk' && msg.data) { audio.playPcmChunk(msg.data); return; }
       if (msg.type === 'interrupted') { audio.stopPlayback(); return; }
       if (msg.type === 'transcript' && msg.data) {
-        appendCaption(msg.data.role === 'user' ? 'user' : 'model', msg.data.text || '', msg.data.turnId, msg.data.final === true);
+        appendCaption(msg.data.role === 'tool' ? 'tool' : (msg.data.role === 'user' ? 'user' : 'model'), msg.data.text || '', msg.data.turnId, msg.data.final === true);
+        return;
+      }
+      if (msg.type === 'toolCallStart') {
+        setStatus('tool', 'Using ' + (msg.name || 'tool') + '...');
+        return;
+      }
+      if (msg.type === 'toolCallEnd') {
+        setStatus('live', 'Listening');
         return;
       }
       if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
@@ -1872,6 +1910,7 @@ export function renderLivePage(options: LivePageOptions): string {
     };
 
     ws.onclose = function (event) {
+      stopHeartbeat();
       if (stopped) return;
       orb.setStatus('paused');
       setStatus('', 'Disconnected');
@@ -1881,6 +1920,7 @@ export function renderLivePage(options: LivePageOptions): string {
     };
 
     ws.onerror = function () {
+      stopHeartbeat();
       if (stopped) return;
       orb.setStatus('paused');
       setStatus('error', 'Connection error');
@@ -1893,6 +1933,7 @@ export function renderLivePage(options: LivePageOptions): string {
 
   function teardown() {
     stopped = true;
+    stopHeartbeat();
     orb.setSpeaker('none');
     orb.setStatus('paused');
     audio.teardown();
@@ -2091,7 +2132,29 @@ export function renderLivePage(options: LivePageOptions): string {
     });
   }
 
-  window.addEventListener('pagehide', function () {
+  var lastUserActivity = Date.now();
+  var INACTIVITY_STANDBY_MS = 90000;
+
+  function noteUserActivity() {
+    lastUserActivity = Date.now();
+  }
+
+  window.addEventListener('pointerdown', noteUserActivity, { passive: true });
+  window.addEventListener('keydown', noteUserActivity, { passive: true });
+
+  setInterval(function () {
+    if (stopped || standby || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (speaking) {
+      noteUserActivity();
+      return;
+    }
+    if (Date.now() - lastUserActivity >= INACTIVITY_STANDBY_MS) {
+      enterStandby('Microphone idle after 90 seconds of inactivity');
+      appendCaption('tool', '[Notice] Standby: microphone idle after 90 seconds of inactivity.');
+    }
+  }, 3000);
+
+  window.addEventListener('beforeunload', function () {
     send({ type: 'control', action: 'disconnect' });
     teardown();
   });

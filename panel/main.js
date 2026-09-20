@@ -1716,7 +1716,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           existing.classList.remove("streaming");
           openTurnBubbles.delete(turnId);
         }
-        elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
+        const isNearBottom2 = elTranscriptBox.scrollHeight - elTranscriptBox.scrollTop - elTranscriptBox.clientHeight < 100;
+        if (isNearBottom2) elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
         return;
       }
       if (!text) return;
@@ -1730,9 +1731,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     row.className = `message-row ${role}`;
     const bubble = document.createElement("div");
     bubble.className = `message-bubble ${role === "tool" ? "log" : role}`;
+    let copyBtn = null;
     if (text.startsWith("[Error]")) {
       bubble.classList.add("error");
-      const copyBtn = document.createElement("button");
+      copyBtn = document.createElement("button");
       copyBtn.className = "error-copy-btn";
       copyBtn.type = "button";
       copyBtn.textContent = "Copy";
@@ -1741,9 +1743,9 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         e.stopPropagation();
         const rawText = text.replace(/^\[Error\]\s*/, "");
         const onCopied = () => {
-          copyBtn.textContent = "Copied!";
+          if (copyBtn) copyBtn.textContent = "Copied!";
           setTimeout(() => {
-            copyBtn.textContent = "Copy";
+            if (copyBtn) copyBtn.textContent = "Copy";
           }, 2e3);
         };
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1767,13 +1769,13 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           }
         }
       });
-      bubble.appendChild(copyBtn);
     } else if (text.startsWith("[Notice]") || text.startsWith("[Supervisor]")) {
       bubble.classList.add("notice");
     } else if (text.startsWith("[Success]") || text.startsWith("[Connected]")) {
       bubble.classList.add("success");
     }
-    bubble.textContent = text;
+    bubble.appendChild(document.createTextNode(text));
+    if (copyBtn) bubble.appendChild(copyBtn);
     const time = document.createElement("span");
     time.className = "message-time";
     const now = /* @__PURE__ */ new Date();
@@ -1785,7 +1787,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       bubble.classList.add("streaming");
       openTurnBubbles.set(turnId, bubble);
     }
-    elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
+    const isNearBottom = elTranscriptBox.scrollHeight - elTranscriptBox.scrollTop - elTranscriptBox.clientHeight < 100;
+    if (isNearBottom) elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
   }
   function setupAudioPipeline() {
     visualizer = new AudioVisualizer(elWaveCanvas);
@@ -1940,7 +1943,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
     if (Array.isArray(data.transcripts)) {
       for (const t of data.transcripts) {
-        appendTranscript(t.role === "user" ? "user" : "model", t.text, t.turnId, t.final === true);
+        appendTranscript(t.role === "tool" ? "tool" : t.role === "user" ? "user" : "model", t.text, t.turnId, t.final === true);
       }
     }
     if (Array.isArray(data.toolCalls)) {

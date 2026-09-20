@@ -190,7 +190,8 @@ function appendTranscript(
         existing.classList.remove('streaming');
         openTurnBubbles.delete(turnId);
       }
-      elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
+      const isNearBottom = (elTranscriptBox.scrollHeight - elTranscriptBox.scrollTop - elTranscriptBox.clientHeight) < 100;
+      if (isNearBottom) elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
       return;
     }
     if (!text) return;
@@ -209,9 +210,10 @@ function appendTranscript(
   const bubble = document.createElement('div');
   bubble.className = `message-bubble ${role === 'tool' ? 'log' : role}`;
 
+  let copyBtn: HTMLButtonElement | null = null;
   if (text.startsWith('[Error]')) {
     bubble.classList.add('error');
-    const copyBtn = document.createElement('button');
+    copyBtn = document.createElement('button');
     copyBtn.className = 'error-copy-btn';
     copyBtn.type = 'button';
     copyBtn.textContent = 'Copy';
@@ -220,8 +222,8 @@ function appendTranscript(
       e.stopPropagation();
       const rawText = text.replace(/^\[Error\]\s*/, '');
       const onCopied = () => {
-        copyBtn.textContent = 'Copied!';
-        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+        if (copyBtn) copyBtn.textContent = 'Copied!';
+        setTimeout(() => { if (copyBtn) copyBtn.textContent = 'Copy'; }, 2000);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(rawText).then(onCopied).catch(fallbackCopy);
@@ -243,14 +245,14 @@ function appendTranscript(
         } catch {}
       }
     });
-    bubble.appendChild(copyBtn);
   } else if (text.startsWith('[Notice]') || text.startsWith('[Supervisor]')) {
     bubble.classList.add('notice');
   } else if (text.startsWith('[Success]') || text.startsWith('[Connected]')) {
     bubble.classList.add('success');
   }
 
-  bubble.textContent = text;
+  bubble.appendChild(document.createTextNode(text));
+  if (copyBtn) bubble.appendChild(copyBtn);
 
   const time = document.createElement('span');
   time.className = 'message-time';
@@ -266,7 +268,8 @@ function appendTranscript(
     openTurnBubbles.set(turnId, bubble);
   }
 
-  elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
+  const isNearBottom = (elTranscriptBox.scrollHeight - elTranscriptBox.scrollTop - elTranscriptBox.clientHeight) < 100;
+  if (isNearBottom) elTranscriptBox.scrollTop = elTranscriptBox.scrollHeight;
 }
 
 // ==========================================
@@ -466,7 +469,7 @@ function handleServicePayload(data: any) {
   // 2. Append new transcripts
   if (Array.isArray(data.transcripts)) {
     for (const t of data.transcripts) {
-      appendTranscript(t.role === 'user' ? 'user' : 'model', t.text, t.turnId, t.final === true);
+      appendTranscript(t.role === 'tool' ? 'tool' : (t.role === 'user' ? 'user' : 'model'), t.text, t.turnId, t.final === true);
     }
   }
 

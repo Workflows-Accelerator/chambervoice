@@ -2,6 +2,15 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChamberVoiceServer, GeminiLiveSession } from '../service/main.js';
 
+const waitFor = async (predicate, timeoutMs = 3000) => {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return predicate();
+};
+
 describe('ChamberVoice Companion Service', () => {
   let server;
   let testPort = 33888;
@@ -261,6 +270,112 @@ describe('ChamberVoice Companion Service', () => {
       await new Promise((r) => setTimeout(r, 1300));
       assert.equal(alerts.length, 1, 'Only waiting-question alert should fire; false finished alert was cancelled');
       assert.match(alerts[0], /waiting-question/);
+    } finally {
+      server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
+      server.geminiSession.getConnected = origConnected;
+    }
+  });
+
+  test('session_snapshot does not repeatedly alert for waiting-permission while still waiting', async () => {
+    const alerts = [];
+    const origConnected = server.geminiSession.getConnected;
+    const origSendProactivePrompt = server.geminiSession.sendProactivePrompt;
+    server.geminiSession.getConnected = () => true;
+    server.geminiSession.sendProactivePrompt = (text) => {
+      alerts.push(text);
+    };
+
+    try {
+      // 1. Initial busy state
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_perm_test', title: 'Perm Task', activity: 'busy', worktree: 'feat-perm' }],
+          },
+        }),
+      });
+
+      // 2. Enters waiting-permission
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_perm_test', title: 'Perm Task', activity: 'waiting-permission', worktree: 'feat-perm' }],
+          },
+        }),
+      });
+
+      // Wait for the permission settling window using waitFor
+      await waitFor(() => alerts.length >= 1, 3000);
+
+      assert.equal(alerts.length, 1);
+      assert.match(alerts[0], /waiting-permission/);
+
+      // 3. Subsequent snapshot while still in waiting-permission must NOT fire another alert
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_perm_test', title: 'Perm Task', activity: 'waiting-permission', worktree: 'feat-perm' }],
+          },
+        }),
+      });
+
+      // Wait again to ensure debounce does not fire duplicate
+      await new Promise((r) => setTimeout(r, 700));
+
+      assert.equal(alerts.length, 1, 'Must not duplicate alert while session remains in waiting-permission');
+    } finally {
+      server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
+      server.geminiSession.getConnected = origConnected;
+    }
+  });
+
+  test('session_snapshot alerts failure when session finishes with outcome: failed', async () => {
+    const alerts = [];
+    const origConnected = server.geminiSession.getConnected;
+    const origSendProactivePrompt = server.geminiSession.sendProactivePrompt;
+    server.geminiSession.getConnected = () => true;
+    server.geminiSession.sendProactivePrompt = (text) => {
+      alerts.push(text);
+    };
+
+    try {
+      // 1. Initial busy state
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_fail_test', title: 'Failing Job', activity: 'busy', worktree: 'feat-fail' }],
+          },
+        }),
+      });
+
+      // 2. Enters idle with outcome: failed
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_fail_test', title: 'Failing Job', activity: 'idle', worktree: 'feat-fail', outcome: 'failed' }],
+          },
+        }),
+      });
+
+      await waitFor(() => alerts.length >= 1, 3000);
+      assert.equal(alerts.length, 1);
+      assert.match(alerts[0], /stopped with an error or failure/);
+      assert.match(alerts[0], /Failing Job/);
     } finally {
       server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
       server.geminiSession.getConnected = origConnected;

@@ -22,7 +22,7 @@ import { sanitizeBranchName } from '../shared/session-request.js';
  */
 
 /** Actions that can only be performed by a UI that is actually on screen. */
-const UI_ACTIONS: ReadonlySet<string> = new Set(['teleport_to_session', 'approve_permission']);
+const UI_ACTIONS: ReadonlySet<string> = new Set(['teleport_to_session']);
 
 export interface ToolContext {
   /** Directory of the project the supervisor is watching. */
@@ -385,6 +385,94 @@ export class ToolExecutor {
             return { result: { action, ...resolved }, delegated: false };
           }
 
+          case 'session.permission.approve': {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.permission.approve' }, delegated: false };
+            const targetDir = params.directory || directory!;
+            const perm = await this.host.getPendingPermission(sessionId, targetDir);
+            const requestId = params.requestId || perm?.id;
+            if (!requestId) {
+              return {
+                result: { action, ok: false, status: 'no-pending-permission', sessionId, message: 'No pending permission request found for this session.' },
+                delegated: false,
+              };
+            }
+            const scope = params.scope === 'always' ? 'always' : 'once';
+            await this.host.replyPermission(requestId, scope, targetDir);
+            if (scope === 'always') {
+              await this.host.setSessionAutoAccept(sessionId, true, targetDir).catch(() => {});
+            }
+            return {
+              result: {
+                action,
+                ok: true,
+                status: 'approved',
+                sessionId,
+                requestId,
+                scope,
+                permission: perm?.permission,
+                message: `Permission approved (${scope}).`,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.permission.deny': {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.permission.deny' }, delegated: false };
+            const targetDir = params.directory || directory!;
+            const perm = await this.host.getPendingPermission(sessionId, targetDir);
+            const requestId = params.requestId || perm?.id;
+            if (!requestId) {
+              return {
+                result: { action, ok: false, status: 'no-pending-permission', sessionId, message: 'No pending permission request found for this session.' },
+                delegated: false,
+              };
+            }
+            await this.host.replyPermission(requestId, 'reject', targetDir);
+            return {
+              result: {
+                action,
+                ok: true,
+                status: 'denied',
+                sessionId,
+                requestId,
+                permission: perm?.permission,
+                message: 'Permission denied.',
+              },
+              delegated: false,
+            };
+          }
+
+          case 'session.auto_accept': {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.auto_accept' }, delegated: false };
+            const targetDir = params.directory || directory!;
+            if (typeof params.enabled === 'boolean') {
+              await this.host.setSessionAutoAccept(sessionId, params.enabled, targetDir);
+              return {
+                result: {
+                  action,
+                  ok: true,
+                  sessionId,
+                  autoAccept: params.enabled,
+                  message: `Auto-accept permissions set to ${params.enabled}.`,
+                },
+                delegated: false,
+              };
+            }
+            const autoAccept = await this.host.getSessionAutoAccept(sessionId);
+            return {
+              result: {
+                action,
+                ok: true,
+                sessionId,
+                autoAccept,
+              },
+              delegated: false,
+            };
+          }
+
           default:
             return { result: { error: `Unsupported openchamber action: ${action}` }, delegated: false };
         }
@@ -438,12 +526,17 @@ export class ToolExecutor {
           .catch(() => []);
         const last = messages[messages.length - 1];
 
-        // A blocked session is defined by the question it is blocked on, so
-        // the details carry it directly when waiting-question. For other
+        // A blocked session is defined by the question or permission it is blocked on, so
+        // the details carry it directly when blocked. For other
         // states we skip the round trips to keep voice latency minimal.
         const pendingQuestion =
           entry.activity === 'waiting-question'
             ? await this.getPendingQuestionResult(sessionId, directory!, true)
+            : null;
+
+        const pendingPermission =
+          entry.activity === 'waiting-permission'
+            ? await this.host.getPendingPermission(sessionId, directory!).catch(() => null)
             : null;
 
         return {
@@ -452,6 +545,7 @@ export class ToolExecutor {
             messageCount: messages.length,
             lastMessage: last ? { role: last.role, text: last.text } : null,
             ...(pendingQuestion ? { pendingQuestion } : {}),
+            ...(pendingPermission ? { pendingPermission } : {}),
           },
           delegated: false,
         };
@@ -556,8 +650,134 @@ export class ToolExecutor {
         return { result: resolved, delegated: false };
       }
 
-      case 'teleport_to_session':
       case 'approve_permission': {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
+
+        const roster = await this.loadRoster(directory!);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+
+        if (entry && entry.activity === 'waiting-question') {
+          return {
+            result: {
+              status: 'is-question',
+              sessionId,
+              message:
+                `The session "${entry.title}" is waiting for an answer to a question, not a permission approval. `
+                + 'You can answer it hands-free right now over voice using get_pending_question and answer_session_question.',
+            },
+            delegated: false,
+          };
+        }
+
+        const perm = await this.host.getPendingPermission(sessionId, directory!);
+        const requestId = args.request_id || perm?.id;
+
+        if (!requestId) {
+          return {
+            result: {
+              status: 'no-pending-permission',
+              sessionId,
+              message: `Session "${entry?.title || sessionId}" has no pending permission request waiting for approval.`,
+            },
+            delegated: false,
+          };
+        }
+
+        const scope = args.scope === 'always' ? 'always' : 'once';
+        await this.host.replyPermission(requestId, scope, directory!);
+        if (scope === 'always') {
+          await this.host.setSessionAutoAccept(sessionId, true, directory!).catch(() => {});
+        }
+
+        return {
+          result: {
+            status: 'approved',
+            sessionId,
+            requestId,
+            scope,
+            permission: perm?.permission,
+            message: `Approved permission${perm?.permission ? ` for ${perm.permission}` : ''} in session "${entry?.title || sessionId}" (${scope === 'always' ? 'auto-accept enabled' : 'once'}).`,
+          },
+          delegated: false,
+        };
+      }
+
+      case 'deny_permission': {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
+
+        const roster = await this.loadRoster(directory!);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+
+        const perm = await this.host.getPendingPermission(sessionId, directory!);
+        const requestId = args.request_id || perm?.id;
+
+        if (!requestId) {
+          return {
+            result: {
+              status: 'no-pending-permission',
+              sessionId,
+              message: `Session "${entry?.title || sessionId}" has no pending permission request waiting.`,
+            },
+            delegated: false,
+          };
+        }
+
+        await this.host.replyPermission(requestId, 'reject', directory!);
+        return {
+          result: {
+            status: 'denied',
+            sessionId,
+            requestId,
+            permission: perm?.permission,
+            reason: args.reason || undefined,
+            message: `Denied permission${perm?.permission ? ` for ${perm.permission}` : ''} in session "${entry?.title || sessionId}".`,
+          },
+          delegated: false,
+        };
+      }
+
+      case 'set_session_auto_accept': {
+        const sessionId = args.session_id;
+        const enabled = Boolean(args.enabled);
+        if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
+
+        const roster = await this.loadRoster(directory!);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+
+        await this.host.setSessionAutoAccept(sessionId, enabled, directory!);
+        return {
+          result: {
+            status: 'success',
+            sessionId,
+            autoAccept: enabled,
+            message: `${enabled ? 'Enabled' : 'Disabled'} auto-accept permissions for session "${entry?.title || sessionId}".`,
+          },
+          delegated: false,
+        };
+      }
+
+      case 'get_session_auto_accept': {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
+
+        const roster = await this.loadRoster(directory!);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        const autoAccept = await this.host.getSessionAutoAccept(sessionId);
+
+        return {
+          result: {
+            status: 'success',
+            sessionId,
+            autoAccept,
+            message: `Auto-accept permissions is currently ${autoAccept ? 'enabled' : 'disabled'} for session "${entry?.title || sessionId}".`,
+          },
+          delegated: false,
+        };
+      }
+
+      case 'teleport_to_session': {
         return this.handleUiAction(name, args, context, callId);
       }
 
@@ -597,35 +817,6 @@ export class ToolExecutor {
     if (!entry) {
       return {
         result: { error: `No session with id ${sessionId} in this project.` },
-        delegated: false,
-      };
-    }
-
-    if (name === 'approve_permission') {
-      if (entry.activity === 'waiting-question') {
-        return {
-          result: {
-            status: 'is-question',
-            session: rosterEntryForTool(entry),
-            message:
-              `The session "${entry.title}" is waiting for an answer to a question, not a permission approval. `
-              + 'You can answer it hands-free right now over voice using get_pending_question and answer_session_question.',
-          },
-          delegated: false,
-        };
-      }
-
-      return {
-        result: {
-          status: 'cannot-approve',
-          session: rosterEntryForTool(entry),
-          // Named precisely so the supervisor can say what is true: the
-          // approval itself needs a screen, and this is why.
-          message:
-            `The session "${entry.title}" is ${entry.activity}. Approving a permission needs the OpenChamber `
-            + 'interface on screen, and no desktop panel is open right now, so I could not approve it for you. '
-            + 'Open OpenChamber on your computer to approve it.',
-        },
         delegated: false,
       };
     }

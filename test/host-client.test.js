@@ -400,4 +400,225 @@ describe('HostClient project and session creation', () => {
     assert.equal(capturedBody.agent, 'solo');
     assert.equal(capturedBody.model.agent, undefined);
   });
+
+  test('getPendingPermission finds permission from /api/sessions/status', async () => {
+    const mockStatusResponse = {
+      sessions: {
+        ses_perm: { status: 'waiting-permission', lastUpdateAt: 1000 },
+      },
+      pending: {
+        ses_perm: {
+          permissions: [
+            {
+              id: 'perm_999',
+              sessionID: 'ses_perm',
+              permission: 'bash',
+              patterns: ['npm run lint'],
+              metadata: { command: 'npm run lint' },
+            },
+          ],
+          questions: [],
+        },
+      },
+    };
+
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).endsWith('/api/sessions/status')) {
+        return new Response(JSON.stringify(mockStatusResponse), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    const pending = await client.getPendingPermission('ses_perm');
+    assert.ok(pending);
+    assert.equal(pending.requestId, 'perm_999');
+    assert.equal(pending.sessionId, 'ses_perm');
+    assert.equal(pending.permission, 'bash');
+    assert.deepEqual(pending.patterns, ['npm run lint']);
+  });
+
+  test('replyPermission sends reply to /api/permission/:id/reply', async () => {
+    let capturedUrl = null;
+    let capturedBody = null;
+
+    const fetchImpl = async (url, opts) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).includes('/api/permission/perm_abc/reply')) {
+        capturedUrl = String(url);
+        capturedBody = JSON.parse(opts?.body || '{}');
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    const res = await client.replyPermission('perm_abc', 'always', '/workspace/repo');
+    assert.equal(res.ok, true);
+    assert.match(capturedUrl, /\/api\/permission\/perm_abc\/reply/);
+    assert.equal(capturedBody.reply, 'always');
+  });
+
+  test('setSessionAutoAccept and getSessionAutoAccept interact with policy API', async () => {
+    let capturedPutBody = null;
+
+    const fetchImpl = async (url, opts) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).includes('/api/permission-auto-accept/sessions/ses_auto') && opts?.method === 'PUT') {
+        capturedPutBody = JSON.parse(opts?.body || '{}');
+        return new Response('{"sessions":{"ses_auto":true}}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (String(url).endsWith('/api/permission-auto-accept') && (!opts?.method || opts.method === 'GET')) {
+        return new Response('{"sessions":{"ses_auto":true}}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (String(url).endsWith('/api/notifications/auto-accept')) {
+        return new Response('{"success":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    const setRes = await client.setSessionAutoAccept('ses_auto', true, '/workspace/repo');
+    assert.equal(setRes.ok, true);
+    assert.equal(capturedPutBody.enabled, true);
+
+    const isAuto = await client.getSessionAutoAccept('ses_auto');
+    assert.equal(isAuto, true);
+  });
+
+  test('getSessionActivity enriches activity with pending permissions and questions', async () => {
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).endsWith('/api/session-activity')) {
+        return new Response(JSON.stringify({
+          s1: { type: 'busy' },
+          s2: { type: 'busy' },
+          s3: { type: 'idle' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).endsWith('/api/sessions/status')) {
+        return new Response(JSON.stringify({
+          sessions: {},
+          pending: {
+            s1: { permissions: [{ id: 'p1', permission: 'bash' }] },
+            s2: { questions: [{ id: 'q1' }] },
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).includes('/api/permission')) {
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).includes('/api/question')) {
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    const activity = await client.getSessionActivity();
+    assert.equal(activity['s1'], 'waiting-permission');
+    assert.equal(activity['s2'], 'waiting-question');
+    assert.equal(activity['s3'], 'idle');
+  });
+
+  test('getSessionActivity suppresses waiting-permission for auto-accepted sessions', async () => {
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).endsWith('/api/session-activity')) {
+        return new Response(JSON.stringify({
+          s1: { type: 'busy' },
+          s2: { type: 'busy' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).endsWith('/api/sessions/status')) {
+        return new Response(JSON.stringify({
+          sessions: {},
+          pending: {
+            s1: { permissions: [{ id: 'p1', permission: 'bash' }] },
+            s2: { permissions: [{ id: 'p2', permission: 'edit' }] },
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).endsWith('/api/permission-auto-accept')) {
+        return new Response(JSON.stringify({
+          sessions: { s1: true },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).includes('/api/permission')) {
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).includes('/api/question')) {
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    const activity = await client.getSessionActivity();
+    assert.equal(activity['s1'], 'busy', 'Auto-accepted session s1 must stay busy, not waiting-permission');
+    assert.equal(activity['s2'], 'waiting-permission', 'Non-auto-accepted session s2 must report waiting-permission');
+  });
 });

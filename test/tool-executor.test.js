@@ -69,6 +69,25 @@ const makeHost = (overrides = {}) => {
     if (overrides.replyQuestionThrows) throw new Error('replying to question failed');
     return { ok: true };
   };
+  host.getPendingPermission = async (sessionId, directory) => {
+    calls.push({ method: 'getPendingPermission', sessionId, directory });
+    if (overrides.getPendingPermissionThrows) throw new Error('pending permission lookup failed');
+    return overrides.pendingPermission !== undefined ? overrides.pendingPermission : null;
+  };
+  host.replyPermission = async (requestId, reply, directory) => {
+    calls.push({ method: 'replyPermission', requestId, reply, directory });
+    if (overrides.replyPermissionThrows) throw new Error('replying to permission failed');
+    return { ok: true };
+  };
+  host.setSessionAutoAccept = async (sessionId, enabled, directory) => {
+    calls.push({ method: 'setSessionAutoAccept', sessionId, enabled, directory });
+    if (overrides.setSessionAutoAcceptThrows) throw new Error('setSessionAutoAccept failed');
+    return { ok: true, enabled };
+  };
+  host.getSessionAutoAccept = async (sessionId) => {
+    calls.push({ method: 'getSessionAutoAccept', sessionId });
+    return overrides.autoAccept ?? false;
+  };
 
   host.calls = calls;
   return host;
@@ -261,18 +280,131 @@ describe('Tool executor', () => {
       assert.match(outcome.result.message, /read it out or send it a message/);
     });
 
-    test('approve_permission without a panel explains why it could not approve', async () => {
+    test('approve_permission executes hands-free and approves pending permission', async () => {
       const host = makeHost({
         sessions: [session('a', { title: 'Deploy' })],
         activity: { a: 'waiting-permission' },
+        pendingPermission: {
+          id: 'perm-1',
+          requestId: 'perm-1',
+          sessionId: 'a',
+          permission: 'bash',
+          patterns: ['git push'],
+          metadata: { command: 'git push' },
+          always: [],
+        },
       });
       const executor = new ToolExecutor(host);
 
       const outcome = await executor.execute('approve_permission', { session_id: 'a' }, ctx(), 'c1');
 
-      assert.equal(outcome.result.status, 'cannot-approve');
-      assert.match(outcome.result.message, /needs the OpenChamber interface on screen/);
-      assert.equal(outcome.result.session.needsYou, true);
+      assert.equal(outcome.result.status, 'approved');
+      assert.equal(outcome.result.sessionId, 'a');
+      assert.equal(outcome.result.requestId, 'perm-1');
+      assert.match(outcome.result.message, /Approved permission for bash/);
+      assert.equal(host.calls.some((c) => c.method === 'replyPermission' && c.requestId === 'perm-1' && c.reply === 'once'), true);
+    });
+
+    test('approve_permission with scope: always enables auto-accept for session', async () => {
+      const host = makeHost({
+        sessions: [session('a', { title: 'Deploy' })],
+        activity: { a: 'waiting-permission' },
+        pendingPermission: {
+          id: 'perm-2',
+          requestId: 'perm-2',
+          sessionId: 'a',
+          permission: 'edit',
+          patterns: ['src/*'],
+          metadata: {},
+          always: [],
+        },
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('approve_permission', { session_id: 'a', scope: 'always' }, ctx(), 'c2');
+
+      assert.equal(outcome.result.status, 'approved');
+      assert.equal(outcome.result.scope, 'always');
+      assert.equal(host.calls.some((c) => c.method === 'replyPermission' && c.requestId === 'perm-2' && c.reply === 'always'), true);
+      assert.equal(host.calls.some((c) => c.method === 'setSessionAutoAccept' && c.sessionId === 'a' && c.enabled === true), true);
+    });
+
+    test('deny_permission rejects pending permission', async () => {
+      const host = makeHost({
+        sessions: [session('a', { title: 'Deploy' })],
+        activity: { a: 'waiting-permission' },
+        pendingPermission: {
+          id: 'perm-3',
+          requestId: 'perm-3',
+          sessionId: 'a',
+          permission: 'bash',
+          patterns: ['rm -rf'],
+          metadata: { command: 'rm -rf' },
+          always: [],
+        },
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('deny_permission', { session_id: 'a', reason: 'Unsafe command' }, ctx(), 'c3');
+
+      assert.equal(outcome.result.status, 'denied');
+      assert.equal(outcome.result.sessionId, 'a');
+      assert.equal(host.calls.some((c) => c.method === 'replyPermission' && c.requestId === 'perm-3' && c.reply === 'reject'), true);
+    });
+
+    test('set_session_auto_accept and get_session_auto_accept manage policy', async () => {
+      let policy = false;
+      const host = makeHost({
+        sessions: [session('a', { title: 'Deploy' })],
+        activity: { a: 'busy' },
+      });
+      host.setSessionAutoAccept = async (id, enabled) => { policy = enabled; return { ok: true, enabled }; };
+      host.getSessionAutoAccept = async () => policy;
+
+      const executor = new ToolExecutor(host);
+
+      const setRes = await executor.execute('set_session_auto_accept', { session_id: 'a', enabled: true }, ctx(), 'c4');
+      assert.equal(setRes.result.status, 'success');
+      assert.equal(setRes.result.autoAccept, true);
+
+      const getRes = await executor.execute('get_session_auto_accept', { session_id: 'a' }, ctx(), 'c5');
+      assert.equal(getRes.result.status, 'success');
+      assert.equal(getRes.result.autoAccept, true);
+    });
+
+    test('openchamber tool supports permission actions', async () => {
+      const host = makeHost({
+        sessions: [session('a', { title: 'Deploy' })],
+        activity: { a: 'waiting-permission' },
+        pendingPermission: {
+          id: 'perm-4',
+          requestId: 'perm-4',
+          sessionId: 'a',
+          permission: 'bash',
+          patterns: [],
+          metadata: {},
+          always: [],
+        },
+      });
+      const executor = new ToolExecutor(host);
+
+      const approveRes = await executor.execute('openchamber', {
+        action: 'session.permission.approve',
+        parameters: { sessionId: 'a' },
+      }, ctx(), 'c6');
+      assert.equal(approveRes.result.status, 'approved');
+
+      const denyRes = await executor.execute('openchamber', {
+        action: 'session.permission.deny',
+        parameters: { sessionId: 'a' },
+      }, ctx(), 'c7');
+      assert.equal(denyRes.result.status, 'denied');
+
+      const autoRes = await executor.execute('openchamber', {
+        action: 'session.auto_accept',
+        parameters: { sessionId: 'a', enabled: true },
+      }, ctx(), 'c8');
+      assert.equal(autoRes.result.autoAccept, true);
     });
   });
 

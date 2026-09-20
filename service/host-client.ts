@@ -77,6 +77,19 @@ export interface PendingQuestionRequest {
   questions: QuestionInfo[];
 }
 
+/**
+ * A permission request waiting for approval.
+ */
+export interface PendingPermissionRequest {
+  requestId: string;
+  id: string;
+  sessionId: string;
+  permission: string;
+  patterns: string[];
+  metadata: Record<string, any>;
+  always: string[];
+}
+
 export interface CreateSessionOptions {
   directory?: string | null;
   projectId?: string | null;
@@ -190,6 +203,7 @@ export class HostClient {
   /** Session cookie from the last successful login, with its expiry. */
   private cookie: string | null = null;
   private cookieIssuedAt = 0;
+  private autoAcceptSessions = new Map<string, boolean>();
 
   /**
    * One login at a time.
@@ -312,15 +326,66 @@ export class HostClient {
    * Live activity per session id.
    *
    * Returned as a plain map so a caller can join it onto a roster without a
-   * second round trip per session.
+   * second round trip per session. Combines the process phase (/api/session-activity)
+   * with authoritative pending blocking requests (/api/sessions/status and /api/permission).
    */
-  public async getSessionActivity(): Promise<Record<string, SessionActivity>> {
-    const raw = await this.request<Record<string, { type?: string }>>('GET', '/api/session-activity');
+  public async getSessionActivity(directory?: string | null): Promise<Record<string, SessionActivity>> {
+    const [rawActivity, statusSnapshot, pendingPerms, pendingQuestions, autoAcceptPolicy] = await Promise.all([
+      this.request<Record<string, { type?: string }>>('GET', '/api/session-activity').catch(() => ({} as Record<string, any>)),
+      this.request<any>('GET', '/api/sessions/status').catch(() => null),
+      this.request<any[]>('GET', `/api/permission${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`, { directory: directory ?? undefined }).catch(() => null),
+      this.request<any[]>('GET', `/api/question${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`, { directory: directory ?? undefined }).catch(() => null),
+      this.request<{ sessions?: Record<string, boolean> }>('GET', '/api/permission-auto-accept').catch(() => null),
+    ]);
+
+    if (autoAcceptPolicy?.sessions && typeof autoAcceptPolicy.sessions === 'object') {
+      for (const [sId, enabled] of Object.entries(autoAcceptPolicy.sessions)) {
+        if (typeof enabled === 'boolean') this.autoAcceptSessions.set(sId, enabled);
+      }
+    }
+
+    const isAutoAccept = (sessionId: string) =>
+      this.autoAcceptSessions.get(sessionId) === true || autoAcceptPolicy?.sessions?.[sessionId] === true;
+
     const out: Record<string, SessionActivity> = {};
-    for (const [id, value] of Object.entries(raw ?? {})) {
+    for (const [id, value] of Object.entries(rawActivity ?? {})) {
       const type = typeof value?.type === 'string' ? value.type : 'unknown';
       out[id] = type as SessionActivity;
     }
+
+    // 1. Overlay pending questions & permissions from /api/sessions/status
+    if (statusSnapshot?.pending && typeof statusSnapshot.pending === 'object') {
+      for (const [id, pend] of Object.entries(statusSnapshot.pending as Record<string, any>)) {
+        if (Array.isArray(pend?.questions) && pend.questions.length > 0) {
+          out[id] = 'waiting-question';
+        } else if (Array.isArray(pend?.permissions) && pend.permissions.length > 0 && !isAutoAccept(id)) {
+          out[id] = 'waiting-permission';
+        }
+      }
+    }
+
+    // 2. Overlay any pending permissions found via /api/permission
+    const permsList = Array.isArray(pendingPerms) ? pendingPerms : (Array.isArray((pendingPerms as any)?.data) ? (pendingPerms as any).data : null);
+    if (Array.isArray(permsList)) {
+      for (const p of permsList) {
+        const sId = typeof p?.sessionID === 'string' ? p.sessionID : (typeof p?.sessionId === 'string' ? p.sessionId : null);
+        if (sId && out[sId] !== 'waiting-question' && !isAutoAccept(sId)) {
+          out[sId] = 'waiting-permission';
+        }
+      }
+    }
+
+    // 3. Overlay any pending questions found via /api/question
+    const questionsList = Array.isArray(pendingQuestions) ? pendingQuestions : (Array.isArray((pendingQuestions as any)?.data) ? (pendingQuestions as any).data : null);
+    if (Array.isArray(questionsList)) {
+      for (const q of questionsList) {
+        const sId = typeof q?.sessionID === 'string' ? q.sessionID : (typeof q?.sessionId === 'string' ? q.sessionId : null);
+        if (sId) {
+          out[sId] = 'waiting-question';
+        }
+      }
+    }
+
     return out;
   }
 
@@ -733,5 +798,122 @@ export class HostClient {
       body: { answers: normalized },
     });
     return { ok: true };
+  }
+
+  /**
+   * Pending permission request for a session, if any.
+   */
+  public async getPendingPermission(
+    sessionId: string,
+    directory?: string | null,
+  ): Promise<PendingPermissionRequest | null> {
+    const fromStatus = await this.getPendingPermissionFromStatus(sessionId).catch(() => null);
+    if (fromStatus) return fromStatus;
+
+    return this.getPendingPermissionFromList(sessionId, directory ?? undefined);
+  }
+
+  private async getPendingPermissionFromStatus(sessionId: string): Promise<PendingPermissionRequest | null> {
+    try {
+      const snapshot = await this.request<any>('GET', '/api/sessions/status');
+      const entry = snapshot?.pending?.[sessionId];
+      const requests = Array.isArray(entry?.permissions) ? entry.permissions : [];
+      const request = requests[0];
+      if (!request) return null;
+
+      return this.normalizePermissionRequest(request, sessionId);
+    } catch (error) {
+      if (error instanceof HostClientError && error.code === 'NOT_FOUND') return null;
+      throw error;
+    }
+  }
+
+  private async getPendingPermissionFromList(
+    sessionId: string,
+    directory?: string,
+  ): Promise<PendingPermissionRequest | null> {
+    try {
+      const raw = await this.request<any>(
+        'GET',
+        `/api/permission${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`,
+        { directory },
+      );
+      const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : null);
+      if (!Array.isArray(list)) return null;
+
+      const request = list.find(
+        (candidate: any) => candidate?.sessionID === sessionId || candidate?.sessionId === sessionId,
+      );
+      if (!request) return null;
+
+      return this.normalizePermissionRequest(request, sessionId);
+    } catch {
+      return null;
+    }
+  }
+
+  private normalizePermissionRequest(raw: any, sessionId: string): PendingPermissionRequest | null {
+    if (!raw) return null;
+    const id = String(raw.id ?? raw.requestID ?? raw.requestId ?? '');
+    return {
+      requestId: id,
+      id,
+      sessionId: typeof raw.sessionID === 'string' ? raw.sessionID : (typeof raw.sessionId === 'string' ? raw.sessionId : sessionId),
+      permission: typeof raw.permission === 'string' ? raw.permission : (typeof raw.type === 'string' ? raw.type : 'permission'),
+      patterns: Array.isArray(raw.patterns) ? raw.patterns.map(String) : [],
+      metadata: raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {},
+      always: Array.isArray(raw.always) ? raw.always.map(String) : [],
+    };
+  }
+
+  /**
+   * Submit reply to a pending permission request.
+   */
+  public async replyPermission(
+    requestId: string,
+    reply: 'once' | 'always' | 'reject',
+    directory?: string | null,
+  ): Promise<{ ok: boolean }> {
+    await this.request('POST', `/api/permission/${encodeURIComponent(requestId)}/reply${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`, {
+      directory: directory ?? undefined,
+      body: { reply },
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Set permission auto-accept policy for a session.
+   */
+  public async setSessionAutoAccept(
+    sessionId: string,
+    enabled: boolean,
+    directory?: string | null,
+  ): Promise<{ ok: boolean; enabled: boolean }> {
+    this.autoAcceptSessions.set(sessionId, enabled);
+    await this.request('PUT', `/api/permission-auto-accept/sessions/${encodeURIComponent(sessionId)}`, {
+      directory: directory ?? undefined,
+      body: { enabled, directory: directory ?? undefined },
+    });
+    void this.request('POST', '/api/notifications/auto-accept', {
+      body: { sessionId, enabled },
+    }).catch(() => {});
+    return { ok: true, enabled };
+  }
+
+  /**
+   * Get permission auto-accept policy for a session.
+   */
+  public async getSessionAutoAccept(sessionId: string): Promise<boolean> {
+    if (this.autoAcceptSessions.has(sessionId)) {
+      return this.autoAcceptSessions.get(sessionId) === true;
+    }
+    try {
+      const data = await this.request<{ sessions?: Record<string, boolean> }>('GET', '/api/permission-auto-accept');
+      const isEnabled = data?.sessions?.[sessionId] === true;
+      this.autoAcceptSessions.set(sessionId, isEnabled);
+      return isEnabled;
+    } catch {
+      return false;
+    }
   }
 }

@@ -67,7 +67,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   },
   {
     name: 'openchamber',
-    description: 'Control OpenChamber projects and sessions on the user\'s behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer.',
+    description: 'Control OpenChamber projects and sessions on the user\'s behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer, session.permission.approve, session.permission.deny, session.auto_accept.',
     parameters: {
       type: 'object',
       properties: {
@@ -83,6 +83,9 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
             'session.messages',
             'session.question',
             'session.answer',
+            'session.permission.approve',
+            'session.permission.deny',
+            'session.auto_accept',
           ],
         },
         parameters: {
@@ -99,8 +102,17 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
             text: { type: 'string', description: 'Message text to send' },
             agent: { type: 'string', description: 'Agent name (defaults to build)' },
             model: { type: 'string', description: 'Model identifier' },
-            requestId: { type: 'string', description: 'Pending question request ID, when known' },
+            requestId: { type: 'string', description: 'Pending question or permission request ID, when known' },
             answer: { type: 'string', description: 'The user\'s spoken answer for a pending question' },
+            scope: {
+              type: 'string',
+              description: 'Permission approval scope: "once" (default) or "always" (enables auto-accept)',
+              enum: ['once', 'always'],
+            },
+            enabled: {
+              type: 'boolean',
+              description: 'true to enable auto-accept permissions mode; false to disable',
+            },
             delivery: {
               type: 'string',
               description: 'Delivery mode for session.send: "immediate" (deliver now) or "pending" (queue until agent is idle). Defaults to "immediate".',
@@ -205,13 +217,76 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   },
   {
     name: 'approve_permission',
-    description: 'Approve a pending permission or question request for an agent session',
+    description: 'Approve a pending permission request for an agent session directly over voice so work continues without manual desktop interaction',
     parameters: {
       type: 'object',
       properties: {
         session_id: {
           type: 'string',
-          description: 'Session ID that is waiting for permission or question input',
+          description: 'Session ID that is waiting for permission approval',
+        },
+        request_id: {
+          type: 'string',
+          description: 'Optional permission request ID; automatically detected if omitted',
+        },
+        scope: {
+          type: 'string',
+          description: 'Approval scope: "once" (approve this request, default) or "always" (approve this and enable auto-accept for the session)',
+          enum: ['once', 'always'],
+        },
+      },
+      required: ['session_id'],
+    },
+  },
+  {
+    name: 'deny_permission',
+    description: 'Deny or reject a pending permission request for an agent session',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'Session ID that is waiting for permission approval',
+        },
+        request_id: {
+          type: 'string',
+          description: 'Optional permission request ID; automatically detected if omitted',
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional reason for denying the permission',
+        },
+      },
+      required: ['session_id'],
+    },
+  },
+  {
+    name: 'set_session_auto_accept',
+    description: 'Configure auto-accept permissions mode for an agent session so future permissions are automatically approved without blocking',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'Session ID to configure',
+        },
+        enabled: {
+          type: 'boolean',
+          description: 'true to enable auto-accepting permissions for this session, false to disable',
+        },
+      },
+      required: ['session_id', 'enabled'],
+    },
+  },
+  {
+    name: 'get_session_auto_accept',
+    description: 'Check whether auto-accept permissions mode is currently enabled for an agent session',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'Session ID to inspect',
         },
       },
       required: ['session_id'],

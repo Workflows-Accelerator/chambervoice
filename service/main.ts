@@ -130,6 +130,7 @@ export {
   QuestionOption,
   QuestionInfo,
   PendingQuestionRequest,
+  PendingPermissionRequest,
 } from './host-client.js';
 export {
   buildRoster,
