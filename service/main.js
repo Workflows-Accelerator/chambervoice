@@ -3643,8 +3643,9 @@ function renderLivePage(options) {
       el.classList.remove('dragging');
       var vh = window.innerHeight / 100;
       var current = el.getBoundingClientRect().height / vh;
-      // A deliberate downward flick below the compact point dismisses.
-      if (current < 25 && velocity < -0.35) {
+      // Released below the compact point, or flicked down hard from near it,
+      // dismisses rather than bouncing back to a snap.
+      if (current < 25 || (current < 45 && velocity < -0.6)) {
         el.style.height = '';
         if (el === taskSheet) closeTaskSheet(); else closeSheet();
         return;
