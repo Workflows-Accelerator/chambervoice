@@ -555,6 +555,21 @@ describe('Tool executor', () => {
       assert.deepEqual(reply.answers, [['PostgreSQL database with Prisma']]);
     });
 
+    test('answer_session_question strips Other: or Custom: prefixes from custom answer string', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1', answer: 'Other: Redis cache in memory' },
+        ctx(),
+        'c-a-other-prefix',
+      );
+
+      const reply = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.deepEqual(reply.answers, [['Redis cache in memory']]);
+    });
+
     test('get_session_details includes pendingQuestion when session has pending question', async () => {
       const host = makeHost({
         sessions: [session('ses_1', { title: 'Auth Setup' })],

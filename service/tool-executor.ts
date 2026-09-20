@@ -834,11 +834,11 @@ export class ToolExecutor {
   }
 
   /**
-   * Strip redundant 'Type your own answer:' prompt echo if model includes it.
+   * Strip redundant 'Type your own answer:', 'Other:', or 'Custom:' prompt echo if model includes it.
    */
   private cleanAnswerString(str: string): string {
     const trimmed = str.trim();
-    const prefixMatch = trimmed.match(/^type\s+your\s+own\s+answer\s*[:\-]\s*(.+)$/i);
+    const prefixMatch = trimmed.match(/^(?:type\s+your\s+own\s+answer|custom\s+answer|other|custom)\s*[:\-]\s*(.+)$/i);
     if (prefixMatch && prefixMatch[1].trim()) {
       return prefixMatch[1].trim();
     }
