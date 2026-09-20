@@ -3337,6 +3337,60 @@ var HostClient = class {
     }));
   }
   /**
+   * Configured projects known to OpenChamber.
+   * Fetched via host API settings, falling back to local settings.json if needed.
+   */
+  async listProjects() {
+    try {
+      const settings = await this.request("GET", "/api/config/settings");
+      if (Array.isArray(settings?.projects)) {
+        return settings.projects.filter((p) => p && typeof p.id === "string" && typeof p.path === "string").map((p) => ({
+          id: p.id,
+          label: typeof p.label === "string" && p.label.trim() ? p.label.trim() : path5.basename(p.path),
+          path: p.path
+        }));
+      }
+    } catch {
+    }
+    try {
+      const diskSettingsPath = path5.join(resolveDataDir(), "settings.json");
+      if (fs5.existsSync(diskSettingsPath)) {
+        const raw = fs5.readFileSync(diskSettingsPath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.projects)) {
+          return parsed.projects.filter((p) => p && typeof p.id === "string" && typeof p.path === "string").map((p) => ({
+            id: p.id,
+            label: typeof p.label === "string" && p.label.trim() ? p.label.trim() : path5.basename(p.path),
+            path: p.path
+          }));
+        }
+      }
+    } catch {
+    }
+    return [];
+  }
+  /**
+   * Create a new session through OpenChamber's control API.
+   * Supports optional worktree (with branch name) or root project session,
+   * along with prompt dispatch.
+   */
+  async createSession(options) {
+    const body = {};
+    if (options.directory) body.directory = options.directory;
+    if (options.projectId) body.projectId = options.projectId;
+    if (options.prompt) body.prompt = options.prompt;
+    if (options.title) body.title = options.title;
+    if (options.worktree) body.worktree = options.worktree;
+    if (options.agent) body.agent = options.agent;
+    if (options.model) body.model = options.model;
+    if (options.variant) body.variant = options.variant;
+    const result = await this.request("POST", "/api/openchamber/sessions", {
+      body,
+      directory: options.directory ?? void 0
+    });
+    return result;
+  }
+  /**
    * Recent messages in a session, oldest first.
    *
    * Text parts only, and truncated: the supervisor speaks its answers aloud,

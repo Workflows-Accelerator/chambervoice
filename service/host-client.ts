@@ -38,6 +38,38 @@ export interface HostSession {
   agent: string | null;
 }
 
+export interface HostProject {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export interface CreateSessionOptions {
+  directory?: string | null;
+  projectId?: string | null;
+  prompt?: string | null;
+  title?: string | null;
+  worktree?: {
+    name: string;
+    branchName?: string;
+    startRef?: string;
+  } | null;
+  agent?: string | null;
+  model?: string | null;
+  variant?: string | null;
+}
+
+export interface CreateSessionResult {
+  sessionId: string;
+  directory: string;
+  projectId?: string;
+  title?: string;
+  worktree?: Record<string, unknown>;
+  promptDispatched?: boolean;
+  promptError?: string;
+  [key: string]: unknown;
+}
+
 /**
  * Live per-session state, which exists only in the running host.
  *
@@ -273,6 +305,71 @@ export class HostClient {
       updatedAt: typeof entry?.time?.updated === 'number' ? entry.time.updated : null,
       agent: typeof entry?.agent === 'string' ? entry.agent : null,
     }));
+  }
+
+  /**
+   * Configured projects known to OpenChamber.
+   * Fetched via host API settings, falling back to local settings.json if needed.
+   */
+  public async listProjects(): Promise<HostProject[]> {
+    try {
+      const settings = await this.request<{ projects?: any[] }>('GET', '/api/config/settings');
+      if (Array.isArray(settings?.projects)) {
+        return settings.projects
+          .filter((p) => p && typeof p.id === 'string' && typeof p.path === 'string')
+          .map((p) => ({
+            id: p.id,
+            label: typeof p.label === 'string' && p.label.trim() ? p.label.trim() : path.basename(p.path),
+            path: p.path,
+          }));
+      }
+    } catch {
+      // Fall through to local disk settings if API request fails
+    }
+
+    try {
+      const diskSettingsPath = path.join(resolveDataDir(), 'settings.json');
+      if (fs.existsSync(diskSettingsPath)) {
+        const raw = fs.readFileSync(diskSettingsPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.projects)) {
+          return parsed.projects
+            .filter((p: any) => p && typeof p.id === 'string' && typeof p.path === 'string')
+            .map((p: any) => ({
+              id: p.id,
+              label: typeof p.label === 'string' && p.label.trim() ? p.label.trim() : path.basename(p.path),
+              path: p.path,
+            }));
+        }
+      }
+    } catch {
+      // Disk settings not found or malformed
+    }
+
+    return [];
+  }
+
+  /**
+   * Create a new session through OpenChamber's control API.
+   * Supports optional worktree (with branch name) or root project session,
+   * along with prompt dispatch.
+   */
+  public async createSession(options: CreateSessionOptions): Promise<CreateSessionResult> {
+    const body: Record<string, unknown> = {};
+    if (options.directory) body.directory = options.directory;
+    if (options.projectId) body.projectId = options.projectId;
+    if (options.prompt) body.prompt = options.prompt;
+    if (options.title) body.title = options.title;
+    if (options.worktree) body.worktree = options.worktree;
+    if (options.agent) body.agent = options.agent;
+    if (options.model) body.model = options.model;
+    if (options.variant) body.variant = options.variant;
+
+    const result = await this.request<CreateSessionResult>('POST', '/api/openchamber/sessions', {
+      body,
+      directory: options.directory ?? undefined,
+    });
+    return result;
   }
 
   /**
