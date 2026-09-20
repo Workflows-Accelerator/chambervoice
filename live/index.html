@@ -185,60 +185,122 @@
 <aside class="sheet" id="costSheet">
   <div class="sheet-grip"></div>
   <div class="sheet-head">
-    <span class="sheet-title">Cost & Usage Telemetry</span>
-    <button class="sheet-close" id="costSheetClose" type="button">Done</button>
+    <div class="sheet-title-wrap">
+      <svg class="sheet-title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+      </svg>
+      <span class="sheet-title">Cost & Usage Telemetry</span>
+      <span class="cost-model-pill" id="csModelName">&mdash;</span>
+    </div>
+    <button class="sheet-close" id="costSheetClose" type="button" aria-label="Close telemetry">
+      <span class="sheet-close-text">Done</span>
+      <span class="sheet-close-kbd">esc</span>
+      <svg class="sheet-close-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"/>
+        <line x1="6" y1="6" x2="18" y2="18"/>
+      </svg>
+    </button>
   </div>
   <div class="cost-sheet-body">
-    <div class="cost-summary-card">
-      <div class="cost-summary-label">Estimated Total Cost</div>
-      <div class="cost-summary-val" id="csTotalCost">$0.0000</div>
-      <div class="cost-summary-sub" id="csModelName">&mdash;</div>
-    </div>
-
-    <div class="cost-grid" style="margin-bottom: 2px;">
-      <div class="cost-grid-item" style="grid-column: 1 / -1;">
-        <div class="cost-item-label">Call Duration</div>
-        <div class="cost-item-val" id="csCallDurationVal">00:00</div>
-        <div class="cost-item-sub" id="csCallDurationSub">0s active</div>
+    <!-- Executive Hero Row: Cost, Duration & Savings -->
+    <div class="cost-hero-row">
+      <div class="cost-hero-card cost-hero-total">
+        <div class="cost-hero-label">Estimated Total Cost</div>
+        <div class="cost-hero-val" id="csTotalCost">$0.0000</div>
+        <div class="cost-hero-sub">Gemini Multimodal Live session</div>
+      </div>
+      <div class="cost-hero-card">
+        <div class="cost-hero-label">Call Duration</div>
+        <div class="cost-hero-val" id="csCallDurationVal">00:00</div>
+        <div class="cost-hero-sub" id="csCallDurationSub">0s active</div>
+      </div>
+      <div class="cost-hero-card cost-hero-savings">
+        <div class="cost-hero-label">Standby Saved</div>
+        <div class="cost-hero-val" id="csStandbySaved" style="color: var(--succ);">$0.0000</div>
+        <div class="cost-hero-sub" id="csStandbyTime">0s cold sleep ($0 token burn)</div>
       </div>
     </div>
 
-    <div class="cost-grid">
+    <!-- Modality Breakdown Grid: 4 columns on PC, 2 on mobile -->
+    <div class="cost-section-title">Token & Modality Breakdown</div>
+    <div class="cost-grid cost-modalities-grid">
       <div class="cost-grid-item">
-        <div class="cost-item-label">Input Audio</div>
+        <div class="cost-item-header">
+          <svg class="cost-modality-icon audio-in" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          </svg>
+          <span class="cost-item-label">Input Audio</span>
+        </div>
         <div class="cost-item-val" id="csAudioInVal">$0.0000</div>
         <div class="cost-item-sub" id="csAudioInTok">0 tokens</div>
       </div>
       <div class="cost-grid-item">
-        <div class="cost-item-label">Output Audio</div>
+        <div class="cost-item-header">
+          <svg class="cost-modality-icon audio-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
+          </svg>
+          <span class="cost-item-label">Output Audio</span>
+        </div>
         <div class="cost-item-val" id="csAudioOutVal">$0.0000</div>
         <div class="cost-item-sub" id="csAudioOutTok">0 tokens</div>
       </div>
       <div class="cost-grid-item">
-        <div class="cost-item-label">Context (Input Text)</div>
+        <div class="cost-item-header">
+          <svg class="cost-modality-icon text-in" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="16" y1="13" x2="8" y2="13"/>
+            <line x1="16" y1="17" x2="8" y2="17"/>
+          </svg>
+          <span class="cost-item-label">Context (Input Text)</span>
+        </div>
         <div class="cost-item-val" id="csTextInVal">$0.0000</div>
         <div class="cost-item-sub" id="csTextInTok">0 tokens</div>
       </div>
       <div class="cost-grid-item">
-        <div class="cost-item-label">Model Thinking</div>
+        <div class="cost-item-header">
+          <svg class="cost-modality-icon thinking" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a7 7 0 0 1 7 7c0 2.38-1.19 4.47-3 5.74V17a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-2.26C6.19 13.47 5 11.38 5 9a7 7 0 0 1 7-7z"/>
+            <line x1="9" y1="21" x2="15" y2="21"/>
+          </svg>
+          <span class="cost-item-label">Model Thinking</span>
+        </div>
         <div class="cost-item-val" id="csThinkVal">$0.0000</div>
         <div class="cost-item-sub" id="csThinkTok">0 tokens</div>
       </div>
     </div>
 
-    <div class="cost-section-title">Optimization & Savings</div>
-    <div class="savings-card">
-      <div class="savings-row">
-        <span>Cold Standby Saved</span>
-        <strong id="csStandbySaved" style="color: var(--succ);">$0.0000</strong>
+    <!-- Optimization & Efficiency Section: Side-by-side cards on PC -->
+    <div class="cost-section-title">Active Optimizations</div>
+    <div class="savings-container">
+      <div class="savings-card savings-standby-card">
+        <div class="savings-header">
+          <svg class="savings-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <div class="savings-title">Cold Standby Mode</div>
+        </div>
+        <div class="savings-desc">Disconnects Gemini WebSocket during silence to eliminate idle token burn ($0/min).</div>
       </div>
-      <div class="savings-sub" id="csStandbyTime">0s cold sleep ($0 token burn)</div>
-      <div class="savings-divider"></div>
-      <div class="savings-row">
-        <span>Compaction Status</span>
-        <strong id="csCompactionStatus" style="color: var(--txt-muted);">Monitoring</strong>
+
+      <div class="savings-card savings-compaction-card">
+        <div class="savings-header">
+          <svg class="savings-icon compaction" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 14 10 14 10 20"/>
+            <polyline points="20 10 14 10 14 4"/>
+            <line x1="14" y1="10" x2="21" y2="3"/>
+            <line x1="3" y1="21" x2="10" y2="14"/>
+          </svg>
+          <div class="savings-title">Context Compaction</div>
+        </div>
+        <div class="savings-desc" id="csCompactionSaved">Preserving recent verbatim turns</div>
+        <div class="savings-status-row">
+          <span class="savings-status-label">Status:</span>
+          <span class="savings-status-val" id="csCompactionStatus">Monitoring</span>
+        </div>
       </div>
-      <div class="savings-sub" id="csCompactionSaved">Preserving recent verbatim turns</div>
     </div>
   </div>
 </aside>

@@ -1281,6 +1281,12 @@ scrim.addEventListener("click", function() {
   closeTaskSheet();
   closeCostSheet();
 });
+window.addEventListener("keydown", function(e) {
+  if (e.key === "Escape") {
+    closeCostSheet();
+    closeTaskSheet();
+  }
+});
 var SHEET_SNAPS = ["35dvh", "75dvh", "95dvh"];
 function attachSheetDrag(el) {
   if (!el) return;

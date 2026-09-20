@@ -479,6 +479,13 @@ scrim.addEventListener('click', function () {
   closeCostSheet();
 });
 
+window.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') {
+    closeCostSheet();
+    closeTaskSheet();
+  }
+});
+
 // ---------- sheet drag (touch) ----------
 
 // Three snap heights. 75dvh is the CSS default, so an un-dragged sheet

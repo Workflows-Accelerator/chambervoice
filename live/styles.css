@@ -382,91 +382,249 @@ body {
   padding: 0 16px 28px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
-.cost-summary-card {
+
+.sheet-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sheet-title-icon {
+  width: 16px;
+  height: 16px;
+  stroke: var(--succ);
+  flex-shrink: 0;
+}
+
+.cost-model-pill {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--txt-muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 7px;
+  border-radius: 9999px;
+  letter-spacing: 0.02em;
+}
+
+.sheet-close-kbd {
+  display: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--txt-muted);
+  margin-right: 4px;
+}
+
+.sheet-close-x {
+  display: none;
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+}
+
+/* Executive Hero Row */
+.cost-hero-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cost-hero-card {
   background: var(--surf-muted);
   border: 1px solid var(--border-col);
   border-radius: 12px;
-  padding: 16px;
-  text-align: center;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.cost-summary-label {
-  font-size: 11px;
+
+.cost-hero-card.cost-hero-total {
+  background: radial-gradient(circle at top left, rgba(16, 185, 129, 0.12), var(--surf-muted) 70%);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.cost-hero-card.cost-hero-savings {
+  background: radial-gradient(circle at top left, rgba(16, 185, 129, 0.08), var(--surf-muted) 70%);
+  border-color: rgba(16, 185, 129, 0.22);
+}
+
+.cost-hero-label {
+  font-size: 10.5px;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--txt-muted);
 }
-.cost-summary-val {
+
+.cost-hero-val {
   font-family: var(--mono);
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 700;
-  color: var(--succ);
-  margin: 4px 0;
-}
-.cost-summary-sub {
-  font-size: 12px;
-  color: var(--txt-muted);
-}
-.cost-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.cost-grid-item {
-  background: var(--surf-muted);
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  padding: 10px;
-}
-.cost-item-label {
-  font-size: 11px;
-  color: var(--txt-muted);
-  margin-bottom: 2px;
-}
-.cost-item-val {
-  font-family: var(--mono);
-  font-size: 14px;
-  font-weight: 600;
   color: var(--txt);
+  line-height: 1.15;
+  margin: 2px 0;
 }
-.cost-item-sub {
-  font-size: 10px;
+
+.cost-hero-card.cost-hero-total .cost-hero-val {
+  color: var(--succ);
+}
+
+.cost-hero-sub {
+  font-size: 11.5px;
   color: var(--txt-muted);
-  margin-top: 2px;
 }
+
+/* Modality Breakdown Grid */
 .cost-section-title {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--txt-muted);
-  margin-top: 4px;
+  margin-top: 6px;
 }
-.savings-card {
-  background: rgba(16, 185, 129, 0.06);
-  border: 1px solid rgba(16, 185, 129, 0.2);
+
+.cost-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.cost-grid-item {
+  background: var(--surf-muted);
+  border: 1px solid var(--border-subtle);
   border-radius: 10px;
   padding: 12px 14px;
-}
-.savings-row {
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cost-grid-item:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.cost-item-header {
+  display: flex;
   align-items: center;
-  font-size: 12.5px;
-  font-weight: 500;
+  gap: 6px;
+  margin-bottom: 2px;
 }
-.savings-sub {
+
+.cost-modality-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.cost-modality-icon.audio-in { stroke: #38bdf8; }
+.cost-modality-icon.audio-out { stroke: #a78bfa; }
+.cost-modality-icon.text-in { stroke: #fbbf24; }
+.cost-modality-icon.thinking { stroke: #34d399; }
+
+.cost-item-label {
   font-size: 11px;
+  font-weight: 500;
   color: var(--txt-muted);
-  margin-top: 2px;
 }
-.savings-divider {
-  height: 1px;
-  background: rgba(255, 255, 255, 0.07);
-  margin: 8px 0;
+
+.cost-item-val {
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.cost-item-sub {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--txt-muted);
+}
+
+/* Optimization & Savings Container */
+.savings-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.savings-card {
+  border-radius: 10px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.savings-card.savings-standby-card {
+  background: rgba(16, 185, 129, 0.06);
+  border: 1px solid rgba(16, 185, 129, 0.22);
+}
+
+.savings-card.savings-compaction-card {
+  background: rgba(139, 92, 246, 0.06);
+  border: 1px solid rgba(139, 92, 246, 0.22);
+}
+
+.savings-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.savings-icon {
+  width: 15px;
+  height: 15px;
+  stroke: var(--succ);
+  flex-shrink: 0;
+}
+
+.savings-icon.compaction {
+  stroke: #c084fc;
+}
+
+.savings-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.savings-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--txt-muted);
+}
+
+.savings-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.savings-status-label {
+  color: var(--txt-muted);
+}
+
+.savings-status-val {
+  font-weight: 600;
+  font-family: var(--mono);
+  color: #c084fc;
 }
 
 /* ---------- call stage ---------- */
@@ -894,7 +1052,7 @@ body.has-captions .stage-hero {
   #sheet .sheet-close { display: none; }
   #sheet .sheet-handle { display: none; }
 
-  #taskSheet, #costSheet {
+  #taskSheet {
     position: fixed;
     right: 0;
     top: 0;
@@ -909,12 +1067,103 @@ body.has-captions .stage-hero {
     z-index: 100;
     display: flex;
   }
-  #taskSheet.open, #costSheet.open {
+  #taskSheet.open {
     transform: translateX(0);
   }
-  #taskSheet.open ~ .scrim, #costSheet.open ~ .scrim {
+  #taskSheet.open ~ .scrim {
     display: block;
     z-index: 90;
+  }
+
+  /* Desktop Cost & Telemetry Dialog: centered floating glass modal */
+  #costSheet {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    right: auto;
+    bottom: auto;
+    width: min(740px, 92vw);
+    height: auto !important;
+    max-height: min(86vh, 760px);
+    border-radius: 16px !important;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(18, 24, 38, 0.96);
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
+    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    transform: translate(-50%, -46%) scale(0.96);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+    animation: none !important;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #costSheet.open {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+    pointer-events: auto;
+    animation: none !important;
+  }
+  #costSheet.open ~ .scrim {
+    display: block;
+    z-index: 90;
+    background: rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+  #costSheet .sheet-grip {
+    display: none;
+  }
+  #costSheet .sheet-head {
+    padding: 16px 22px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.02);
+  }
+  #costSheet .sheet-close {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    color: var(--txt-muted);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  #costSheet .sheet-close:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.25);
+    color: #fff;
+  }
+  #costSheet .sheet-close-text {
+    display: none;
+  }
+  #costSheet .sheet-close-kbd,
+  #costSheet .sheet-close-x {
+    display: inline-flex;
+  }
+  #costSheet .cost-sheet-body {
+    padding: 20px 22px 24px;
+    gap: 16px;
+  }
+  #costSheet .cost-hero-row {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1.2fr;
+    gap: 12px;
+  }
+  #costSheet .cost-modalities-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  #costSheet .savings-container {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
   }
   .orb-wrap { width: min(34vw, 300px); height: min(34vw, 300px); }
 }
