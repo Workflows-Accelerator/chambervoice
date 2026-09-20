@@ -1788,7 +1788,7 @@ function renderAudioScript() {
     // ---------- playback ----------
 
     function ensurePlayCtx() {
-      if (!playCtx) {
+      if (!playCtx || playCtx.state === 'closed') {
         var Ctx = global.AudioContext || global.webkitAudioContext;
         playCtx = new Ctx({ sampleRate: OUTPUT_RATE });
       }
@@ -1894,6 +1894,21 @@ function renderAudioScript() {
         return Promise.reject(new Error('NO_MEDIA_DEVICES'));
       }
 
+      stopped = false;
+      muted = false;
+      playHead = 0;
+      activeSources = [];
+      if (stream) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+        stream = null;
+      }
+      if (captureCtx && captureCtx.state === 'closed') {
+        captureCtx = null;
+      }
+      if (playCtx && playCtx.state === 'closed') {
+        playCtx = null;
+      }
+
       return navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -1904,7 +1919,9 @@ function renderAudioScript() {
       }).then(function (micStream) {
         stream = micStream;
         var Ctx = global.AudioContext || global.webkitAudioContext;
-        captureCtx = new Ctx();
+        if (!captureCtx || captureCtx.state === 'closed') {
+          captureCtx = new Ctx();
+        }
         if (captureCtx.state === 'suspended') captureCtx.resume();
         ensurePlayCtx();
 
@@ -2068,40 +2085,87 @@ function renderLivePage(options) {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: calc(var(--safe-top) + 12px) 16px 12px;
+    padding: calc(var(--safe-top) + 10px) 16px 6px;
     flex-shrink: 0;
   }
 
-  .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
   .brand {
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 700;
     letter-spacing: 0.02em;
+    color: var(--txt);
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* ---------- sub bar ---------- */
+
+  .subbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 16px 8px;
+    flex-shrink: 0;
+    min-height: 34px;
+  }
+
+  .project-selector-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surf-muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 10px 3px 8px;
+    max-width: calc(100% - 90px);
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .proj-icon {
+    width: 14px;
+    height: 14px;
     color: var(--txt-muted);
+    flex-shrink: 0;
   }
 
   .project-select {
-    background: var(--surf-muted);
+    background: transparent;
     color: var(--txt);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 3px 10px;
+    border: none;
     font-size: 12px;
     font-family: inherit;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
-    max-width: 140px;
     text-overflow: ellipsis;
     white-space: nowrap;
     outline: none;
+    min-width: 0;
+    width: 100%;
+    padding: 2px 0;
   }
-  .project-select:focus { border-color: var(--prim); }
+  .project-select option {
+    background: var(--surf);
+    color: var(--txt);
+  }
 
-  .tb-link-btn {
+  .subbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .subbar-btn {
     display: inline-flex;
     align-items: center;
+    gap: 4px;
     padding: 4px 10px;
     border-radius: 999px;
     background: var(--surf-muted);
@@ -2113,8 +2177,18 @@ function renderLivePage(options) {
     cursor: pointer;
     transition: color 120ms ease, border-color 120ms ease;
   }
-  .tb-link-btn:hover { color: var(--txt); border-color: var(--prim); }
-  .btn-close { background: none; border-color: var(--border-subtle); }
+  .subbar-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+  .subbar-btn:hover {
+    color: var(--txt);
+    border-color: var(--prim);
+  }
+  .subbar-btn.btn-close {
+    background: none;
+    border-color: var(--border-subtle);
+  }
 
   .btn-reconnect {
     margin-top: 14px;
@@ -2548,15 +2622,8 @@ function renderLivePage(options) {
 
 <div class="main-col">
   <header class="topbar">
-    <div class="topbar-left">
-      <span class="brand">ChamberVoice</span>
-      <select id="projectSelect" class="project-select" aria-label="Select Project">
-        <option value="">Current Project</option>
-      </select>
-    </div>
+    <span class="brand">ChamberVoice</span>
     <div class="topbar-right">
-      <a id="linkTaskboard" class="tb-link-btn" title="Open Task Board" href="/#taskboard" target="_blank">Tasks</a>
-      <button id="btnCloseWindow" class="tb-link-btn btn-close" type="button" title="Close Window" style="display:none;">Close</button>
       <div class="pill" id="statusPill">
         <span class="dot"></span>
         <span id="statusText">Starting</span>
@@ -2564,6 +2631,26 @@ function renderLivePage(options) {
       <span class="cost" id="cost"></span>
     </div>
   </header>
+
+  <div class="subbar">
+    <div class="project-selector-wrap">
+      <svg class="proj-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+      </svg>
+      <select id="projectSelect" class="project-select" aria-label="Select Project">
+        <option value="">Current Project</option>
+      </select>
+    </div>
+    <div class="subbar-actions">
+      <a id="linkTaskboard" class="subbar-btn" title="Open Task Board" href="/#taskboard" target="_blank">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>Tasks</span>
+      </a>
+      <button id="btnCloseWindow" class="subbar-btn btn-close" type="button" title="Close Window" style="display:none;">
+        <span>Close</span>
+      </button>
+    </div>
+  </div>
 
   <main class="stage">
     <div class="stage-hero">
@@ -2927,15 +3014,18 @@ function renderLivePage(options) {
   }
 
   function openSocket() {
+    if (ws) {
+      try { ws.close(1000, 'reopening'); } catch (e) {}
+      ws = null;
+    }
+
     var scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(scheme + '//' + window.location.host + WS_PATH + '?token=' + encodeURIComponent(TOKEN));
 
     ws.onopen = function () {
-      orb.setStatus('connected');
-      setStatus('live', 'Listening');
-      setStage('Listening', 'Say what you need');
       btnMute.disabled = false;
       btnHangUp.disabled = false;
+      if (btnReconnect) btnReconnect.style.display = 'none';
       if (!audio.isUsingWorklet()) {
         notify('This browser uses the older audio path. Keep the page open during the call.', 'warn');
       }
@@ -2949,6 +3039,15 @@ function renderLivePage(options) {
       if (msg.type === 'ready') {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
         if (msg.cost) updateCost(msg.cost);
+        if (msg.connected) {
+          orb.setStatus('connected');
+          setStatus('live', 'Listening');
+          setStage('Listening', 'Say what you need');
+        } else {
+          orb.setStatus('connecting');
+          setStatus('connecting', 'Connecting...');
+          setStage('Connecting to Gemini...', 'Holding call while Gemini Live connects');
+        }
         return;
       }
       if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost); return; }
@@ -2960,7 +3059,27 @@ function renderLivePage(options) {
       }
       if (msg.type === 'sessions' && Array.isArray(msg.sessions)) { renderSessions(msg.sessions); return; }
       if (msg.type === 'status') {
-        if (msg.connected === false) { setStatus('', 'Disconnected'); orb.setStatus('paused'); }
+        if (msg.connected === true) {
+          orb.setStatus('connected');
+          setStatus('live', 'Listening');
+          setStage('Listening', 'Say what you need');
+        } else if (msg.connecting === true) {
+          orb.setStatus('connecting');
+          setStatus('connecting', 'Connecting...');
+          setStage('Connecting to Gemini...', 'Holding call while Gemini connects');
+        } else {
+          orb.setStatus('paused');
+          setStatus('', 'Disconnected');
+          setStage('Call ended', msg.error || msg.reason || 'Gemini disconnected');
+          showReconnect(msg.error || msg.reason);
+        }
+        return;
+      }
+      if (msg.type === 'error') {
+        orb.setStatus('paused');
+        setStatus('error', 'Error');
+        setStage('Gemini error', msg.error || 'Connection error');
+        showReconnect(msg.error);
         return;
       }
       if (msg.type === 'callEnded') { endCall('The call ended.'); return; }
@@ -2970,8 +3089,9 @@ function renderLivePage(options) {
       if (stopped) return;
       orb.setStatus('paused');
       setStatus('', 'Disconnected');
-      setStage('Call ended', event.reason || 'Reopen from ChamberVoice to start again');
+      setStage('Call ended', event.reason || 'Tap Reconnect Voice to start again');
       teardown();
+      showReconnect(event.reason);
     };
 
     ws.onerror = function () {
@@ -2979,6 +3099,7 @@ function renderLivePage(options) {
       orb.setStatus('paused');
       setStatus('error', 'Connection error');
       setStage('Connection lost', 'Could not reach the ChamberVoice service');
+      showReconnect('Connection lost');
     };
   }
 
@@ -2989,8 +3110,10 @@ function renderLivePage(options) {
     orb.setSpeaker('none');
     orb.setStatus('paused');
     audio.teardown();
-    if (ws && ws.readyState === WebSocket.OPEN) { try { ws.close(1000, 'client ended'); } catch (e) {} }
-    ws = null;
+    if (ws) {
+      try { ws.close(1000, 'client ended'); } catch (e) {}
+      ws = null;
+    }
     btnMute.disabled = true;
     btnHangUp.disabled = true;
     btnStopAudio.style.visibility = 'hidden';
@@ -3002,7 +3125,7 @@ function renderLivePage(options) {
       btnReconnect.style.display = 'inline-block';
       btnReconnect.textContent = 'Reconnect Voice';
     }
-    setStage('Call ended', reason || 'Tap Reconnect to start again');
+    setStage('Call ended', reason || 'Tap Reconnect Voice to start again');
   }
 
   function endCall(reason) {
@@ -4427,6 +4550,7 @@ var ChamberVoiceServer = class {
    */
   activeDirectory = null;
   activeProjectId = null;
+  liveAudioBuffer = [];
   /**
    * When each pending tool call was dispatched, keyed by call id.
    *
@@ -4467,7 +4591,19 @@ var ChamberVoiceServer = class {
   }
   handleLiveAudioChunk(pcmBase64) {
     this.trackInboundAudio(pcmBase64.length);
-    this.geminiSession?.sendRealtimeAudio(pcmBase64);
+    if (this.geminiSession && this.geminiSession.getConnected()) {
+      if (this.liveAudioBuffer.length > 0) {
+        const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
+        for (const chunk of buffered) {
+          this.geminiSession.sendRealtimeAudio(chunk);
+        }
+      }
+      this.geminiSession.sendRealtimeAudio(pcmBase64);
+    } else {
+      if (this.liveAudioBuffer.length < 40) {
+        this.liveAudioBuffer.push(pcmBase64);
+      }
+    }
   }
   /**
    * Summarise the inbound microphone stream on a fixed cadence.
@@ -4540,8 +4676,14 @@ var ChamberVoiceServer = class {
     if (projectId) {
       await this.selectProject(projectId);
     }
-    if (!this.geminiSession?.getConnected()) {
-      this.geminiSession?.connect();
+    const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+    if (apiKey && this.geminiSession) {
+      this.config.geminiApiKey = apiKey;
+      this.geminiSession.updateOptions({ apiKey });
+    }
+    this.liveAudioBuffer = [];
+    if (this.geminiSession && !this.geminiSession.getConnected()) {
+      this.geminiSession.connect();
     }
     return { ok: true };
   }
@@ -4623,8 +4765,8 @@ var ChamberVoiceServer = class {
         this.liveServer.broadcast({ type: "audioChunk", data: chunk });
       } else {
         this.pendingAudioChunks.push(chunk);
+        this.broadcastWs({ type: "audioChunk", data: chunk });
       }
-      this.broadcastWs({ type: "audioChunk", data: chunk });
       this.notifyPollers();
     });
     this.geminiSession.on("transcript", (evt) => {
@@ -4683,6 +4825,12 @@ var ChamberVoiceServer = class {
       });
     });
     this.geminiSession.on("connected", () => {
+      if (this.liveAudioBuffer.length > 0) {
+        const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
+        for (const chunk of buffered) {
+          this.geminiSession?.sendRealtimeAudio(chunk);
+        }
+      }
       this.log.info("gemini.connected", {
         model: this.config.model,
         voice: this.config.voice,
@@ -4705,6 +4853,8 @@ var ChamberVoiceServer = class {
         text: `[Error] ${err.message || "Gemini Live error"}`,
         timestamp: Date.now()
       });
+      this.liveServer?.broadcast({ type: "status", connected: false, error: err.message });
+      this.liveServer?.broadcast({ type: "error", error: err.message });
       this.broadcastWs({ type: "error", error: err.message });
       this.notifyPollers();
     });
@@ -5611,6 +5761,16 @@ var ChamberVoiceLiveServer = class {
       this.server = http2.createServer((req, res) => this.handleRequest(req, res));
       this.wss = new WebSocketServer2({ noServer: true });
       this.wss.on("connection", (socket) => {
+        if (this.wss) {
+          for (const other of this.wss.clients) {
+            if (other !== socket && (other.readyState === WebSocket3.OPEN || other.readyState === WebSocket3.CONNECTING)) {
+              try {
+                other.close(1e3, "superseded by new voice connection");
+              } catch {
+              }
+            }
+          }
+        }
         this.setLinked(true);
         try {
           socket.send(JSON.stringify({

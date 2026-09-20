@@ -373,6 +373,16 @@ export class ChamberVoiceLiveServer {
       this.wss = new WebSocketServer({ noServer: true });
 
       this.wss.on('connection', (socket: WebSocket) => {
+        // Enforce single voice client invariant to eliminate audio duplication and feedback loops
+        if (this.wss) {
+          for (const other of this.wss.clients) {
+            if (other !== socket && (other.readyState === WebSocket.OPEN || other.readyState === WebSocket.CONNECTING)) {
+              try {
+                other.close(1000, 'superseded by new voice connection');
+              } catch {}
+            }
+          }
+        }
         this.setLinked(true);
         try {
           socket.send(JSON.stringify({

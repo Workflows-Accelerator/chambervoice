@@ -199,7 +199,7 @@ export function renderAudioScript(): string {
     // ---------- playback ----------
 
     function ensurePlayCtx() {
-      if (!playCtx) {
+      if (!playCtx || playCtx.state === 'closed') {
         var Ctx = global.AudioContext || global.webkitAudioContext;
         playCtx = new Ctx({ sampleRate: OUTPUT_RATE });
       }
@@ -305,6 +305,21 @@ export function renderAudioScript(): string {
         return Promise.reject(new Error('NO_MEDIA_DEVICES'));
       }
 
+      stopped = false;
+      muted = false;
+      playHead = 0;
+      activeSources = [];
+      if (stream) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+        stream = null;
+      }
+      if (captureCtx && captureCtx.state === 'closed') {
+        captureCtx = null;
+      }
+      if (playCtx && playCtx.state === 'closed') {
+        playCtx = null;
+      }
+
       return navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -315,7 +330,9 @@ export function renderAudioScript(): string {
       }).then(function (micStream) {
         stream = micStream;
         var Ctx = global.AudioContext || global.webkitAudioContext;
-        captureCtx = new Ctx();
+        if (!captureCtx || captureCtx.state === 'closed') {
+          captureCtx = new Ctx();
+        }
         if (captureCtx.state === 'suspended') captureCtx.resume();
         ensurePlayCtx();
 

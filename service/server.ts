@@ -49,6 +49,7 @@ export class ChamberVoiceServer {
    */
   private activeDirectory: string | null = null;
   private activeProjectId: string | null = null;
+  private liveAudioBuffer: string[] = [];
 
   /**
    * When each pending tool call was dispatched, keyed by call id.
@@ -93,7 +94,19 @@ export class ChamberVoiceServer {
 
   public handleLiveAudioChunk(pcmBase64: string): void {
     this.trackInboundAudio(pcmBase64.length);
-    this.geminiSession?.sendRealtimeAudio(pcmBase64);
+    if (this.geminiSession && this.geminiSession.getConnected()) {
+      if (this.liveAudioBuffer.length > 0) {
+        const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
+        for (const chunk of buffered) {
+          this.geminiSession.sendRealtimeAudio(chunk);
+        }
+      }
+      this.geminiSession.sendRealtimeAudio(pcmBase64);
+    } else {
+      if (this.liveAudioBuffer.length < 40) {
+        this.liveAudioBuffer.push(pcmBase64);
+      }
+    }
   }
 
   /**
@@ -177,8 +190,14 @@ export class ChamberVoiceServer {
     if (projectId) {
       await this.selectProject(projectId);
     }
-    if (!this.geminiSession?.getConnected()) {
-      this.geminiSession?.connect();
+    const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+    if (apiKey && this.geminiSession) {
+      this.config.geminiApiKey = apiKey;
+      this.geminiSession.updateOptions({ apiKey });
+    }
+    this.liveAudioBuffer = [];
+    if (this.geminiSession && !this.geminiSession.getConnected()) {
+      this.geminiSession.connect();
     }
     return { ok: true };
   }
@@ -274,8 +293,8 @@ export class ChamberVoiceServer {
         this.liveServer.broadcast({ type: 'audioChunk', data: chunk });
       } else {
         this.pendingAudioChunks.push(chunk);
+        this.broadcastWs({ type: 'audioChunk', data: chunk });
       }
-      this.broadcastWs({ type: 'audioChunk', data: chunk });
       this.notifyPollers();
     });
 
@@ -358,6 +377,12 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('connected', () => {
+      if (this.liveAudioBuffer.length > 0) {
+        const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
+        for (const chunk of buffered) {
+          this.geminiSession?.sendRealtimeAudio(chunk);
+        }
+      }
       this.log.info('gemini.connected', {
         model: this.config.model,
         voice: this.config.voice,
@@ -381,6 +406,8 @@ export class ChamberVoiceServer {
         text: `[Error] ${err.message || 'Gemini Live error'}`,
         timestamp: Date.now(),
       });
+      this.liveServer?.broadcast({ type: 'status', connected: false, error: err.message });
+      this.liveServer?.broadcast({ type: 'error', error: err.message });
       this.broadcastWs({ type: 'error', error: err.message });
       this.notifyPollers();
     });
