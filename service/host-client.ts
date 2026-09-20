@@ -481,6 +481,45 @@ export class HostClient {
     return { ok: true };
   }
 
+  /**
+   * Queue a pending message for an agent session.
+   *
+   * Unlike `sendSessionMessage` (which delivers immediately via `prompt_async`),
+   * this enqueues the message into OpenChamber's authoritative message queue.
+   * The host holds the message while the agent is busy and sends it automatically
+   * the moment the agent becomes idle.
+   */
+  public async queueSessionMessage(
+    sessionId: string,
+    text: string,
+    directory: string,
+    model?: { providerID: string; modelID: string } | null,
+  ): Promise<{ ok: boolean; itemId?: string }> {
+    const sendConfig = model && model.providerID && model.modelID
+      ? { providerID: model.providerID, modelID: model.modelID }
+      : { providerID: 'openchamber', modelID: 'auto' };
+
+    const body = {
+      directory,
+      item: {
+        content: text,
+        text,
+        sendConfig,
+      },
+    };
+
+    const res = await this.request<{ itemId?: string }>(
+      'POST',
+      `/api/message-queue/sessions/${encodeURIComponent(sessionId)}/items`,
+      {
+        directory,
+        body,
+      },
+    );
+
+    return { ok: true, itemId: res?.itemId };
+  }
+
   /** The model a session is running, used so a follow-up keeps its agent. */
   public async getSessionModel(
     sessionId: string,

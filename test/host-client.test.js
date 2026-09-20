@@ -288,4 +288,79 @@ describe('HostClient project and session creation', () => {
     assert.ok(capturedUrl.endsWith('/api/question/que_999/reply'));
     assert.deepEqual(capturedBody, { answers: [['GitHub OAuth (Recommended)']] });
   });
+
+  test('queueSessionMessage posts a deliverable item to /api/message-queue', async () => {
+    let capturedUrl = null;
+    let capturedBody = null;
+
+    const fetchImpl = async (url, opts) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).includes('/api/message-queue/sessions/ses_q1/items')) {
+        capturedUrl = String(url);
+        capturedBody = JSON.parse(opts?.body || '{}');
+        return new Response(JSON.stringify({ revision: 1, itemId: 'queued-1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    const result = await client.queueSessionMessage(
+      'ses_q1',
+      'continue with option B',
+      '/workspace/repo',
+      { providerID: '9router', modelID: 'engineer' },
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.itemId, 'queued-1');
+    assert.ok(capturedUrl.includes('/api/message-queue/sessions/ses_q1/items'));
+    assert.equal(capturedBody.directory, '/workspace/repo');
+    assert.equal(capturedBody.item.content, 'continue with option B');
+    assert.equal(capturedBody.item.text, 'continue with option B');
+    assert.deepEqual(capturedBody.item.sendConfig, { providerID: '9router', modelID: 'engineer' });
+  });
+
+  test('queueSessionMessage falls back to the auto sentinel when the model is unknown', async () => {
+    let capturedBody = null;
+
+    const fetchImpl = async (url, opts) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).includes('/api/message-queue/sessions/ses_q2/items')) {
+        capturedBody = JSON.parse(opts?.body || '{}');
+        return new Response(JSON.stringify({ revision: 1, itemId: 'queued-2' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    await client.queueSessionMessage('ses_q2', 'queued note', '/workspace/repo', null);
+
+    assert.deepEqual(capturedBody.item.sendConfig, { providerID: 'openchamber', modelID: 'auto' });
+  });
 });

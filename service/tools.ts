@@ -100,6 +100,11 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
             model: { type: 'string', description: 'Model identifier' },
             requestId: { type: 'string', description: 'Pending question request ID, when known' },
             answer: { type: 'string', description: 'The user\'s spoken answer for a pending question' },
+            delivery: {
+              type: 'string',
+              description: 'Delivery mode for session.send: "immediate" (deliver now) or "pending" (queue until agent is idle). Defaults to "immediate".',
+              enum: ['immediate', 'pending'],
+            },
           },
         },
       },
@@ -183,6 +188,11 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         text: {
           type: 'string',
           description: 'Instruction, answer, or message for the agent',
+        },
+        delivery: {
+          type: 'string',
+          description: 'Delivery mode: "immediate" sends into the turn right now (steering or replying); "pending" queues the message to be sent automatically the moment the agent finishes its current work and becomes idle. Defaults to "immediate".',
+          enum: ['immediate', 'pending'],
         },
       },
       required: ['session_id', 'text'],

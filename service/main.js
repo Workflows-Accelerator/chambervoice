@@ -92,7 +92,12 @@ var TOOL_DECLARATIONS = [
             agent: { type: "string", description: "Agent name (defaults to build)" },
             model: { type: "string", description: "Model identifier" },
             requestId: { type: "string", description: "Pending question request ID, when known" },
-            answer: { type: "string", description: "The user's spoken answer for a pending question" }
+            answer: { type: "string", description: "The user's spoken answer for a pending question" },
+            delivery: {
+              type: "string",
+              description: 'Delivery mode for session.send: "immediate" (deliver now) or "pending" (queue until agent is idle). Defaults to "immediate".',
+              enum: ["immediate", "pending"]
+            }
           }
         }
       },
@@ -174,6 +179,11 @@ var TOOL_DECLARATIONS = [
         text: {
           type: "string",
           description: "Instruction, answer, or message for the agent"
+        },
+        delivery: {
+          type: "string",
+          description: 'Delivery mode: "immediate" sends into the turn right now (steering or replying); "pending" queues the message to be sent automatically the moment the agent finishes its current work and becomes idle. Defaults to "immediate".',
+          enum: ["immediate", "pending"]
         }
       },
       required: ["session_id", "text"]
@@ -282,7 +292,7 @@ function buildLiveSystemPrompt(options) {
   * action: 'projects.list' \u2014 Call this when the developer asks what projects are available or wants to switch projects.
   * action: 'session.list' (directory, limit) \u2014 List recent sessions in the project with live statuses.
   * action: 'session.create' (prompt, worktree, projectId, directory) \u2014 Create and launch an autonomous coding agent. If worktree (branch name) is provided, creates an isolated git worktree branch. If omitted, starts in the project root.
-  * action: 'session.send' (sessionId, prompt/text) \u2014 Send guidance, answers, or steering instructions to an existing running agent.
+  * action: 'session.send' (sessionId, prompt/text, delivery) \u2014 Send guidance or instructions to an agent. Set delivery: 'immediate' (default) to steer into the active turn right now, or delivery: 'pending' to queue the message until the agent finishes what it is doing and goes idle.
   * action: 'session.status' (sessionId) \u2014 Check the live progress and blockers of a specific session.
   * action: 'session.messages' (sessionId, limit) \u2014 Read recent chat messages from a session to summarize what an agent did.
   * action: 'session.question' (sessionId) \u2014 Inspect the pending question, header, and candidate options for a blocked session.
@@ -295,7 +305,7 @@ function buildLiveSystemPrompt(options) {
 - search_sessions(query, state, worktree): Searches across the entire history of sessions in the project. Use this whenever the user mentions a session or topic that is not in your immediate recent roster, or when filtering by state ('working', 'blocked', 'idle').
 - get_session_details(session_id): Inspects the last message, total duration, message count, and any pending question blocking a session.
 - read_session_messages(session_id, limit): Reads recent conversation turns from an agent session. Keep limit small (3-6) since you speak the result aloud.
-- send_session_message(session_id, text): Sends steering or answers to an agent. Use this when an agent is waiting for instructions or the user wants to guide it.
+- send_session_message(session_id, text, delivery): Sends guidance, answers, or follow-up instructions to an agent. Set delivery: 'immediate' (default) to deliver immediately into the conversation turn, or delivery: 'pending' to queue the instruction until the agent finishes its current work and goes idle.
 - teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).
 - approve_permission(session_id): Approves pending permission or question requests (desktop only).`;
   const taskboardToolLine = options?.taskboardEnabled ? `
@@ -332,6 +342,10 @@ Tool Usage Strategy & Context:
     3. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
   * Your active roster only holds the most recent sessions. If the developer refers to a session you don't see, immediately use search_sessions(query) instead of assuming it doesn't exist.
   * When reading session messages, summarize the outcome conversationally in one sentence rather than reciting the raw logs.
+- When sending messages or steering agents:
+  * You have two delivery options: immediate or pending.
+  * Use immediate (delivery: 'immediate') when the user wants to steer or reply to the agent right now in its active turn.
+  * Use pending (delivery: 'pending') when the user wants to queue the next instruction without interrupting what the agent is currently doing (e.g. "when it finishes, run tests"). The message will be queued and delivered automatically once the agent becomes idle.
 - Platform awareness:
   * Question answering works fully hands-free over the voice API (answer_session_question). Desktop teleportation is never required to answer questions.
   * UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move screens on mobile or PWA. Explain plainly what you can do (read out status, answer questions, send messages, inspect logs).${taskboardGuidance}
@@ -4335,6 +4349,34 @@ var HostClient = class {
     });
     return { ok: true };
   }
+  /**
+   * Queue a pending message for an agent session.
+   *
+   * Unlike `sendSessionMessage` (which delivers immediately via `prompt_async`),
+   * this enqueues the message into OpenChamber's authoritative message queue.
+   * The host holds the message while the agent is busy and sends it automatically
+   * the moment the agent becomes idle.
+   */
+  async queueSessionMessage(sessionId, text, directory, model) {
+    const sendConfig = model && model.providerID && model.modelID ? { providerID: model.providerID, modelID: model.modelID } : { providerID: "openchamber", modelID: "auto" };
+    const body = {
+      directory,
+      item: {
+        content: text,
+        text,
+        sendConfig
+      }
+    };
+    const res = await this.request(
+      "POST",
+      `/api/message-queue/sessions/${encodeURIComponent(sessionId)}/items`,
+      {
+        directory,
+        body
+      }
+    );
+    return { ok: true, itemId: res?.itemId };
+  }
   /** The model a session is running, used so a follow-up keeps its agent. */
   async getSessionModel(sessionId, directory) {
     try {
@@ -4825,18 +4867,42 @@ var ToolExecutor = class {
           case "session.send": {
             const sessionId = params.sessionId;
             const text = params.prompt || params.text;
-            if (!sessionId || !text) {
+            if (!sessionId || !text || !String(text).trim()) {
               return { result: { error: "Both sessionId and prompt/text are required for session.send" }, delegated: false };
+            }
+            const delivery = String(params.delivery || (params.pending === true ? "pending" : "immediate")).toLowerCase();
+            if (delivery !== "immediate" && delivery !== "pending") {
+              return {
+                result: { error: `Invalid delivery mode "${params.delivery}". Use "immediate" or "pending".` },
+                delegated: false
+              };
             }
             const targetDir = params.directory || directory;
             const model = await this.host.getSessionModel(sessionId, targetDir);
+            if (delivery === "pending") {
+              const res = await this.host.queueSessionMessage(sessionId, text, targetDir, model);
+              return {
+                result: {
+                  action,
+                  ok: true,
+                  status: "queued",
+                  delivery: "pending",
+                  sessionId,
+                  itemId: res.itemId,
+                  message: "Message queued for the agent. It will be sent as soon as the agent becomes idle."
+                },
+                delegated: false
+              };
+            }
             await this.host.sendSessionMessage(sessionId, text, targetDir, model);
             return {
               result: {
                 action,
                 ok: true,
+                status: "sent",
+                delivery: "immediate",
                 sessionId,
-                message: "Message delivered to the agent."
+                message: "Message delivered to the agent immediately."
               },
               delegated: false
             };
@@ -4955,14 +5021,39 @@ var ToolExecutor = class {
         };
       }
       case "send_session_message": {
-        const { session_id: sessionId, text } = args;
-        if (!sessionId || !text) {
+        const { session_id: sessionId, text, delivery: rawDelivery, pending } = args;
+        if (!sessionId || !text || !String(text).trim()) {
           return { result: { error: "Both a session id and the message text are required." }, delegated: false };
         }
+        const delivery = String(rawDelivery || (pending === true ? "pending" : "immediate")).toLowerCase();
+        if (delivery !== "immediate" && delivery !== "pending") {
+          return {
+            result: { error: `Invalid delivery mode "${rawDelivery}". Use "immediate" or "pending".` },
+            delegated: false
+          };
+        }
         const model = await this.host.getSessionModel(sessionId, directory);
+        if (delivery === "pending") {
+          const res = await this.host.queueSessionMessage(sessionId, text, directory, model);
+          return {
+            result: {
+              status: "queued",
+              delivery: "pending",
+              sessionId,
+              itemId: res.itemId,
+              message: "Message queued for the agent. It will be sent as soon as the agent becomes idle."
+            },
+            delegated: false
+          };
+        }
         await this.host.sendSessionMessage(sessionId, text, directory, model);
         return {
-          result: { status: "sent", sessionId, message: "Message delivered to the agent." },
+          result: {
+            status: "sent",
+            delivery: "immediate",
+            sessionId,
+            message: "Message delivered to the agent immediately."
+          },
           delegated: false
         };
       }

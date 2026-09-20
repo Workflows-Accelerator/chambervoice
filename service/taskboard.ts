@@ -39,7 +39,7 @@ export function buildLiveSystemPrompt(options?: {
   * action: 'projects.list' — Call this when the developer asks what projects are available or wants to switch projects.
   * action: 'session.list' (directory, limit) — List recent sessions in the project with live statuses.
   * action: 'session.create' (prompt, worktree, projectId, directory) — Create and launch an autonomous coding agent. If worktree (branch name) is provided, creates an isolated git worktree branch. If omitted, starts in the project root.
-  * action: 'session.send' (sessionId, prompt/text) — Send guidance, answers, or steering instructions to an existing running agent.
+  * action: 'session.send' (sessionId, prompt/text, delivery) — Send guidance or instructions to an agent. Set delivery: 'immediate' (default) to steer into the active turn right now, or delivery: 'pending' to queue the message until the agent finishes what it is doing and goes idle.
   * action: 'session.status' (sessionId) — Check the live progress and blockers of a specific session.
   * action: 'session.messages' (sessionId, limit) — Read recent chat messages from a session to summarize what an agent did.
   * action: 'session.question' (sessionId) — Inspect the pending question, header, and candidate options for a blocked session.
@@ -52,7 +52,7 @@ export function buildLiveSystemPrompt(options?: {
 - search_sessions(query, state, worktree): Searches across the entire history of sessions in the project. Use this whenever the user mentions a session or topic that is not in your immediate recent roster, or when filtering by state ('working', 'blocked', 'idle').
 - get_session_details(session_id): Inspects the last message, total duration, message count, and any pending question blocking a session.
 - read_session_messages(session_id, limit): Reads recent conversation turns from an agent session. Keep limit small (3-6) since you speak the result aloud.
-- send_session_message(session_id, text): Sends steering or answers to an agent. Use this when an agent is waiting for instructions or the user wants to guide it.
+- send_session_message(session_id, text, delivery): Sends guidance, answers, or follow-up instructions to an agent. Set delivery: 'immediate' (default) to deliver immediately into the conversation turn, or delivery: 'pending' to queue the instruction until the agent finishes its current work and goes idle.
 - teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).
 - approve_permission(session_id): Approves pending permission or question requests (desktop only).`;
 
@@ -94,6 +94,10 @@ Tool Usage Strategy & Context:
     3. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
   * Your active roster only holds the most recent sessions. If the developer refers to a session you don't see, immediately use search_sessions(query) instead of assuming it doesn't exist.
   * When reading session messages, summarize the outcome conversationally in one sentence rather than reciting the raw logs.
+- When sending messages or steering agents:
+  * You have two delivery options: immediate or pending.
+  * Use immediate (delivery: 'immediate') when the user wants to steer or reply to the agent right now in its active turn.
+  * Use pending (delivery: 'pending') when the user wants to queue the next instruction without interrupting what the agent is currently doing (e.g. "when it finishes, run tests"). The message will be queued and delivered automatically once the agent becomes idle.
 - Platform awareness:
   * Question answering works fully hands-free over the voice API (answer_session_question). Desktop teleportation is never required to answer questions.
   * UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move screens on mobile or PWA. Explain plainly what you can do (read out status, answer questions, send messages, inspect logs).${taskboardGuidance}

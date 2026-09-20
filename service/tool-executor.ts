@@ -291,18 +291,45 @@ export class ToolExecutor {
           case 'session.send': {
             const sessionId = params.sessionId;
             const text = params.prompt || params.text;
-            if (!sessionId || !text) {
+            if (!sessionId || !text || !String(text).trim()) {
               return { result: { error: 'Both sessionId and prompt/text are required for session.send' }, delegated: false };
             }
+            const delivery = String(params.delivery || (params.pending === true ? 'pending' : 'immediate')).toLowerCase();
+            if (delivery !== 'immediate' && delivery !== 'pending') {
+              return {
+                result: { error: `Invalid delivery mode "${params.delivery}". Use "immediate" or "pending".` },
+                delegated: false,
+              };
+            }
+
             const targetDir = params.directory || directory!;
             const model = await this.host.getSessionModel(sessionId, targetDir);
+
+            if (delivery === 'pending') {
+              const res = await this.host.queueSessionMessage(sessionId, text, targetDir, model);
+              return {
+                result: {
+                  action,
+                  ok: true,
+                  status: 'queued',
+                  delivery: 'pending',
+                  sessionId,
+                  itemId: res.itemId,
+                  message: 'Message queued for the agent. It will be sent as soon as the agent becomes idle.',
+                },
+                delegated: false,
+              };
+            }
+
             await this.host.sendSessionMessage(sessionId, text, targetDir, model);
             return {
               result: {
                 action,
                 ok: true,
+                status: 'sent',
+                delivery: 'immediate',
                 sessionId,
-                message: 'Message delivered to the agent.',
+                message: 'Message delivered to the agent immediately.',
               },
               delegated: false,
             };
@@ -443,18 +470,46 @@ export class ToolExecutor {
       }
 
       case 'send_session_message': {
-        const { session_id: sessionId, text } = args;
-        if (!sessionId || !text) {
+        const { session_id: sessionId, text, delivery: rawDelivery, pending } = args;
+        if (!sessionId || !text || !String(text).trim()) {
           return { result: { error: 'Both a session id and the message text are required.' }, delegated: false };
+        }
+
+        const delivery = String(rawDelivery || (pending === true ? 'pending' : 'immediate')).toLowerCase();
+        if (delivery !== 'immediate' && delivery !== 'pending') {
+          return {
+            result: { error: `Invalid delivery mode "${rawDelivery}". Use "immediate" or "pending".` },
+            delegated: false,
+          };
         }
 
         // Keep the session on its own model, so a spoken follow-up never
         // silently downgrades an agent that is mid-task.
         const model = await this.host.getSessionModel(sessionId, directory!);
+
+        if (delivery === 'pending') {
+          const res = await this.host.queueSessionMessage(sessionId, text, directory!, model);
+          return {
+            result: {
+              status: 'queued',
+              delivery: 'pending',
+              sessionId,
+              itemId: res.itemId,
+              message: 'Message queued for the agent. It will be sent as soon as the agent becomes idle.',
+            },
+            delegated: false,
+          };
+        }
+
         await this.host.sendSessionMessage(sessionId, text, directory!, model);
 
         return {
-          result: { status: 'sent', sessionId, message: 'Message delivered to the agent.' },
+          result: {
+            status: 'sent',
+            delivery: 'immediate',
+            sessionId,
+            message: 'Message delivered to the agent immediately.',
+          },
           delegated: false,
         };
       }

@@ -38,6 +38,11 @@ const makeHost = (overrides = {}) => {
     if (overrides.sendThrows) throw new Error('agent refused the message');
     return { ok: true };
   };
+  host.queueSessionMessage = async (sessionId, text, directory, model) => {
+    calls.push({ method: 'queueSessionMessage', sessionId, text, directory, model });
+    if (overrides.queueThrows) throw new Error('session queue rejected the message');
+    return { ok: true, itemId: 'queued-test-1' };
+  };
   host.getSessionModel = async () => overrides.model ?? { providerID: '9router', modelID: 'engineer' };
   host.listProjects = async () => {
     calls.push({ method: 'listProjects' });
@@ -620,6 +625,90 @@ describe('Tool executor', () => {
       assert.equal(outcome.result.status, 'is-question');
       assert.match(outcome.result.message, /waiting for an answer to a question/);
       assert.match(outcome.result.message, /answer_session_question/);
+    });
+  });
+
+  describe('Message delivery modes', () => {
+    test('send_session_message steers immediately by default', async () => {
+      const host = makeHost({ sessions: [session('a')] });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'send_session_message',
+        { session_id: 'a', text: 'keep going' },
+        ctx(),
+        'c-d1',
+      );
+
+      assert.equal(outcome.result.status, 'sent');
+      assert.equal(outcome.result.delivery, 'immediate');
+      assert.ok(host.calls.find((c) => c.method === 'sendSessionMessage'));
+      assert.equal(host.calls.find((c) => c.method === 'queueSessionMessage'), undefined);
+    });
+
+    test('send_session_message queues a pending message when asked', async () => {
+      const host = makeHost({ sessions: [session('a')], model: { providerID: '9router', modelID: 'genius' } });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'send_session_message',
+        { session_id: 'a', text: 'after you finish, run the tests', delivery: 'pending' },
+        ctx(),
+        'c-d2',
+      );
+
+      assert.equal(outcome.result.status, 'queued');
+      assert.equal(outcome.result.delivery, 'pending');
+      assert.equal(host.calls.find((c) => c.method === 'sendSessionMessage'), undefined);
+
+      const queued = host.calls.find((c) => c.method === 'queueSessionMessage');
+      assert.ok(queued);
+      assert.equal(queued.text, 'after you finish, run the tests');
+      assert.deepEqual(queued.model, { providerID: '9router', modelID: 'genius' });
+    });
+
+    test('openchamber session.send supports pending delivery', async () => {
+      const host = makeHost({ sessions: [session('a')] });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('openchamber', {
+        action: 'session.send',
+        parameters: { sessionId: 'a', prompt: 'hold this until idle', delivery: 'pending' },
+      }, ctx(), 'c-d3');
+
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.delivery, 'pending');
+      assert.ok(host.calls.find((c) => c.method === 'queueSessionMessage'));
+    });
+
+    test('an unknown delivery mode is rejected rather than silently steered', async () => {
+      const host = makeHost({ sessions: [session('a')] });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'send_session_message',
+        { session_id: 'a', text: 'hello', delivery: 'whenever' },
+        ctx(),
+        'c-d4',
+      );
+
+      assert.match(outcome.result.error, /delivery/);
+      assert.equal(host.calls.find((c) => c.method === 'sendSessionMessage'), undefined);
+      assert.equal(host.calls.find((c) => c.method === 'queueSessionMessage'), undefined);
+    });
+
+    test('a failing queue is reported rather than claimed as sent', async () => {
+      const host = makeHost({ sessions: [session('a')], queueThrows: true });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'send_session_message',
+        { session_id: 'a', text: 'queue me', delivery: 'pending' },
+        ctx(),
+        'c-d5',
+      );
+
+      assert.match(outcome.result.error, /session queue rejected the message/);
     });
   });
 
