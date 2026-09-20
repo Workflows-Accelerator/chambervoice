@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { resolveDataDir } from './config.js';
@@ -295,8 +296,32 @@ export class ChamberVoiceLogger {
  */
 let shared: ChamberVoiceLogger | null = null;
 
+/**
+ * True when this process is a test run.
+ *
+ * A test that constructs a server without redirecting the logger would
+ * otherwise append synthetic events to the real call log, which is the one
+ * file someone reads to find out what went wrong during an actual call.
+ * Detection is here rather than in each test because the damage is caused by
+ * omission, and a rule that has to be remembered in every new test file is a
+ * rule that will eventually be missed.
+ */
+const isTestRun = (): boolean =>
+  // Set by the node:test runner in every child it spawns. The --test flag
+  // itself is not visible here: the runner executes each file as a plain
+  // child process, so checking argv for it silently never matches.
+  Boolean(process.env.NODE_TEST_CONTEXT)
+  || process.env.NODE_ENV === 'test'
+  || process.env.CHAMBERVOICE_TEST === '1'
+  || process.argv.some((arg) => arg === '--test')
+  || (process.argv[1]?.endsWith('.test.js') ?? false);
+
 export function getLogger(): ChamberVoiceLogger {
-  if (!shared) shared = new ChamberVoiceLogger();
+  if (!shared) {
+    shared = isTestRun()
+      ? new ChamberVoiceLogger({ dir: path.join(os.tmpdir(), 'chambervoice-test-logs') })
+      : new ChamberVoiceLogger();
+  }
   return shared;
 }
 

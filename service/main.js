@@ -1296,26 +1296,10 @@ var SessionReader = class {
   }
 };
 
-// service/logger.js
-import fs22 from "node:fs";
-import path22 from "node:path";
+// service/logger.ts
 import fs5 from "node:fs";
-import path5 from "node:path";
 import os4 from "node:os";
-function resolveDataDir3() {
-  if (process.env.OPENCHAMBER_DATA_DIR) {
-    return process.env.OPENCHAMBER_DATA_DIR;
-  }
-  const workspaceData = path5.join(process.cwd(), ".openchamber-data");
-  if (fs5.existsSync(workspaceData)) {
-    return workspaceData;
-  }
-  const parentWorkspaceData = "/workspace/.openchamber-data";
-  if (fs5.existsSync(parentWorkspaceData)) {
-    return parentWorkspaceData;
-  }
-  return path5.join(os4.homedir(), ".openchamber");
-}
+import path5 from "node:path";
 var LOG_MAX_BYTES = 1024 * 1024;
 var LOG_MAX_FILES = 5;
 var LEVEL_ORDER = {
@@ -1377,15 +1361,15 @@ var ChamberVoiceLogger = class {
   size = 0;
   disabled = false;
   constructor(options = {}) {
-    this.dir = options.dir ?? path22.join(resolveDataDir3(), "logs", "chambervoice");
+    this.dir = options.dir ?? path5.join(resolveDataDir2(), "logs", "chambervoice");
     this.level = options.level ?? "info";
     this.maxBytes = options.maxBytes ?? LOG_MAX_BYTES;
     this.maxFiles = Math.max(1, options.maxFiles ?? LOG_MAX_FILES);
     this.now = options.now ?? Date.now;
-    this.file = path22.join(this.dir, "chambervoice.log");
+    this.file = path5.join(this.dir, "chambervoice.log");
     try {
-      fs22.mkdirSync(this.dir, { recursive: true });
-      this.size = fs22.existsSync(this.file) ? fs22.statSync(this.file).size : 0;
+      fs5.mkdirSync(this.dir, { recursive: true });
+      this.size = fs5.existsSync(this.file) ? fs5.statSync(this.file).size : 0;
     } catch {
       this.disabled = true;
     }
@@ -1407,11 +1391,11 @@ var ChamberVoiceLogger = class {
   rotate() {
     try {
       const oldest = `${this.file}.${this.maxFiles - 1}`;
-      if (fs22.existsSync(oldest)) fs22.unlinkSync(oldest);
+      if (fs5.existsSync(oldest)) fs5.unlinkSync(oldest);
       for (let index = this.maxFiles - 2; index >= 0; index--) {
         const from = index === 0 ? this.file : `${this.file}.${index}`;
         const to = `${this.file}.${index + 1}`;
-        if (fs22.existsSync(from)) fs22.renameSync(from, to);
+        if (fs5.existsSync(from)) fs5.renameSync(from, to);
       }
       this.size = 0;
     } catch {
@@ -1439,7 +1423,7 @@ var ChamberVoiceLogger = class {
     const bytes = Buffer.byteLength(line);
     if (this.size + bytes > this.maxBytes) this.rotate();
     try {
-      fs22.appendFileSync(this.file, line);
+      fs5.appendFileSync(this.file, line);
       this.size += bytes;
     } catch {
       this.disabled = true;
@@ -1461,10 +1445,10 @@ var ChamberVoiceLogger = class {
   listFiles() {
     if (this.disabled) return [];
     try {
-      return fs22.readdirSync(this.dir).filter((name) => name.startsWith("chambervoice.log")).map((name) => {
+      return fs5.readdirSync(this.dir).filter((name) => name.startsWith("chambervoice.log")).map((name) => {
         let bytes = 0;
         try {
-          bytes = fs22.statSync(path22.join(this.dir, name)).size;
+          bytes = fs5.statSync(path5.join(this.dir, name)).size;
         } catch {
           bytes = 0;
         }
@@ -1487,8 +1471,8 @@ var ChamberVoiceLogger = class {
     for (let index = 0; index < this.maxFiles && lines.length < limit; index++) {
       const target = index === 0 ? this.file : `${this.file}.${index}`;
       try {
-        if (!fs22.existsSync(target)) continue;
-        const contents = fs22.readFileSync(target, "utf8").split("\n").filter(Boolean);
+        if (!fs5.existsSync(target)) continue;
+        const contents = fs5.readFileSync(target, "utf8").split("\n").filter(Boolean);
         lines.unshift(...contents.slice(Math.max(0, contents.length - (limit - lines.length))));
       } catch {
       }
@@ -1497,8 +1481,16 @@ var ChamberVoiceLogger = class {
   }
 };
 var shared = null;
+var isTestRun = () => (
+  // Set by the node:test runner in every child it spawns. The --test flag
+  // itself is not visible here: the runner executes each file as a plain
+  // child process, so checking argv for it silently never matches.
+  Boolean(process.env.NODE_TEST_CONTEXT) || process.env.NODE_ENV === "test" || process.env.CHAMBERVOICE_TEST === "1" || process.argv.some((arg) => arg === "--test") || (process.argv[1]?.endsWith(".test.js") ?? false)
+);
 function getLogger() {
-  if (!shared) shared = new ChamberVoiceLogger();
+  if (!shared) {
+    shared = isTestRun() ? new ChamberVoiceLogger({ dir: path5.join(os4.tmpdir(), "chambervoice-test-logs") }) : new ChamberVoiceLogger();
+  }
   return shared;
 }
 function setLogger(logger) {
@@ -4392,6 +4384,7 @@ export {
   getLogger,
   loadInitialConfig,
   renderLivePage2 as renderLivePage,
+  resolveDataDir2 as resolveDataDir,
   resolveLivePort,
   resolveLivePublicOrigin,
   resolvePricing,

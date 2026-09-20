@@ -92,6 +92,7 @@ export {
   loadInitialConfig,
   resolveLivePublicOrigin,
   resolveLivePort,
+  resolveDataDir,
   DEFAULT_LIVE_PORT,
 } from './config.js';
 export { GeminiLiveSession } from './gemini-live.js';

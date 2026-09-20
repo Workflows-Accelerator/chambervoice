@@ -7,6 +7,9 @@ import path from 'node:path';
 import {
   ChamberVoiceLogger,
   sanitizeLogValue,
+  getLogger,
+  setLogger,
+  resolveDataDir,
   REDACTED,
   LOG_MAX_FILES,
 } from '../service/main.js';
@@ -169,6 +172,28 @@ describe('ChamberVoice logger', () => {
 
   test('default retention is bounded to five files', () => {
     assert.equal(LOG_MAX_FILES, 5);
+  });
+
+  /**
+   * A test that builds a server without redirecting the logger must not append
+   * synthetic events to the real call log. That file is the one someone reads
+   * to find out what went wrong during an actual call, and a rule enforced only
+   * by remembering it in each new test file will eventually be missed.
+   */
+  test('the shared logger writes to a temp directory during a test run', () => {
+    setLogger(null);
+    const shared = getLogger();
+    const dataDirLog = path.join(resolveDataDir(), 'logs', 'chambervoice');
+
+    assert.ok(
+      shared.getFilePath().startsWith(os.tmpdir()),
+      `test-run logger must stay in the temp directory, got ${shared.getFilePath()}`,
+    );
+    assert.ok(
+      !shared.getFilePath().startsWith(dataDirLog),
+      'test-run logger must never target the production log directory',
+    );
+    setLogger(null);
   });
 
   test('sanitize does not mutate the caller payload', () => {
