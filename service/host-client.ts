@@ -540,8 +540,8 @@ export class HostClient {
   /**
    * Scan recent messages for a pending question tool call as fallback.
    *
-   * Only the tail message is inspected: an autonomous agent blocks on user
-   * input only at the end of its run, never in an earlier completed turn.
+   * Only the latest turn is inspected: an autonomous agent blocks on user
+   * input only at the tail of its run, never in an earlier completed turn.
    */
   private async getPendingQuestionFromMessages(
     sessionId: string,
@@ -555,24 +555,29 @@ export class HostClient {
       );
       if (!Array.isArray(raw) || raw.length === 0) return null;
 
-      const last = raw[raw.length - 1];
-      const parts = Array.isArray(last?.parts) ? last.parts : [];
-      for (const part of parts) {
-        if (part?.type === 'tool' && part?.tool === 'question') {
-          const state = part?.state;
-          if (state?.status !== 'completed' && state?.status !== 'error') {
-            const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
-            if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
-              return this.normalizeQuestionRequest(
-                {
-                  id: part?.callID || part?.id || '',
-                  sessionID: sessionId,
-                  questions: questionsRaw,
-                },
-                sessionId,
-              );
+      for (let i = raw.length - 1; i >= Math.max(0, raw.length - 3); i--) {
+        const entry = raw[i];
+        const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+        for (const part of parts) {
+          if (part?.type === 'tool' && part?.tool === 'question') {
+            const state = part?.state;
+            if (state?.status !== 'completed' && state?.status !== 'error') {
+              const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
+              if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+                return this.normalizeQuestionRequest(
+                  {
+                    id: part?.callID || part?.id || '',
+                    sessionID: sessionId,
+                    questions: questionsRaw,
+                  },
+                  sessionId,
+                );
+              }
             }
           }
+        }
+        if (entry?.info?.role === 'assistant' || entry?.role === 'assistant') {
+          break;
         }
       }
       return null;
@@ -584,7 +589,10 @@ export class HostClient {
   /**
    * Read the pending request straight out of the host's status snapshot.
    *
-   * A failure here is not fatal: it only means the second source has to answer.
+   * A missing route (404 on an older host) is not fatal: the other sources
+   * still get their turn. Any other failure — the host refusing the password,
+   * a dead loopback socket — is propagated, because reporting "no question"
+   * when the host was never reached is a lie the user would act on.
    */
   private async getPendingQuestionFromStatus(sessionId: string): Promise<PendingQuestionRequest | null> {
     try {
@@ -595,8 +603,9 @@ export class HostClient {
       if (!request) return null;
 
       return this.normalizeQuestionRequest(request, sessionId);
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof HostClientError && error.code === 'NOT_FOUND') return null;
+      throw error;
     }
   }
 

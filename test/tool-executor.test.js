@@ -395,6 +395,61 @@ describe('Tool executor', () => {
       assert.equal(outcome.result.pendingQuestion.questions[0].header, 'Auth Provider');
     });
 
+    test('get_session_details skips the question lookup for a working session', async () => {
+      const host = makeHost({
+        sessions: [session('ses_busy', { title: 'Refactor' })],
+        activity: { ses_busy: 'busy' },
+        pendingQuestion: sampleQuestion,
+      });
+      const executor = new ToolExecutor(host);
+
+      await executor.execute('get_session_details', { session_id: 'ses_busy' }, ctx(), 'c-q-busy');
+
+      const lookup = host.calls.find((c) => c.method === 'getPendingQuestion');
+      assert.equal(lookup, undefined, 'a working session must not pay for a question round trip');
+    });
+
+    test('get_session_details still returns details when the question lookup fails', async () => {
+      const host = makeHost({
+        sessions: [session('ses_1', { title: 'Auth Setup' })],
+        activity: { ses_1: 'waiting-question' },
+        getPendingQuestionThrows: true,
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_session_details', { session_id: 'ses_1' }, ctx(), 'c-q-deg');
+
+      assert.equal(outcome.result.id, 'ses_1');
+      assert.equal(outcome.result.pendingQuestion, undefined);
+    });
+
+    test('get_pending_question surfaces a host failure instead of claiming nothing pending', async () => {
+      const host = makeHost({
+        sessions: [session('ses_1')],
+        getPendingQuestionThrows: true,
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_pending_question', { session_id: 'ses_1' }, ctx(), 'c-q-err');
+
+      assert.match(outcome.result.error, /pending question lookup failed/);
+      assert.equal(outcome.result.ok, undefined);
+    });
+
+    test('answer_session_question surfaces a host failure instead of claiming no question', async () => {
+      const host = makeHost({ getPendingQuestionThrows: true });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1', answer: 'Yes' },
+        ctx(),
+        'c-q-err2',
+      );
+
+      assert.match(outcome.result.error, /pending question lookup failed/);
+    });
+
     test('answer_session_question submits answer to pending question using auto-detected requestId', async () => {
       const host = makeHost({ pendingQuestion: sampleQuestion });
       const executor = new ToolExecutor(host);

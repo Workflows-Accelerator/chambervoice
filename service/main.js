@@ -4382,8 +4382,8 @@ var HostClient = class {
   /**
    * Scan recent messages for a pending question tool call as fallback.
    *
-   * Only the tail message is inspected: an autonomous agent blocks on user
-   * input only at the end of its run, never in an earlier completed turn.
+   * Only the latest turn is inspected: an autonomous agent blocks on user
+   * input only at the tail of its run, never in an earlier completed turn.
    */
   async getPendingQuestionFromMessages(sessionId, directory) {
     try {
@@ -4393,24 +4393,29 @@ var HostClient = class {
         { directory }
       );
       if (!Array.isArray(raw) || raw.length === 0) return null;
-      const last = raw[raw.length - 1];
-      const parts = Array.isArray(last?.parts) ? last.parts : [];
-      for (const part of parts) {
-        if (part?.type === "tool" && part?.tool === "question") {
-          const state = part?.state;
-          if (state?.status !== "completed" && state?.status !== "error") {
-            const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
-            if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
-              return this.normalizeQuestionRequest(
-                {
-                  id: part?.callID || part?.id || "",
-                  sessionID: sessionId,
-                  questions: questionsRaw
-                },
-                sessionId
-              );
+      for (let i = raw.length - 1; i >= Math.max(0, raw.length - 3); i--) {
+        const entry = raw[i];
+        const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+        for (const part of parts) {
+          if (part?.type === "tool" && part?.tool === "question") {
+            const state = part?.state;
+            if (state?.status !== "completed" && state?.status !== "error") {
+              const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
+              if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+                return this.normalizeQuestionRequest(
+                  {
+                    id: part?.callID || part?.id || "",
+                    sessionID: sessionId,
+                    questions: questionsRaw
+                  },
+                  sessionId
+                );
+              }
             }
           }
+        }
+        if (entry?.info?.role === "assistant" || entry?.role === "assistant") {
+          break;
         }
       }
       return null;
@@ -4421,7 +4426,10 @@ var HostClient = class {
   /**
    * Read the pending request straight out of the host's status snapshot.
    *
-   * A failure here is not fatal: it only means the second source has to answer.
+   * A missing route (404 on an older host) is not fatal: the other sources
+   * still get their turn. Any other failure — the host refusing the password,
+   * a dead loopback socket — is propagated, because reporting "no question"
+   * when the host was never reached is a lie the user would act on.
    */
   async getPendingQuestionFromStatus(sessionId) {
     try {
@@ -4431,8 +4439,9 @@ var HostClient = class {
       const request = requests[0];
       if (!request) return null;
       return this.normalizeQuestionRequest(request, sessionId);
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof HostClientError && error.code === "NOT_FOUND") return null;
+      throw error;
     }
   }
   /**
@@ -4920,7 +4929,7 @@ var ToolExecutor = class {
         }
         const messages = await this.host.readSessionMessages(sessionId, directory, 3).catch(() => []);
         const last = messages[messages.length - 1];
-        const pendingQuestion = await this.getPendingQuestionResult(sessionId, directory);
+        const pendingQuestion = entry.activity === "waiting-question" ? await this.getPendingQuestionResult(sessionId, directory, true) : null;
         return {
           result: {
             ...rosterEntryForTool(entry),
@@ -5050,8 +5059,13 @@ var ToolExecutor = class {
   }
   /**
    * Helper to retrieve and format pending question details for a session.
+   *
+   * `bestEffort` is for callers that enrich an otherwise useful answer: there a
+   * failed lookup only means less detail. Explicit question tools leave it
+   * false so a host failure surfaces as an error instead of a false "no
+   * question pending".
    */
-  async getPendingQuestionResult(sessionId, directory) {
+  async getPendingQuestionResult(sessionId, directory, bestEffort = false) {
     try {
       const pending = await this.host.getPendingQuestion(sessionId, directory);
       if (!pending) return null;
@@ -5060,8 +5074,9 @@ var ToolExecutor = class {
         sessionId: pending.sessionId,
         questions: pending.questions
       };
-    } catch {
-      return null;
+    } catch (error) {
+      if (bestEffort) return null;
+      throw error;
     }
   }
   /**

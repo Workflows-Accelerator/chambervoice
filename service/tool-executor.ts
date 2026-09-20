@@ -407,9 +407,12 @@ export class ToolExecutor {
         const last = messages[messages.length - 1];
 
         // A blocked session is defined by the question it is blocked on, so
-        // the details carry it directly. Without this the supervisor would see
-        // "waiting-question" and still have to send the user to a desktop.
-        const pendingQuestion = await this.getPendingQuestionResult(sessionId, directory!);
+        // the details carry it directly when waiting-question. For other
+        // states we skip the round trips to keep voice latency minimal.
+        const pendingQuestion =
+          entry.activity === 'waiting-question'
+            ? await this.getPendingQuestionResult(sessionId, directory!, true)
+            : null;
 
         return {
           result: {
@@ -576,10 +579,16 @@ export class ToolExecutor {
 
   /**
    * Helper to retrieve and format pending question details for a session.
+   *
+   * `bestEffort` is for callers that enrich an otherwise useful answer: there a
+   * failed lookup only means less detail. Explicit question tools leave it
+   * false so a host failure surfaces as an error instead of a false "no
+   * question pending".
    */
   private async getPendingQuestionResult(
     sessionId: string,
     directory?: string | null,
+    bestEffort = false,
   ): Promise<Record<string, any> | null> {
     try {
       const pending = await this.host.getPendingQuestion(sessionId, directory);
@@ -590,8 +599,9 @@ export class ToolExecutor {
         sessionId: pending.sessionId,
         questions: pending.questions,
       };
-    } catch {
-      return null;
+    } catch (error) {
+      if (bestEffort) return null;
+      throw error;
     }
   }
 
