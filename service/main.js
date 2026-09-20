@@ -344,6 +344,11 @@ Tool Usage Strategy & Context:
     1. Immediately fetch its question and choices using get_pending_question(session_id) or get_session_details(session_id).
     2. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1] or [choice 2]. How should it proceed?").
     3. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
+  * Confirmation & Uncertainty Protocol for questions:
+    - DO NOT rush to immediately submit an answer if the developer's response is ambiguous, terse, or if they sound unsure.
+    - If the developer asks for clarification, says "I don't know", or gives a vague word (like "stay", "maybe", or "sure"), explain the differences or trade-offs conversationally.
+    - Explicitly confirm before submitting: e.g. "Just to confirm, should I select [option]?" or "Would you like me to go ahead with [option], or did you want another path?"
+    - Only call answer_session_question once the developer has clearly and unambiguously confirmed their decision. Never guess or extrapolate an answer on your own.
   * Your active roster only holds the most recent sessions. If the developer refers to a session you don't see, immediately use search_sessions(query) instead of assuming it doesn't exist.
   * When reading session messages, summarize the outcome conversationally in one sentence rather than reciting the raw logs.
 - When sending messages or steering agents:
@@ -952,6 +957,11 @@ var GeminiLiveSession = class extends EventEmitter {
   shouldReconnect = true;
   costTracker;
   setupSent = false;
+  /** True while the model is generating speech chunks for the current turn. */
+  isModelResponding = false;
+  /** Proactive alerts queued to send once the model finishes speaking. */
+  queuedProactiveAlerts = [];
+  queuedAlertTimer = null;
   constructor(options) {
     super();
     this.options = options;
@@ -1030,6 +1040,12 @@ var GeminiLiveSession = class extends EventEmitter {
     this.isConnected = false;
     this.isConnecting = false;
     this.setupSent = false;
+    this.isModelResponding = false;
+    this.queuedProactiveAlerts = [];
+    if (this.queuedAlertTimer) {
+      clearTimeout(this.queuedAlertTimer);
+      this.queuedAlertTimer = null;
+    }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -1129,6 +1145,16 @@ var GeminiLiveSession = class extends EventEmitter {
   }
   sendProactivePrompt(alertText) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
+    if (this.isModelResponding) {
+      if (!this.queuedProactiveAlerts.includes(alertText)) {
+        this.queuedProactiveAlerts.push(alertText);
+      }
+      return true;
+    }
+    return this.dispatchProactivePayload(alertText);
+  }
+  dispatchProactivePayload(alertText) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
     const payload = {
       clientContent: {
         turns: [
@@ -1146,6 +1172,19 @@ var GeminiLiveSession = class extends EventEmitter {
     };
     this.ws.send(JSON.stringify(payload));
     return true;
+  }
+  dispatchNextQueuedAlert() {
+    if (this.queuedAlertTimer) return;
+    if (this.queuedProactiveAlerts.length === 0) return;
+    this.queuedAlertTimer = setTimeout(() => {
+      this.queuedAlertTimer = null;
+      if (this.isModelResponding || this.queuedProactiveAlerts.length === 0) return;
+      const nextAlert = this.queuedProactiveAlerts.shift();
+      if (nextAlert) {
+        this.dispatchProactivePayload(nextAlert);
+      }
+    }, 300);
+    this.queuedAlertTimer.unref?.();
   }
   /**
    * Turn identity for streamed transcription. A turn stays open while its
@@ -1190,9 +1229,15 @@ var GeminiLiveSession = class extends EventEmitter {
     if (msg.serverContent) {
       const { modelTurn, outputTranscription, inputTranscription, interrupted, turnComplete } = msg.serverContent;
       if (interrupted) {
+        this.isModelResponding = false;
+        if (this.queuedAlertTimer) {
+          clearTimeout(this.queuedAlertTimer);
+          this.queuedAlertTimer = null;
+        }
         this.emit("interrupted");
       }
       if (modelTurn?.parts) {
+        this.isModelResponding = true;
         for (const part of modelTurn.parts) {
           if (part.inlineData && part.inlineData.data) {
             this.emit("audioChunk", part.inlineData.data);
@@ -1207,6 +1252,7 @@ var GeminiLiveSession = class extends EventEmitter {
         }
       }
       if (outputTranscription?.text) {
+        this.isModelResponding = true;
         this.emit("transcript", {
           role: "model",
           text: outputTranscription.text,
@@ -1226,7 +1272,9 @@ var GeminiLiveSession = class extends EventEmitter {
       }
       if (turnComplete) {
         this.sealTurns();
+        this.isModelResponding = false;
         this.emit("turnComplete");
+        this.dispatchNextQueuedAlert();
       }
     }
     if (msg.serverContent?.userTurn?.parts) {
@@ -5474,6 +5522,7 @@ var ChamberVoiceServer = class {
   /** Previous session activities for detecting finish/block/question transitions. */
   previousSessionStates = /* @__PURE__ */ new Map();
   lastAlertTimestamps = /* @__PURE__ */ new Map();
+  pendingIdleTimers = /* @__PURE__ */ new Map();
   sessionMonitorTimer = null;
   /**
    * When each pending tool call was dispatched, keyed by call id.
@@ -5633,7 +5682,6 @@ var ChamberVoiceServer = class {
    * or enter error retry. Dispatches proactive spoken alerts to Gemini Live.
    */
   checkSessionTransitions(sessions) {
-    const now = Date.now();
     for (const s of sessions) {
       if (!s || !s.id) continue;
       const prev = this.previousSessionStates.get(s.id);
@@ -5644,10 +5692,28 @@ var ChamberVoiceServer = class {
         const isQuestion = currActivity === "waiting-question" && prevActivity !== "waiting-question";
         const isPermission = currActivity === "waiting-permission" && prevActivity !== "waiting-permission";
         const isError = currActivity === "retrying" && prevActivity !== "retrying";
-        let alertText = null;
         if (isFinished) {
-          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
-        } else if (isQuestion) {
+          if (!this.pendingIdleTimers.has(s.id)) {
+            const timer = setTimeout(() => {
+              this.pendingIdleTimers.delete(s.id);
+              const latest = this.previousSessionStates.get(s.id);
+              if (latest && latest.activity === "idle") {
+                const text = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
+                this.dispatchSessionAlert(s.id, "idle", s.title, text);
+              }
+            }, 1500);
+            timer.unref?.();
+            this.pendingIdleTimers.set(s.id, timer);
+          }
+        } else {
+          const idleTimer = this.pendingIdleTimers.get(s.id);
+          if (idleTimer) {
+            clearTimeout(idleTimer);
+            this.pendingIdleTimers.delete(s.id);
+          }
+        }
+        let alertText = null;
+        if (isQuestion) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}") (or get_session_details("${s.id}")), explain the question and candidate options concisely over voice, and ask the developer how to proceed before submitting their answer using answer_session_question("${s.id}", answer). Do NOT tell the developer to open OpenChamber on a desktop.]`;
         } else if (isPermission) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
@@ -5655,17 +5721,7 @@ var ChamberVoiceServer = class {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") encountered an error and is retrying. Notify the developer.]`;
         }
         if (alertText) {
-          const alertKey = `${s.id}:${currActivity}`;
-          const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
-          if (now - lastAlert > 1e4) {
-            this.lastAlertTimestamps.set(alertKey, now);
-            this.log.info("session.alert", { sessionId: s.id, from: prevActivity, to: currActivity });
-            if (this.geminiSession && this.geminiSession.getConnected()) {
-              this.geminiSession.sendProactivePrompt(alertText);
-            }
-            this.liveServer?.broadcast({ type: "sessionAlert", sessionId: s.id, activity: currActivity, alertText });
-            this.broadcastWs({ type: "sessionAlert", sessionId: s.id, activity: currActivity, alertText });
-          }
+          this.dispatchSessionAlert(s.id, currActivity, s.title, alertText);
         }
       }
       this.previousSessionStates.set(s.id, {
@@ -5674,6 +5730,31 @@ var ChamberVoiceServer = class {
         worktree: s.worktree ?? null
       });
     }
+  }
+  /**
+   * Dispatches a session alert: logs to transcript, notifies Gemini Live, and broadcasts.
+   */
+  dispatchSessionAlert(sessionId, activity, title, alertText) {
+    const now = Date.now();
+    const alertKey = `${sessionId}:${activity}`;
+    const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
+    if (now - lastAlert < 8e3) return;
+    this.lastAlertTimestamps.set(alertKey, now);
+    this.log.info("session.alert", { sessionId, activity });
+    const transcriptText = `[Supervisor] Alert: Agent in '${title}' is ${activity}`;
+    this.pendingTranscripts.push({
+      role: "tool",
+      text: transcriptText,
+      timestamp: now
+    });
+    this.liveServer?.broadcast({ type: "transcript", data: { role: "tool", text: transcriptText, timestamp: now } });
+    this.broadcastWs({ type: "transcript", data: { role: "tool", text: transcriptText, timestamp: now } });
+    if (this.geminiSession && this.geminiSession.getConnected()) {
+      this.geminiSession.sendProactivePrompt(alertText);
+    }
+    this.liveServer?.broadcast({ type: "sessionAlert", sessionId, activity, alertText });
+    this.broadcastWs({ type: "sessionAlert", sessionId, activity, alertText });
+    this.notifyPollers();
   }
   /**
    * Proactively poll session activity from host when no panel is attached,
@@ -6403,6 +6484,10 @@ var ChamberVoiceServer = class {
   stop() {
     return new Promise((resolve) => {
       this.stopSessionMonitor();
+      for (const timer of this.pendingIdleTimers.values()) {
+        clearTimeout(timer);
+      }
+      this.pendingIdleTimers.clear();
       this.geminiSession?.disconnect();
       if (this.wss) {
         for (const client of this.wss.clients) {

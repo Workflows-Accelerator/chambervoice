@@ -52,7 +52,6 @@ let isConnected = false;
 let isPolling = false;
 let voiceLinked = false;
 let directWs: WebSocket | null = null;
-let previousSessionsState = new Map<string, string>(); // sessionId -> activity
 let activeSessions: SessionSummary[] = [];
 let activeProjectId: string | null = null;
 let activeProjectDirectory: string | null = null;
@@ -751,43 +750,6 @@ function handleSessionsUpdate(snapshot: any) {
       payload: { sessions, directory: activeProjectDirectory },
     }),
   }).catch(() => {});
-
-  for (const s of sessions) {
-    const prevActivity = previousSessionsState.get(s.id);
-    const currActivity = s.activity;
-
-    if (currActivity !== prevActivity && prevActivity !== undefined) {
-      let promptAlert: string | null = null;
-
-      if (
-        (prevActivity === 'busy' || prevActivity === 'running' || prevActivity === 'retrying') &&
-        currActivity === 'idle'
-      ) {
-        promptAlert = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
-      } else if (currActivity === 'waiting-question') {
-        promptAlert = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}") (or get_session_details("${s.id}")), explain the question and candidate options concisely over voice, and ask the developer how to proceed before submitting their answer using answer_session_question("${s.id}", answer). Do NOT tell the developer to open OpenChamber on a desktop.]`;
-      } else if (currActivity === 'waiting-permission') {
-        promptAlert = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
-      } else if (currActivity === 'retrying') {
-        promptAlert = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") encountered an error and is retrying. Notify the developer.]`;
-      }
-
-      if (promptAlert) {
-        appendTranscript('tool', `[Supervisor] Alert: Agent in '${s.title}' is ${currActivity}`);
-
-        void host.serviceRequest({
-          method: 'POST',
-          path: '/control',
-          body: JSON.stringify({
-            action: 'proactive_alert',
-            payload: { text: promptAlert },
-          }),
-        }).catch(() => {});
-      }
-    }
-
-    previousSessionsState.set(s.id, currActivity);
-  }
 }
 
 // ==========================================

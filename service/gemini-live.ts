@@ -23,7 +23,7 @@ export interface GeminiLiveOptions {
 }
 
 export interface TranscriptEvent {
-  role: 'user' | 'model';
+  role: 'user' | 'model' | 'tool';
   text: string;
   timestamp: number;
   /**
@@ -46,6 +46,12 @@ export class GeminiLiveSession extends EventEmitter {
   private shouldReconnect = true;
   private costTracker: LiveCostTracker;
   private setupSent = false;
+
+  /** True while the model is generating speech chunks for the current turn. */
+  private isModelResponding = false;
+  /** Proactive alerts queued to send once the model finishes speaking. */
+  private queuedProactiveAlerts: string[] = [];
+  private queuedAlertTimer: NodeJS.Timeout | null = null;
 
   constructor(options: GeminiLiveOptions) {
     super();
@@ -137,6 +143,12 @@ export class GeminiLiveSession extends EventEmitter {
     this.isConnected = false;
     this.isConnecting = false;
     this.setupSent = false;
+    this.isModelResponding = false;
+    this.queuedProactiveAlerts = [];
+    if (this.queuedAlertTimer) {
+      clearTimeout(this.queuedAlertTimer);
+      this.queuedAlertTimer = null;
+    }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -254,6 +266,21 @@ export class GeminiLiveSession extends EventEmitter {
   public sendProactivePrompt(alertText: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
 
+    // If the model is currently speaking or in an active turn, queue the alert so
+    // we never cut off the supervisor mid-sentence. It dispatches on turnComplete.
+    if (this.isModelResponding) {
+      if (!this.queuedProactiveAlerts.includes(alertText)) {
+        this.queuedProactiveAlerts.push(alertText);
+      }
+      return true;
+    }
+
+    return this.dispatchProactivePayload(alertText);
+  }
+
+  private dispatchProactivePayload(alertText: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
+
     const payload = {
       clientContent: {
         turns: [
@@ -272,6 +299,22 @@ export class GeminiLiveSession extends EventEmitter {
 
     this.ws.send(JSON.stringify(payload));
     return true;
+  }
+
+  private dispatchNextQueuedAlert(): void {
+    if (this.queuedAlertTimer) return;
+    if (this.queuedProactiveAlerts.length === 0) return;
+
+    // Small quiet buffer (300ms) after speech ends so audio clears and turn seals cleanly
+    this.queuedAlertTimer = setTimeout(() => {
+      this.queuedAlertTimer = null;
+      if (this.isModelResponding || this.queuedProactiveAlerts.length === 0) return;
+      const nextAlert = this.queuedProactiveAlerts.shift();
+      if (nextAlert) {
+        this.dispatchProactivePayload(nextAlert);
+      }
+    }, 300);
+    this.queuedAlertTimer.unref?.();
   }
 
   /**
@@ -322,11 +365,17 @@ export class GeminiLiveSession extends EventEmitter {
       const { modelTurn, outputTranscription, inputTranscription, interrupted, turnComplete } = msg.serverContent;
 
       if (interrupted) {
+        this.isModelResponding = false;
+        if (this.queuedAlertTimer) {
+          clearTimeout(this.queuedAlertTimer);
+          this.queuedAlertTimer = null;
+        }
         this.emit('interrupted');
       }
 
       // Live spoken audio chunks and inline text
       if (modelTurn?.parts) {
+        this.isModelResponding = true;
         for (const part of modelTurn.parts) {
           if (part.inlineData && part.inlineData.data) {
             this.emit('audioChunk', part.inlineData.data);
@@ -344,6 +393,7 @@ export class GeminiLiveSession extends EventEmitter {
       // Streamed output transcription for Gemini 3.8 Live. Fragments carry the
       // turn id so a surface can grow one message instead of stacking bubbles.
       if (outputTranscription?.text) {
+        this.isModelResponding = true;
         this.emit('transcript', {
           role: 'model',
           text: outputTranscription.text,
@@ -366,7 +416,9 @@ export class GeminiLiveSession extends EventEmitter {
 
       if (turnComplete) {
         this.sealTurns();
+        this.isModelResponding = false;
         this.emit('turnComplete');
+        this.dispatchNextQueuedAlert();
       }
     }
 

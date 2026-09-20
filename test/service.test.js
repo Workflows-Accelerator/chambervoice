@@ -209,26 +209,58 @@ describe('ChamberVoice Companion Service', () => {
         }),
       });
 
+      // Initially zero alerts: 1500ms quiet settling window is running
+      assert.equal(alerts.length, 0, 'Must not alert immediately on idle to debounce turn fluctuations');
+
+      // Wait for settling window (1500ms + buffer)
+      await new Promise((r) => setTimeout(r, 1600));
+
       assert.equal(alerts.length, 1);
       assert.match(alerts[0], /finished working and is now idle/);
       assert.match(alerts[0], /Task Flow/);
 
-      // 3. Next snapshot: session entered waiting-question
+      // 3. Test that brief idle before question cancels premature finished alert
+      alerts.length = 0;
       await fetch(`http://127.0.0.1:${testPort}/control`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'session_snapshot',
           payload: {
-            sessions: [{ id: 'ses_flow', title: 'Task Flow', activity: 'waiting-question', worktree: 'feat-flow' }],
+            sessions: [{ id: 'ses_rapid', title: 'Rapid Flow', activity: 'busy', worktree: 'feat-rapid' }],
           },
         }),
       });
 
-      assert.equal(alerts.length, 2);
-      assert.match(alerts[1], /waiting-question/);
-      assert.match(alerts[1], /get_pending_question/);
-      assert.match(alerts[1], /answer_session_question/);
+      // Touches idle briefly...
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_rapid', title: 'Rapid Flow', activity: 'idle', worktree: 'feat-rapid' }],
+          },
+        }),
+      });
+
+      // ...and enters waiting-question 300ms later
+      await new Promise((r) => setTimeout(r, 300));
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_rapid', title: 'Rapid Flow', activity: 'waiting-question', worktree: 'feat-rapid' }],
+          },
+        }),
+      });
+
+      // Wait past the 1500ms idle timer to prove finished alert was cancelled
+      await new Promise((r) => setTimeout(r, 1300));
+      assert.equal(alerts.length, 1, 'Only waiting-question alert should fire; false finished alert was cancelled');
+      assert.match(alerts[0], /waiting-question/);
     } finally {
       server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
       server.geminiSession.getConnected = origConnected;

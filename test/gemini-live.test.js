@@ -227,6 +227,57 @@ describe('Gemini Live Protocol & Framing', () => {
     session.disconnect();
   });
 
+  test('sendProactivePrompt queues while model is speaking and sends on turnComplete', async () => {
+    lastReceivedClientContent = null;
+    const session = new GeminiLiveSession({
+      apiKey: 'test-key-mock',
+      apiHost: `127.0.0.1:${mockPort}`,
+    });
+    session.connect();
+
+    for (let i = 0; i < 20; i++) {
+      if (session.getConnected()) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // Mock Gemini starts speaking
+    activeMockSocket.send(JSON.stringify({
+      serverContent: {
+        modelTurn: {
+          parts: [{ text: 'Hello, I am speaking...' }],
+        },
+      },
+    }));
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Try sending proactive prompt while speaking
+    const alertPrompt = '[ALERT: Question ready]';
+    session.sendProactivePrompt(alertPrompt);
+
+    // Give it a moment: clientContent must NOT have been sent yet!
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(lastReceivedClientContent, null, 'Must NOT interrupt model speech');
+
+    // Mock Gemini completes the turn
+    activeMockSocket.send(JSON.stringify({
+      serverContent: {
+        turnComplete: true,
+      },
+    }));
+
+    // Wait for the quiet buffer (300ms) to elapse and queued alert to send
+    for (let i = 0; i < 20; i++) {
+      if (lastReceivedClientContent) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(lastReceivedClientContent, 'Queued prompt should be dispatched after turnComplete');
+    assert.equal(lastReceivedClientContent.turns[0].parts[0].text, alertPrompt);
+
+    session.disconnect();
+  });
+
   test('Emits audioChunk and transcript events when mock Gemini replies', async () => {
     const session = new GeminiLiveSession({
       apiKey: 'test-key-mock',

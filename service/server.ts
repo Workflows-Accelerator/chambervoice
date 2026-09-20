@@ -54,6 +54,7 @@ export class ChamberVoiceServer {
   /** Previous session activities for detecting finish/block/question transitions. */
   private previousSessionStates = new Map<string, { activity: string; title: string; worktree: string | null }>();
   private lastAlertTimestamps = new Map<string, number>();
+  private pendingIdleTimers = new Map<string, NodeJS.Timeout>();
   private sessionMonitorTimer: NodeJS.Timeout | null = null;
 
   /**
@@ -234,8 +235,6 @@ export class ChamberVoiceServer {
   public checkSessionTransitions(
     sessions: Array<{ id: string; title: string; activity?: string; worktree?: string | null }>,
   ): void {
-    const now = Date.now();
-
     for (const s of sessions) {
       if (!s || !s.id) continue;
       const prev = this.previousSessionStates.get(s.id);
@@ -250,11 +249,33 @@ export class ChamberVoiceServer {
         const isPermission = currActivity === 'waiting-permission' && prevActivity !== 'waiting-permission';
         const isError = currActivity === 'retrying' && prevActivity !== 'retrying';
 
-        let alertText: string | null = null;
-
         if (isFinished) {
-          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
-        } else if (isQuestion) {
+          // OpenCode agents frequently touch idle for a few hundred milliseconds between
+          // tool calls or right before asking a question. We wait for a 1500ms quiet settling
+          // window before announcing completion, avoiding false "finished" alarms.
+          if (!this.pendingIdleTimers.has(s.id)) {
+            const timer = setTimeout(() => {
+              this.pendingIdleTimers.delete(s.id);
+              const latest = this.previousSessionStates.get(s.id);
+              if (latest && latest.activity === 'idle') {
+                const text = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
+                this.dispatchSessionAlert(s.id, 'idle', s.title, text);
+              }
+            }, 1500);
+            timer.unref?.();
+            this.pendingIdleTimers.set(s.id, timer);
+          }
+        } else {
+          // If session is no longer idle (e.g. entered waiting-question or busy), cancel any pending idle alert!
+          const idleTimer = this.pendingIdleTimers.get(s.id);
+          if (idleTimer) {
+            clearTimeout(idleTimer);
+            this.pendingIdleTimers.delete(s.id);
+          }
+        }
+
+        let alertText: string | null = null;
+        if (isQuestion) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}") (or get_session_details("${s.id}")), explain the question and candidate options concisely over voice, and ask the developer how to proceed before submitting their answer using answer_session_question("${s.id}", answer). Do NOT tell the developer to open OpenChamber on a desktop.]`;
         } else if (isPermission) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
@@ -263,17 +284,7 @@ export class ChamberVoiceServer {
         }
 
         if (alertText) {
-          const alertKey = `${s.id}:${currActivity}`;
-          const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
-          if (now - lastAlert > 10000) {
-            this.lastAlertTimestamps.set(alertKey, now);
-            this.log.info('session.alert', { sessionId: s.id, from: prevActivity, to: currActivity });
-            if (this.geminiSession && this.geminiSession.getConnected()) {
-              this.geminiSession.sendProactivePrompt(alertText);
-            }
-            this.liveServer?.broadcast({ type: 'sessionAlert', sessionId: s.id, activity: currActivity, alertText });
-            this.broadcastWs({ type: 'sessionAlert', sessionId: s.id, activity: currActivity, alertText });
-          }
+          this.dispatchSessionAlert(s.id, currActivity, s.title, alertText);
         }
       }
 
@@ -283,6 +294,39 @@ export class ChamberVoiceServer {
         worktree: s.worktree ?? null,
       });
     }
+  }
+
+  /**
+   * Dispatches a session alert: logs to transcript, notifies Gemini Live, and broadcasts.
+   */
+  private dispatchSessionAlert(sessionId: string, activity: string, title: string, alertText: string): void {
+    const now = Date.now();
+    const alertKey = `${sessionId}:${activity}`;
+    const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
+    if (now - lastAlert < 8000) return;
+    this.lastAlertTimestamps.set(alertKey, now);
+
+    this.log.info('session.alert', { sessionId, activity });
+
+    // 1. Log the alert explicitly to the transcript log so users see why the assistant spoke
+    const transcriptText = `[Supervisor] Alert: Agent in '${title}' is ${activity}`;
+    this.pendingTranscripts.push({
+      role: 'tool',
+      text: transcriptText,
+      timestamp: now,
+    });
+    this.liveServer?.broadcast({ type: 'transcript', data: { role: 'tool', text: transcriptText, timestamp: now } });
+    this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: transcriptText, timestamp: now } });
+
+    // 2. Dispatch to Gemini Live (queued if currently speaking)
+    if (this.geminiSession && this.geminiSession.getConnected()) {
+      this.geminiSession.sendProactivePrompt(alertText);
+    }
+
+    // 3. Broadcast session alert event
+    this.liveServer?.broadcast({ type: 'sessionAlert', sessionId, activity, alertText });
+    this.broadcastWs({ type: 'sessionAlert', sessionId, activity, alertText });
+    this.notifyPollers();
   }
 
   /**
@@ -1148,6 +1192,10 @@ export class ChamberVoiceServer {
   public stop(): Promise<void> {
     return new Promise((resolve) => {
       this.stopSessionMonitor();
+      for (const timer of this.pendingIdleTimers.values()) {
+        clearTimeout(timer);
+      }
+      this.pendingIdleTimers.clear();
       this.geminiSession?.disconnect();
       if (this.wss) {
         for (const client of this.wss.clients) {
