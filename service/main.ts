@@ -31,6 +31,7 @@ async function main() {
     buildHello: () => server.buildLiveHello(),
     verifyPassword: async (pwd) => server.verifyHostPassword(pwd),
     listProjects: async () => server.listProjects(),
+    listTasks: async () => server.listTasks(),
     onSelectProject: async (projectId) => server.selectProject(projectId),
     onStartCall: async (projectId) => server.startCallFromLive(projectId),
   });

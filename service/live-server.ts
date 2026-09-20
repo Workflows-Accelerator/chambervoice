@@ -96,6 +96,8 @@ export interface LiveServerOptions {
   verifyPassword?: (password: string) => Promise<boolean> | boolean;
   /** List configured projects for PWA project selector. */
   listProjects?: () => Promise<Array<{ id: string; label: string; path: string }>>;
+  /** List active taskboard tasks for PWA task board sheet. */
+  listTasks?: () => Promise<any>;
   /** Called when a user switches projects from PWA. */
   onSelectProject?: (projectId: string) => Promise<{ ok: boolean; error?: string } | void>;
   /** Called when PWA requests a voice session start/reconnect. */
@@ -287,6 +289,24 @@ export class ChamberVoiceLiveServer {
       const projects = (await this.options.listProjects?.()) ?? [];
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, projects }));
+      return;
+    }
+
+    if (url.pathname === '/live/tasks' && req.method === 'GET') {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : (url.searchParams.get('token') || '');
+      const authOk = token ? this.tokens.verify(token).ok : false;
+      if (!authOk) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        return;
+      }
+
+      const tasksResult = (await this.options.listTasks?.()) ?? { enabled: false, tasks: [] };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(tasksResult));
       return;
     }
 

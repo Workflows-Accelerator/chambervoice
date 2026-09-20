@@ -176,6 +176,10 @@ export class ChamberVoiceServer {
     return this.hostClient.listProjects();
   }
 
+  public async listTasks(): Promise<any> {
+    return this.taskboardReader.getTasks();
+  }
+
   public async selectProject(projectId: string): Promise<{ ok: boolean; error?: string }> {
     const projects = await this.hostClient.listProjects();
     const match = projects.find((p) => p.id === projectId);

@@ -2419,6 +2419,21 @@ function renderLivePage(options) {
   .cbtn.on { background: var(--txt); color: var(--bg); border-color: var(--txt); }
   .cbtn.hang { background: var(--err); border-color: var(--err); color: #fff; }
   .cbtn.warn { background: var(--warn); border-color: var(--warn); color: #1a1205; }
+  .cbtn .mic-slash { display: none; }
+  .cbtn.muted-active {
+    background: rgba(245, 158, 11, 0.18) !important;
+    border-color: rgba(245, 158, 11, 0.7) !important;
+    color: var(--warn) !important;
+    box-shadow: 0 0 16px rgba(245, 158, 11, 0.25);
+  }
+  .cbtn.muted-active .mic-slash {
+    display: inline;
+    stroke: var(--warn);
+  }
+  .cbtn-cell.is-muted .cbtn-label {
+    color: var(--warn);
+    font-weight: 700;
+  }
 
   .cbtn-label {
     font-size: 11px;
@@ -2480,9 +2495,12 @@ function renderLivePage(options) {
     border-top-right-radius: 22px;
     border-top: 1px solid var(--border);
     display: none;
-    max-height: 78dvh;
+    height: 75vh;
+    height: 75dvh;
+    max-height: 85dvh;
     flex-direction: column;
     padding-bottom: var(--safe-bottom);
+    box-shadow: 0 -10px 40px rgba(0,0,0,0.5);
   }
   .sheet.open { display: flex; animation: sheetIn 280ms cubic-bezier(0.32, 0.72, 0, 1) forwards; }
 
@@ -2507,7 +2525,7 @@ function renderLivePage(options) {
     padding: 8px 4px; cursor: pointer;
   }
 
-  .session-list {
+  .session-list, .task-list {
     /* min-height:0 is what lets the list scroll inside the sheet: a flex
        child defaults to min-height:auto and grows the sheet instead. */
     flex: 1 1 0;
@@ -2517,6 +2535,24 @@ function renderLivePage(options) {
     -webkit-overflow-scrolling: touch;
     padding: 0 14px 18px;
     display: flex; flex-direction: column; gap: 9px;
+  }
+
+  .task-item {
+    padding: 13px 14px;
+    border-radius: var(--rad);
+    background: var(--surf-muted);
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--prim);
+  }
+  .task-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .task-title { font-size: 14px; font-weight: 600; min-width: 0; }
+  .task-num { font-size: 12px; font-weight: 700; color: var(--prim); font-family: var(--mono); flex-shrink: 0; }
+  .task-labels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .task-label {
+    font-size: 11px; font-family: var(--mono);
+    padding: 2px 8px; border-radius: 999px;
+    background: var(--surf); border: 1px solid var(--border);
+    color: var(--txt-muted);
   }
 
   .session {
@@ -2642,10 +2678,10 @@ function renderLivePage(options) {
       </select>
     </div>
     <div class="subbar-actions">
-      <a id="linkTaskboard" class="subbar-btn" title="Open Task Board" href="/#taskboard" target="_blank">
+      <button id="linkTaskboard" class="subbar-btn" type="button" title="Open Task Board">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span>Tasks</span>
-      </a>
+      </button>
       <button id="btnCloseWindow" class="subbar-btn btn-close" type="button" title="Close Window" style="display:none;">
         <span>Close</span>
       </button>
@@ -2674,12 +2710,13 @@ function renderLivePage(options) {
     </button>
 
     <div class="control-row">
-      <div class="cbtn-cell">
+      <div class="cbtn-cell" id="muteCell">
         <button class="cbtn" id="btnMute" type="button" disabled aria-label="Mute microphone">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="mic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
             <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
             <line x1="12" y1="19" x2="12" y2="23"/>
+            <line class="mic-slash" x1="2" y1="2" x2="22" y2="22" stroke="currentColor" stroke-width="2.5" />
           </svg>
         </button>
         <span class="cbtn-label" id="muteLabel">Mute</span>
@@ -2717,6 +2754,17 @@ function renderLivePage(options) {
   </div>
   <div class="session-list" id="sessionList">
     <div class="empty">No sessions yet.</div>
+  </div>
+</aside>
+
+<aside class="sheet" id="taskSheet">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head">
+    <span class="sheet-title" id="taskSheetTitle">Task Board</span>
+    <button class="sheet-close" id="taskSheetClose" type="button">Done</button>
+  </div>
+  <div class="task-list" id="taskList">
+    <div class="empty">No tasks yet.</div>
   </div>
 </aside>
 
@@ -2768,6 +2816,10 @@ function renderLivePage(options) {
   var authPassword = document.getElementById('authPassword');
   var authError = document.getElementById('authError');
   var btnAuthSubmit = document.getElementById('btnAuthSubmit');
+  var taskSheet = document.getElementById('taskSheet');
+  var taskList = document.getElementById('taskList');
+  var taskSheetClose = document.getElementById('taskSheetClose');
+  var linkTaskboard = document.getElementById('linkTaskboard');
 
   var isDesktopWindow = Boolean(window.opener || (window.innerWidth > 800 && !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)));
   if (isDesktopWindow && btnCloseWindow) {
@@ -2946,12 +2998,110 @@ function renderLivePage(options) {
 
   // ---------- sheet ----------
 
-  function openSheet() { sheet.classList.add('open'); scrim.classList.add('open'); }
-  function closeSheet() { sheet.classList.remove('open'); scrim.classList.remove('open'); }
+  function openSheet() {
+    closeTaskSheet();
+    sheet.classList.add('open');
+    scrim.classList.add('open');
+  }
+  function closeSheet() {
+    sheet.classList.remove('open');
+    if (!taskSheet || !taskSheet.classList.contains('open')) {
+      scrim.classList.remove('open');
+    }
+  }
+
+  function openTaskSheet() {
+    closeSheet();
+    if (taskSheet) taskSheet.classList.add('open');
+    scrim.classList.add('open');
+    loadTasks();
+  }
+
+  function closeTaskSheet() {
+    if (taskSheet) taskSheet.classList.remove('open');
+    if (!sheet || !sheet.classList.contains('open')) {
+      scrim.classList.remove('open');
+    }
+  }
 
   document.getElementById('sheetOpen').addEventListener('click', openSheet);
   document.getElementById('sheetClose').addEventListener('click', closeSheet);
-  scrim.addEventListener('click', closeSheet);
+  if (taskSheetClose) taskSheetClose.addEventListener('click', closeTaskSheet);
+  if (linkTaskboard) {
+    linkTaskboard.addEventListener('click', function (e) {
+      e.preventDefault();
+      openTaskSheet();
+    });
+  }
+  scrim.addEventListener('click', function () {
+    closeSheet();
+    closeTaskSheet();
+  });
+
+  function loadTasks() {
+    if (!taskList) return;
+    taskList.innerHTML = '<div class="empty">Loading tasks...</div>';
+    var url = '/live/tasks' + (TOKEN ? '?token=' + encodeURIComponent(TOKEN) : '');
+    fetch(url)
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        renderTasks(data && data.tasks ? data.tasks : [], data && data.repo ? data.repo : '');
+      })
+      .catch(function (err) {
+        taskList.innerHTML = '<div class="empty">Unable to load tasks: ' + (err.message || 'Error') + '</div>';
+      });
+  }
+
+  function renderTasks(tasks, repo) {
+    if (!taskList) return;
+    taskList.innerHTML = '';
+    var titleEl = document.getElementById('taskSheetTitle');
+    if (titleEl) {
+      titleEl.textContent = repo ? 'Tasks (' + repo + ')' : 'Task Board';
+    }
+    if (!tasks || !tasks.length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'No open tasks on the board.';
+      taskList.appendChild(empty);
+      return;
+    }
+
+    for (var i = 0; i < tasks.length; i++) {
+      var t = tasks[i];
+      var item = document.createElement('div');
+      item.className = 'task-item';
+
+      var top = document.createElement('div');
+      top.className = 'task-top';
+
+      var title = document.createElement('div');
+      title.className = 'task-title';
+      title.textContent = t.title;
+
+      var num = document.createElement('span');
+      num.className = 'task-num';
+      num.textContent = '#' + t.number;
+
+      top.appendChild(title);
+      top.appendChild(num);
+      item.appendChild(top);
+
+      if (Array.isArray(t.labels) && t.labels.length) {
+        var labelsWrap = document.createElement('div');
+        labelsWrap.className = 'task-labels';
+        for (var j = 0; j < t.labels.length; j++) {
+          var tag = document.createElement('span');
+          tag.className = 'task-label';
+          tag.textContent = t.labels[j];
+          labelsWrap.appendChild(tag);
+        }
+        item.appendChild(labelsWrap);
+      }
+
+      taskList.appendChild(item);
+    }
+  }
 
   // ---------- audio ----------
 
@@ -3269,8 +3419,11 @@ function renderLivePage(options) {
   btnMute.addEventListener('click', function () {
     muted = !muted;
     audio.setMuted(muted);
+    btnMute.classList.toggle('muted-active', muted);
     btnMute.classList.toggle('on', muted);
-    muteLabel.textContent = muted ? 'Unmute' : 'Mute';
+    var cell = document.getElementById('muteCell');
+    if (cell) cell.classList.toggle('is-muted', muted);
+    muteLabel.textContent = muted ? 'Muted' : 'Mute';
     btnMute.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
     send({ type: 'control', action: 'mute', payload: { muted: muted } });
     if (!speaking) {
@@ -4663,6 +4816,9 @@ var ChamberVoiceServer = class {
   async listProjects() {
     return this.hostClient.listProjects();
   }
+  async listTasks() {
+    return this.taskboardReader.getTasks();
+  }
   async selectProject(projectId) {
     const projects = await this.hostClient.listProjects();
     const match = projects.find((p) => p.id === projectId);
@@ -5690,6 +5846,20 @@ var ChamberVoiceLiveServer = class {
       res.end(JSON.stringify({ ok: true, projects }));
       return;
     }
+    if (url.pathname === "/live/tasks" && req.method === "GET") {
+      const authHeader = req.headers.authorization || "";
+      const token2 = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : url.searchParams.get("token") || "";
+      const authOk = token2 ? this.tokens.verify(token2).ok : false;
+      if (!authOk) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
+        return;
+      }
+      const tasksResult = await this.options.listTasks?.() ?? { enabled: false, tasks: [] };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(tasksResult));
+      return;
+    }
     if (url.pathname === "/live/session/start" && req.method === "POST") {
       try {
         const body = await this.readJsonBody(req);
@@ -5957,6 +6127,7 @@ async function main() {
     buildHello: () => server.buildLiveHello(),
     verifyPassword: async (pwd) => server.verifyHostPassword(pwd),
     listProjects: async () => server.listProjects(),
+    listTasks: async () => server.listTasks(),
     onSelectProject: async (projectId) => server.selectProject(projectId),
     onStartCall: async (projectId) => server.startCallFromLive(projectId)
   });
