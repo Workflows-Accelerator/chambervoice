@@ -1694,16 +1694,21 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     voiceLinked = linked;
     if (linked) {
       audioPlayer?.stopPlayback();
-    }
-    if (!isConnected) return;
-    if (linked) {
+      isConnected = true;
+      updateStatus("live", "Connected");
+      elConnectLabel.textContent = "Disconnect Voice";
+      elBtnConnect.className = "btn btn-danger";
       visualizer?.setMode("listening");
       elVoiceStatusText.textContent = "Listening in the voice window";
       updateActivity("Microphone and audio live in the voice window");
     } else {
+      isConnected = false;
+      updateStatus("disconnected", "Disconnected");
+      elConnectLabel.textContent = "Open Voice Window";
+      elBtnConnect.className = "btn btn-primary";
       visualizer?.setMode("idle");
-      elVoiceStatusText.textContent = "Voice window closed";
-      updateActivity("Microphone offline");
+      elVoiceStatusText.textContent = "Desktop App: Mic requires Web Voice window";
+      updateActivity(`Model: ${activeModelName()} | Disconnected`);
     }
   }
   async function openVoiceWindow() {
@@ -1798,16 +1803,18 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       updateCostUI(data.cost, data.usage);
     }
     if (typeof data.connected === "boolean") {
-      if (data.connected && !isConnected) {
-        isConnected = true;
-        updateStatus("live", "Connected");
-        elConnectLabel.textContent = "Disconnect";
-        elBtnConnect.className = "btn btn-danger";
-        updateActivity(`Model: ${activeModelName()} | Connected`);
+      if (data.connected && voiceLinked) {
+        if (!isConnected) {
+          isConnected = true;
+          updateStatus("live", "Connected");
+          elConnectLabel.textContent = "Disconnect Voice";
+          elBtnConnect.className = "btn btn-danger";
+          updateActivity(`Model: ${activeModelName()} | Connected`);
+        }
       } else if (!data.connected && isConnected) {
         isConnected = false;
         updateStatus("disconnected", "Disconnected");
-        elConnectLabel.textContent = "Connect";
+        elConnectLabel.textContent = "Open Voice Window";
         elBtnConnect.className = "btn btn-primary";
         updateActivity(`Model: ${activeModelName()} | Disconnected`);
       }
@@ -2316,7 +2323,16 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     });
   };
   elBtnConnect.onclick = () => {
-    void toggleConnection();
+    if (voiceLinked) {
+      void host.serviceRequest({
+        method: "POST",
+        path: "/control",
+        body: JSON.stringify({ action: "disconnect" })
+      }).catch(() => {
+      });
+      return;
+    }
+    void openVoiceWindow();
   };
   elBtnSettings.onclick = () => {
     elSettingsDrawer.classList.toggle("open");
@@ -2400,4 +2416,6 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   });
   updateStatus("disconnected", "Disconnected");
   updateActivity(`Model: ${activeModelName()}`);
+  elConnectLabel.textContent = "Open Voice Window";
+  elVoiceStatusText.textContent = "Desktop App: Mic requires Web Voice window";
 })();

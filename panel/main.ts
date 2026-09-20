@@ -334,18 +334,21 @@ function setVoiceLinkState(linked: boolean): void {
   // audio still queued here is stale and would double up with it.
   if (linked) {
     audioPlayer?.stopPlayback();
-  }
-
-  if (!isConnected) return;
-
-  if (linked) {
+    isConnected = true;
+    updateStatus('live', 'Connected');
+    elConnectLabel.textContent = 'Disconnect Voice';
+    elBtnConnect.className = 'btn btn-danger';
     visualizer?.setMode('listening');
     elVoiceStatusText.textContent = 'Listening in the voice window';
     updateActivity('Microphone and audio live in the voice window');
   } else {
+    isConnected = false;
+    updateStatus('disconnected', 'Disconnected');
+    elConnectLabel.textContent = 'Open Voice Window';
+    elBtnConnect.className = 'btn btn-primary';
     visualizer?.setMode('idle');
-    elVoiceStatusText.textContent = 'Voice window closed';
-    updateActivity('Microphone offline');
+    elVoiceStatusText.textContent = 'Desktop App: Mic requires Web Voice window';
+    updateActivity(`Model: ${activeModelName()} | Disconnected`);
   }
 }
 
@@ -476,18 +479,20 @@ function handleServicePayload(data: any) {
     updateCostUI(data.cost, data.usage);
   }
 
-  // 4. Check connection status
+  // 4. Check connection status (only claim connected in panel if voice window is linked)
   if (typeof data.connected === 'boolean') {
-    if (data.connected && !isConnected) {
-      isConnected = true;
-      updateStatus('live', 'Connected');
-      elConnectLabel.textContent = 'Disconnect';
-      elBtnConnect.className = 'btn btn-danger';
-      updateActivity(`Model: ${activeModelName()} | Connected`);
+    if (data.connected && voiceLinked) {
+      if (!isConnected) {
+        isConnected = true;
+        updateStatus('live', 'Connected');
+        elConnectLabel.textContent = 'Disconnect Voice';
+        elBtnConnect.className = 'btn btn-danger';
+        updateActivity(`Model: ${activeModelName()} | Connected`);
+      }
     } else if (!data.connected && isConnected) {
       isConnected = false;
       updateStatus('disconnected', 'Disconnected');
-      elConnectLabel.textContent = 'Connect';
+      elConnectLabel.textContent = 'Open Voice Window';
       elBtnConnect.className = 'btn btn-primary';
       updateActivity(`Model: ${activeModelName()} | Disconnected`);
     }
@@ -854,7 +859,12 @@ async function saveSettings() {
   }
 }
 
-async function toggleConnection() {
+/**
+ * Preserved for future in-app microphone support when the OpenChamber SDK
+ * enables getUserMedia/microphone capture directly inside desktop app frames.
+ * Currently dormant because in-app mic input is not supported in the desktop app.
+ */
+export async function toggleConnection() {
   if (isConnected) {
     // 1. Instant local shutdown and state update (zero lag)
     isConnected = false;
@@ -1090,7 +1100,15 @@ elBtnMute.onclick = () => {
 };
 
 elBtnConnect.onclick = () => {
-  void toggleConnection();
+  if (voiceLinked) {
+    void host.serviceRequest({
+      method: 'POST',
+      path: '/control',
+      body: JSON.stringify({ action: 'disconnect' }),
+    }).catch(() => {});
+    return;
+  }
+  void openVoiceWindow();
 };
 
 elBtnSettings.onclick = () => {
@@ -1187,3 +1205,5 @@ host.onSettings((settings) => {
 
 updateStatus('disconnected', 'Disconnected');
 updateActivity(`Model: ${activeModelName()}`);
+elConnectLabel.textContent = 'Open Voice Window';
+elVoiceStatusText.textContent = 'Desktop App: Mic requires Web Voice window';

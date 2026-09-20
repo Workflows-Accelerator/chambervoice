@@ -4342,13 +4342,6 @@ var ChamberVoiceServer = class {
       }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
-    } else if (this.geminiSession && !this.geminiSession.getConnected()) {
-      this.geminiSession.sendProactivePrompt(alertText);
-      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
-      if (apiKey) {
-        this.geminiSession.updateOptions({ apiKey });
-      }
-      this.geminiSession.connect();
     }
     this.liveServer?.broadcast({ type: "sessionAlert", sessionId, activity, alertText });
     this.broadcastWs({ type: "sessionAlert", sessionId, activity, alertText });
@@ -4956,6 +4949,14 @@ var ChamberVoiceServer = class {
         return;
       }
       if (action === "connect") {
+        const allowInApp = payload?.forceInApp === true;
+        if (!allowInApp && !this.liveServer?.isLinked()) {
+          this.sendJson(res, 400, {
+            error: "In-app microphone is not supported in the OpenChamber desktop app. Please open the Web Voice window.",
+            reason: "mic-unsupported-in-app"
+          });
+          return;
+        }
         const apiKey = payload?.apiKey || this.config.geminiApiKey || resolveGeminiApiKey();
         if (!apiKey) {
           this.sendJson(res, 400, { error: "No Gemini API key available." });

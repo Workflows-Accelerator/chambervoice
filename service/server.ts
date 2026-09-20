@@ -549,6 +549,9 @@ export class ChamberVoiceServer {
     // window is in standby the alert is held instead: the broadcast above has
     // already told the window to wake, and it sends 'wake' once its chime has
     // played, at which point setClientStandby flushes what is queued here.
+    // If no voice call is active, we must NEVER auto-start a Gemini session:
+    // the in-app panel lacks microphone access, so auto-connecting without an
+    // active voice window starts unwanted one-way speech against user quota.
     if (this.clientStandby) {
       this.pendingStandbyAlerts.push(alertText);
       // A long standby must not grow without bound; the oldest alerts are the
@@ -566,13 +569,6 @@ export class ChamberVoiceServer {
       }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
-    } else if (this.geminiSession && !this.geminiSession.getConnected()) {
-      this.geminiSession.sendProactivePrompt(alertText);
-      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
-      if (apiKey) {
-        this.geminiSession.updateOptions({ apiKey });
-      }
-      this.geminiSession.connect();
     }
 
     // 3. Broadcast session alert event
@@ -1302,6 +1298,19 @@ export class ChamberVoiceServer {
       }
 
       if (action === 'connect') {
+        // In-app microphone input is not supported in the OpenChamber desktop app.
+        // Voice sessions must be opened in the web voice window where mic capture works.
+        // Code is preserved for future in-app OpenChamber SDK mic support (via forceInApp: true),
+        // but starting blind audio output in the desktop app without a voice window is prohibited.
+        const allowInApp = payload?.forceInApp === true;
+        if (!allowInApp && !this.liveServer?.isLinked()) {
+          this.sendJson(res, 400, {
+            error: 'In-app microphone is not supported in the OpenChamber desktop app. Please open the Web Voice window.',
+            reason: 'mic-unsupported-in-app',
+          });
+          return;
+        }
+
         const apiKey = payload?.apiKey || this.config.geminiApiKey || resolveGeminiApiKey();
         if (!apiKey) {
           this.sendJson(res, 400, { error: 'No Gemini API key available.' });

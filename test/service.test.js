@@ -383,4 +383,60 @@ describe('ChamberVoice Companion Service', () => {
       server.geminiSession.getConnected = origConnected;
     }
   });
+
+  test('session_snapshot does not automatically dial Gemini Live when no voice call is active', async () => {
+    let connectCalled = false;
+    const origConnect = server.geminiSession.connect;
+    const origConnected = server.geminiSession.getConnected;
+    server.geminiSession.connect = () => { connectCalled = true; };
+    server.geminiSession.getConnected = () => false;
+
+    try {
+      // 1. Initial snapshot: session is busy
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_inactive_test', title: 'Background Job', activity: 'busy', worktree: 'feat-bg' }],
+          },
+        }),
+      });
+
+      // 2. Transition to waiting-question
+      await fetch(`http://127.0.0.1:${testPort}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'session_snapshot',
+          payload: {
+            sessions: [{ id: 'ses_inactive_test', title: 'Background Job', activity: 'waiting-question', worktree: 'feat-bg' }],
+          },
+        }),
+      });
+
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(connectCalled, false, 'Must not dial Gemini Live when voice call is not started');
+    } finally {
+      server.geminiSession.connect = origConnect;
+      server.geminiSession.getConnected = origConnected;
+    }
+  });
+
+  test('POST /control action: connect rejects in-app desktop start when no live window is linked', async () => {
+    const res = await fetch(`http://127.0.0.1:${testPort}/control`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'connect',
+        payload: { model: 'models/gemini-3.8-live' },
+      }),
+    });
+
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.reason, 'mic-unsupported-in-app');
+    assert.match(body.error, /In-app microphone is not supported in the OpenChamber desktop app/);
+  });
 });
