@@ -1165,6 +1165,10 @@ function formatDuration(ms) {
 function renderSessions(list) {
   sessionList.innerHTML = "";
   sessionCount.textContent = String(list.length);
+  const tabCount1 = findOptional("tabSessionCount");
+  if (tabCount1) tabCount1.textContent = String(list.length);
+  const tabCount2 = findOptional("tabSessionCountTasks");
+  if (tabCount2) tabCount2.textContent = String(list.length);
   var needing = 0;
   for (var n = 0; n < list.length; n++) {
     var a = list[n].activity;
@@ -1203,22 +1207,49 @@ function renderSessions(list) {
     sessionList.appendChild(item);
   }
 }
+function isDesktopLayout() {
+  return typeof window !== "undefined" && Boolean(window.matchMedia && window.matchMedia("(min-width: 900px) and (min-height: 560px)").matches);
+}
+function showSessionsTab() {
+  document.body.classList.remove("show-tasks-tab");
+  if (linkTaskboard) linkTaskboard.classList.remove("active");
+  if (!isDesktopLayout()) {
+    openSheet();
+  }
+}
+function showTasksTab() {
+  document.body.classList.add("show-tasks-tab");
+  if (linkTaskboard) linkTaskboard.classList.add("active");
+  loadTasks();
+  if (!isDesktopLayout()) {
+    openTaskSheet();
+  }
+}
 function openSheet() {
-  closeTaskSheet();
   closeCostSheet();
+  if (isDesktopLayout()) {
+    showSessionsTab();
+    return;
+  }
+  closeTaskSheet();
   sheet.style.height = "";
   sheet.classList.add("open");
   scrim.classList.add("open");
 }
 function closeSheet() {
   sheet.classList.remove("open");
+  if (isDesktopLayout()) return;
   if ((!taskSheet || !taskSheet.classList.contains("open")) && (!costSheet || !costSheet.classList.contains("open"))) {
     scrim.classList.remove("open");
   }
 }
 function openTaskSheet() {
-  closeSheet();
   closeCostSheet();
+  if (isDesktopLayout()) {
+    showTasksTab();
+    return;
+  }
+  closeSheet();
   if (taskSheet) {
     taskSheet.style.height = "";
     taskSheet.classList.add("open");
@@ -1228,6 +1259,10 @@ function openTaskSheet() {
 }
 function closeTaskSheet() {
   if (taskSheet) taskSheet.classList.remove("open");
+  if (isDesktopLayout()) {
+    showSessionsTab();
+    return;
+  }
   if ((!sheet || !sheet.classList.contains("open")) && (!costSheet || !costSheet.classList.contains("open"))) {
     scrim.classList.remove("open");
   }
@@ -1243,6 +1278,10 @@ function openCostSheet() {
 }
 function closeCostSheet() {
   if (costSheet) costSheet.classList.remove("open");
+  if (isDesktopLayout()) {
+    scrim.classList.remove("open");
+    return;
+  }
   if ((!sheet || !sheet.classList.contains("open")) && (!taskSheet || !taskSheet.classList.contains("open"))) {
     scrim.classList.remove("open");
   }
@@ -1251,6 +1290,14 @@ mustFind("sheetOpen").addEventListener("click", openSheet);
 mustFind("sheetClose").addEventListener("click", closeSheet);
 if (taskSheetClose) taskSheetClose.addEventListener("click", closeTaskSheet);
 if (costSheetClose) costSheetClose.addEventListener("click", closeCostSheet);
+var tabSessions = findOptional("tabSessions");
+var tabTasks = findOptional("tabTasks");
+var tabSessionsFromTasks = findOptional("tabSessionsFromTasks");
+var tabTasksFromTasks = findOptional("tabTasksFromTasks");
+if (tabSessions) tabSessions.addEventListener("click", () => showSessionsTab());
+if (tabTasks) tabTasks.addEventListener("click", () => showTasksTab());
+if (tabSessionsFromTasks) tabSessionsFromTasks.addEventListener("click", () => showSessionsTab());
+if (tabTasksFromTasks) tabTasksFromTasks.addEventListener("click", () => showTasksTab());
 if (btnCostDetails) {
   btnCostDetails.addEventListener("click", function(e) {
     e.preventDefault();
@@ -1260,10 +1307,18 @@ if (btnCostDetails) {
 if (linkTaskboard) {
   linkTaskboard.addEventListener("click", function(e) {
     e.preventDefault();
-    openTaskSheet();
+    if (isDesktopLayout() && document.body.classList.contains("show-tasks-tab")) {
+      showSessionsTab();
+    } else {
+      openTaskSheet();
+    }
   });
 }
 scrim.addEventListener("click", function() {
+  if (isDesktopLayout()) {
+    closeCostSheet();
+    return;
+  }
   closeSheet();
   closeTaskSheet();
   closeCostSheet();
@@ -1271,7 +1326,9 @@ scrim.addEventListener("click", function() {
 window.addEventListener("keydown", function(e) {
   if (e.key === "Escape") {
     closeCostSheet();
-    closeTaskSheet();
+    if (!isDesktopLayout()) {
+      closeTaskSheet();
+    }
   }
 });
 var SHEET_SNAPS = ["35dvh", "75dvh", "95dvh"];
@@ -1286,6 +1343,7 @@ function attachSheetDrag(el) {
   var velocity = 0;
   var dragging = false;
   function onStart(e) {
+    if (isDesktopLayout()) return;
     if (!el.classList.contains("open")) return;
     if (e.target instanceof Element && e.target.closest("button")) return;
     var t = "touches" in e ? e.touches[0] : null;
@@ -1341,6 +1399,7 @@ function attachSheetDrag(el) {
     el.style.height = snap;
   }
   function onDoubleTap(e) {
+    if (isDesktopLayout()) return;
     if (e.target instanceof Element && e.target.closest("button")) return;
     var vh = window.innerHeight / 100;
     var current = el.getBoundingClientRect().height / vh;
@@ -1424,6 +1483,11 @@ function renderTasks(tasks, repo) {
   if (titleEl) {
     titleEl.textContent = repo ? "Tasks (" + repo + ")" : "Task Board";
   }
+  const countStr = String(tasks ? tasks.length : 0);
+  const tabTask1 = findOptional("tabTaskCount");
+  if (tabTask1) tabTask1.textContent = countStr;
+  const tabTask2 = findOptional("tabTaskCountTasks");
+  if (tabTask2) tabTask2.textContent = countStr;
   if (!tasks || !tasks.length) {
     var empty = document.createElement("div");
     empty.className = "empty";

@@ -159,6 +159,11 @@ body {
   color: var(--txt);
   border-color: var(--prim);
 }
+.subbar-btn.active {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: var(--prim);
+  color: var(--prim);
+}
 .subbar-btn.btn-close {
   background: none;
   border-color: var(--border-subtle);
@@ -908,6 +913,14 @@ body.has-captions .stage-hero {
   padding: 8px 4px; cursor: pointer;
 }
 
+/* Mobile-first: tabs are hidden, mobile title is shown */
+.sidebar-tabs {
+  display: none;
+}
+.mobile-only {
+  display: block;
+}
+
 .session-list, .task-list {
   /* min-height:0 is what lets the list scroll inside the sheet: a flex
      child defaults to min-height:auto and grows the sheet instead. */
@@ -1037,42 +1050,112 @@ body.has-captions .stage-hero {
 @media (min-width: 900px) and (min-height: 560px) {
   body { flex-direction: row; }
   .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #sheet {
-    display: flex;
+  .sheet-handle { display: none !important; }
+
+  #sheet, #taskSheet {
     position: static;
-    width: 330px;
+    width: 340px;
     max-height: none;
     border-radius: 0;
     border-top: none;
     border-left: 1px solid var(--border);
     height: 100%;
     animation: none;
+    box-shadow: none;
+    flex-direction: column;
+    padding-bottom: 0;
+    transform: none;
+    transition: none;
+    z-index: 10;
   }
-  #sheet .sheet-grip { display: none; }
-  #sheet .sheet-close { display: none; }
-  #sheet .sheet-handle { display: none; }
 
-  #taskSheet {
-    position: fixed;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    width: min(440px, 90vw);
-    height: 100% !important;
-    max-height: none;
-    border-radius: 0;
-    border-left: 1px solid var(--border-col);
-    transform: translateX(100%);
-    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-    z-index: 100;
+  #sheet {
     display: flex;
   }
-  #taskSheet.open {
-    transform: translateX(0);
+
+  #taskSheet {
+    display: none;
   }
-  #taskSheet.open ~ .scrim {
-    display: block;
-    z-index: 90;
+
+  body.show-tasks-tab #sheet {
+    display: none !important;
+  }
+
+  body.show-tasks-tab #taskSheet {
+    display: flex !important;
+  }
+
+  #sheet .sheet-grip,
+  #taskSheet .sheet-grip {
+    display: none !important;
+  }
+
+  #sheet .sheet-close,
+  #taskSheet .sheet-close {
+    display: none !important;
+  }
+
+  .mobile-only {
+    display: none !important;
+  }
+
+  /* Desktop persistent sidebar tabs */
+  .sidebar-tabs {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surf-muted);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--rad);
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .sidebar-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: calc(var(--rad) - 2px);
+    border: none;
+    background: none;
+    color: var(--txt-muted);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 140ms ease;
+    user-select: none;
+  }
+
+  .sidebar-tab:hover {
+    color: var(--txt);
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .sidebar-tab.active {
+    background: var(--surf);
+    color: var(--txt);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  }
+
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--mono);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--txt-muted);
+  }
+
+  .sidebar-tab.active .tab-count {
+    background: rgba(59, 130, 246, 0.16);
+    color: var(--prim);
   }
 
   /* Desktop Cost & Telemetry Dialog: centered floating glass modal */
@@ -1173,7 +1256,7 @@ body.has-captions .stage-hero {
   .sheet { transition: none; }
 }
 
-.transcript-box::-webkit-scrollbar, .session-list::-webkit-scrollbar, .captions::-webkit-scrollbar { width: 6px; }
-.transcript-box::-webkit-scrollbar-thumb, .session-list::-webkit-scrollbar-thumb, .captions::-webkit-scrollbar-thumb {
+.transcript-box::-webkit-scrollbar, .session-list::-webkit-scrollbar, .task-list::-webkit-scrollbar, .captions::-webkit-scrollbar { width: 6px; }
+.transcript-box::-webkit-scrollbar-thumb, .session-list::-webkit-scrollbar-thumb, .task-list::-webkit-scrollbar-thumb, .captions::-webkit-scrollbar-thumb {
   background: var(--border); border-radius: 3px;
 }

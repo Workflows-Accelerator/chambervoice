@@ -163,7 +163,17 @@
 <aside class="sheet" id="sheet">
   <div class="sheet-grip"></div>
   <div class="sheet-head">
-    <span class="sheet-title">Active sessions</span>
+    <div class="sidebar-tabs" role="tablist">
+      <button class="sidebar-tab active" id="tabSessions" type="button" role="tab" aria-selected="true">
+        <span>Sessions</span>
+        <span class="tab-count" id="tabSessionCount">0</span>
+      </button>
+      <button class="sidebar-tab" id="tabTasks" type="button" role="tab" aria-selected="false">
+        <span>Tasks</span>
+        <span class="tab-count" id="tabTaskCount">0</span>
+      </button>
+    </div>
+    <span class="sheet-title mobile-only">Active sessions</span>
     <button class="sheet-close" id="sheetClose" type="button">Done</button>
   </div>
   <div class="session-list" id="sessionList">
@@ -174,7 +184,17 @@
 <aside class="sheet" id="taskSheet">
   <div class="sheet-grip"></div>
   <div class="sheet-head">
-    <span class="sheet-title" id="taskSheetTitle">Task Board</span>
+    <div class="sidebar-tabs" role="tablist">
+      <button class="sidebar-tab" id="tabSessionsFromTasks" type="button" role="tab" aria-selected="false">
+        <span>Sessions</span>
+        <span class="tab-count" id="tabSessionCountTasks">0</span>
+      </button>
+      <button class="sidebar-tab active" id="tabTasksFromTasks" type="button" role="tab" aria-selected="true">
+        <span>Tasks</span>
+        <span class="tab-count" id="tabTaskCountTasks">0</span>
+      </button>
+    </div>
+    <span class="sheet-title mobile-only" id="taskSheetTitle">Task Board</span>
     <button class="sheet-close" id="taskSheetClose" type="button">Done</button>
   </div>
   <div class="task-list" id="taskList">

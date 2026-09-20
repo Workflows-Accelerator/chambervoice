@@ -201,4 +201,18 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
       'must not treat requested disconnect as error'
     );
   });
+
+  test('renderLivePage integrates tabbed desktop sidebar for Sessions and Tasks without mobile bottom-sheet leak', () => {
+    const html = liveSurface();
+    assert.ok(html.includes('class="sidebar-tabs"'), 'HTML must declare sidebar-tabs container');
+    assert.ok(html.includes('id="tabSessions"'), 'must declare Sessions tab button');
+    assert.ok(html.includes('id="tabTasks"'), 'must declare Tasks tab button');
+    assert.ok(html.includes('show-tasks-tab'), 'must support switching to tasks tab on desktop');
+    assert.ok(html.includes('function showSessionsTab'), 'must define showSessionsTab function');
+    assert.ok(html.includes('function showTasksTab'), 'must define showTasksTab function');
+    assert.match(html, /\.sheet-handle\s*\{[^}]*display:\s*none\s*!important/, 'must hide mobile sheet handle on desktop');
+    assert.match(html, /#sheet\s*\.\s*sheet-grip,\s*#taskSheet\s*\.\s*sheet-grip\s*\{[^}]*display:\s*none\s*!important/, 'must hide mobile sheet grip on desktop');
+    assert.match(html, /#sheet\s*\.\s*sheet-close,\s*#taskSheet\s*\.\s*sheet-close\s*\{[^}]*display:\s*none\s*!important/, 'must hide mobile close button on desktop');
+    assert.ok(html.includes('.task-list::-webkit-scrollbar'), 'task list must have styled desktop scrollbar');
+  });
 });
