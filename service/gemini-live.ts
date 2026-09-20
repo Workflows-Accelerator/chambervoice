@@ -45,6 +45,7 @@ export class GeminiLiveSession extends EventEmitter {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private shouldReconnect = true;
   private costTracker: LiveCostTracker;
+  private setupSent = false;
 
   constructor(options: GeminiLiveOptions) {
     super();
@@ -86,8 +87,8 @@ export class GeminiLiveSession extends EventEmitter {
     this.ws.on('open', () => {
       this.isConnecting = false;
       this.isConnected = true;
-      this.emit('connected');
       this.sendSetupMessage();
+      this.emit('connected');
 
       this.pingTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -110,7 +111,7 @@ export class GeminiLiveSession extends EventEmitter {
       const reasonStr = reason ? reason.toString('utf8') : 'Unknown';
       this.cleanup();
       this.emit('disconnected', { code, reason: reasonStr });
-      if (this.shouldReconnect && code !== 1008 && code !== 1007 && code !== 1000) {
+      if (this.shouldReconnect && code !== 1008 && code !== 1000) {
         this.scheduleReconnect();
       }
     });
@@ -135,6 +136,7 @@ export class GeminiLiveSession extends EventEmitter {
   private cleanup(): void {
     this.isConnected = false;
     this.isConnecting = false;
+    this.setupSent = false;
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -157,6 +159,7 @@ export class GeminiLiveSession extends EventEmitter {
 
   private sendSetupMessage(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.setupSent = true;
 
     const modelName = normalizeGeminiModel(this.options.model || 'models/gemini-3.8-live');
     const voiceName = this.options.voice || 'Puck';
@@ -212,7 +215,7 @@ export class GeminiLiveSession extends EventEmitter {
   }
 
   public sendRealtimeAudio(base64Pcm16k: string): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
 
     // Gemini Live v1beta expects realtimeInput with { audio: { data, mimeType } }
     const payload = {
@@ -229,7 +232,7 @@ export class GeminiLiveSession extends EventEmitter {
   }
 
   public sendToolResponse(callId: string, output: Record<string, any>): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
 
     const payload = {
       toolResponse: {
@@ -249,7 +252,7 @@ export class GeminiLiveSession extends EventEmitter {
   }
 
   public sendProactivePrompt(alertText: string): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
 
     const payload = {
       clientContent: {

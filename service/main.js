@@ -880,6 +880,7 @@ var GeminiLiveSession = class extends EventEmitter {
   reconnectTimer = null;
   shouldReconnect = true;
   costTracker;
+  setupSent = false;
   constructor(options) {
     super();
     this.options = options;
@@ -913,8 +914,8 @@ var GeminiLiveSession = class extends EventEmitter {
     this.ws.on("open", () => {
       this.isConnecting = false;
       this.isConnected = true;
-      this.emit("connected");
       this.sendSetupMessage();
+      this.emit("connected");
       this.pingTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.ping();
@@ -934,7 +935,7 @@ var GeminiLiveSession = class extends EventEmitter {
       const reasonStr = reason ? reason.toString("utf8") : "Unknown";
       this.cleanup();
       this.emit("disconnected", { code, reason: reasonStr });
-      if (this.shouldReconnect && code !== 1008 && code !== 1007 && code !== 1e3) {
+      if (this.shouldReconnect && code !== 1008 && code !== 1e3) {
         this.scheduleReconnect();
       }
     });
@@ -957,6 +958,7 @@ var GeminiLiveSession = class extends EventEmitter {
   cleanup() {
     this.isConnected = false;
     this.isConnecting = false;
+    this.setupSent = false;
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -977,6 +979,7 @@ var GeminiLiveSession = class extends EventEmitter {
   }
   sendSetupMessage() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.setupSent = true;
     const modelName = normalizeGeminiModel(this.options.model || "models/gemini-3.8-live");
     const voiceName = this.options.voice || "Puck";
     const systemPrompt = buildLiveSystemPrompt({
@@ -1024,7 +1027,7 @@ var GeminiLiveSession = class extends EventEmitter {
     this.ws.send(JSON.stringify(setupPayload));
   }
   sendRealtimeAudio(base64Pcm16k) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
     const payload = {
       realtimeInput: {
         audio: {
@@ -1037,7 +1040,7 @@ var GeminiLiveSession = class extends EventEmitter {
     return true;
   }
   sendToolResponse(callId, output) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
     const payload = {
       toolResponse: {
         functionResponses: [
@@ -1054,7 +1057,7 @@ var GeminiLiveSession = class extends EventEmitter {
     return true;
   }
   sendProactivePrompt(alertText) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
     const payload = {
       clientContent: {
         turns: [
@@ -4906,6 +4909,14 @@ var ChamberVoiceServer = class {
       rosterSize: this.latestSessions.length,
       pendingTools: this.pendingToolCalls.length
     });
+    if (linked && this.geminiSession && !this.geminiSession.getConnected()) {
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.config.geminiApiKey = apiKey;
+        this.geminiSession.updateOptions({ apiKey });
+      }
+      this.geminiSession.connect();
+    }
     this.pendingTranscripts.push({
       role: "model",
       text: linked ? "[Notice] Voice window connected. Microphone is live." : "[Notice] Voice window disconnected. Microphone stopped.",

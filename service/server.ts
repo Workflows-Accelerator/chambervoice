@@ -275,6 +275,14 @@ export class ChamberVoiceServer {
       rosterSize: this.latestSessions.length,
       pendingTools: this.pendingToolCalls.length,
     });
+    if (linked && this.geminiSession && !this.geminiSession.getConnected()) {
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.config.geminiApiKey = apiKey;
+        this.geminiSession.updateOptions({ apiKey });
+      }
+      this.geminiSession.connect();
+    }
     this.pendingTranscripts.push({
       role: 'model',
       text: linked

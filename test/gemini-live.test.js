@@ -129,6 +129,40 @@ describe('Gemini Live Protocol & Framing', () => {
     session.disconnect();
   });
 
+  test('Setup message is sent before connected event so buffered audio cannot precede setup', async () => {
+    const receivedFrames = [];
+    const customPort = 33998;
+    const customServer = new WebSocketServer({ port: customPort });
+    customServer.on('connection', (ws) => {
+      ws.on('message', (raw) => {
+        receivedFrames.push(JSON.parse(raw.toString()));
+      });
+    });
+
+    const session = new GeminiLiveSession({
+      apiKey: 'test-key-mock',
+      apiHost: `127.0.0.1:${customPort}`,
+    });
+
+    session.on('connected', () => {
+      session.sendRealtimeAudio('immediate-chunk');
+    });
+
+    session.connect();
+
+    for (let i = 0; i < 20; i++) {
+      if (receivedFrames.length >= 2) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.ok(receivedFrames.length >= 2);
+    assert.ok(receivedFrames[0].setup, 'First frame MUST be setup message');
+    assert.ok(receivedFrames[1].realtimeInput, 'Second frame can be realtime audio');
+
+    session.disconnect();
+    await new Promise((r) => customServer.close(r));
+  });
+
   test('sendToolResponse formats toolResponse payload correctly', async () => {
     const session = new GeminiLiveSession({
       apiKey: 'test-key-mock',
