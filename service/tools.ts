@@ -66,7 +66,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   },
   {
     name: 'openchamber',
-    description: 'Control OpenChamber projects and sessions on the user\'s behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages.',
+    description: 'Control OpenChamber projects and sessions on the user\'s behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer.',
     parameters: {
       type: 'object',
       properties: {
@@ -80,6 +80,8 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
             'session.send',
             'session.status',
             'session.messages',
+            'session.question',
+            'session.answer',
           ],
         },
         parameters: {
@@ -96,10 +98,50 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
             text: { type: 'string', description: 'Message text to send' },
             agent: { type: 'string', description: 'Agent name (defaults to build)' },
             model: { type: 'string', description: 'Model identifier' },
+            requestId: { type: 'string', description: 'Pending question request ID, when known' },
+            answer: { type: 'string', description: 'The user\'s spoken answer for a pending question' },
           },
         },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'get_pending_question',
+    description:
+      'Reads the question an agent session is blocked on, including every choice and its description. Call this whenever a session is waiting-question before telling the user to open OpenChamber.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'The session that is waiting for an answer',
+        },
+      },
+      required: ['session_id'],
+    },
+  },
+  {
+    name: 'answer_session_question',
+    description:
+      'Submits the user\'s chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. Read the question and its options aloud and get the user\'s decision before calling this.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'The session that is waiting for an answer',
+        },
+        answer: {
+          type: 'string',
+          description: 'The user\'s chosen option label, or their own answer when the question allows one',
+        },
+        request_id: {
+          type: 'string',
+          description: 'Optional pending question request ID from get_pending_question; looked up automatically when omitted',
+        },
+      },
+      required: ['session_id', 'answer'],
     },
   },
   {

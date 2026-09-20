@@ -327,6 +327,30 @@ export class ToolExecutor {
             };
           }
 
+          case 'session.question': {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.question' }, delegated: false };
+            const targetDir = params.directory || directory!;
+            const found = await this.getPendingQuestionResult(sessionId, targetDir);
+            if (!found) {
+              return {
+                result: { action, ok: true, sessionId, question: null, message: 'No question is pending for this session.' },
+                delegated: false,
+              };
+            }
+            return { result: { action, ok: true, sessionId, question: found }, delegated: false };
+          }
+
+          case 'session.answer': {
+            const sessionId = params.sessionId;
+            const answer = params.answer ?? params.text;
+            if (!sessionId) return { result: { error: 'sessionId is required for session.answer' }, delegated: false };
+            if (!answer) return { result: { error: 'An answer is required for session.answer' }, delegated: false };
+            const targetDir = params.directory || directory!;
+            const resolved = await this.answerPendingQuestion(sessionId, answer, targetDir, params.requestId);
+            return { result: { action, ...resolved }, delegated: false };
+          }
+
           default:
             return { result: { error: `Unsupported openchamber action: ${action}` }, delegated: false };
         }
@@ -380,11 +404,17 @@ export class ToolExecutor {
           .catch(() => []);
         const last = messages[messages.length - 1];
 
+        // A blocked session is defined by the question it is blocked on, so
+        // the details carry it directly. Without this the supervisor would see
+        // "waiting-question" and still have to send the user to a desktop.
+        const pendingQuestion = await this.getPendingQuestionResult(sessionId, directory!);
+
         return {
           result: {
             ...rosterEntryForTool(entry),
             messageCount: messages.length,
             lastMessage: last ? { role: last.role, text: last.text } : null,
+            ...(pendingQuestion ? { pendingQuestion } : {}),
           },
           delegated: false,
         };
@@ -422,6 +452,36 @@ export class ToolExecutor {
           result: { status: 'sent', sessionId, message: 'Message delivered to the agent.' },
           delegated: false,
         };
+      }
+
+      case 'get_pending_question': {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
+
+        const found = await this.getPendingQuestionResult(sessionId, directory!);
+        if (!found) {
+          return {
+            result: {
+              ok: true,
+              sessionId,
+              question: null,
+              message: 'No question is pending for this session.',
+            },
+            delegated: false,
+          };
+        }
+
+        return { result: { ok: true, sessionId, ...found }, delegated: false };
+      }
+
+      case 'answer_session_question': {
+        const sessionId = args.session_id;
+        const answer = args.answer;
+        if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
+        if (!answer) return { result: { error: 'An answer is required to answer a session question.' }, delegated: false };
+
+        const resolved = await this.answerPendingQuestion(sessionId, answer, directory!, args.request_id);
+        return { result: resolved, delegated: false };
       }
 
       case 'teleport_to_session':
@@ -494,6 +554,60 @@ export class ToolExecutor {
           + 'because no OpenChamber panel is open. I can read it out or send it a message instead.',
       },
       delegated: false,
+    };
+  }
+
+  /**
+   * Helper to retrieve and format pending question details for a session.
+   */
+  private async getPendingQuestionResult(
+    sessionId: string,
+    directory?: string | null,
+  ): Promise<Record<string, any> | null> {
+    try {
+      const pending = await this.host.getPendingQuestion(sessionId, directory);
+      if (!pending) return null;
+
+      return {
+        requestId: pending.requestId,
+        sessionId: pending.sessionId,
+        questions: pending.questions,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Helper to answer a pending question for a session.
+   */
+  private async answerPendingQuestion(
+    sessionId: string,
+    answer: string,
+    directory: string,
+    explicitRequestId?: string,
+  ): Promise<Record<string, any>> {
+    let requestId = explicitRequestId;
+
+    if (!requestId) {
+      const pending = await this.host.getPendingQuestion(sessionId, directory);
+      if (!pending?.requestId) {
+        return {
+          error: `No pending question found for session ${sessionId} to answer.`,
+        };
+      }
+      requestId = pending.requestId;
+    }
+
+    await this.host.replyQuestion(requestId, [[String(answer)]], directory);
+
+    return {
+      ok: true,
+      status: 'answered',
+      sessionId,
+      requestId,
+      answer,
+      message: `Answer submitted to session ${sessionId}. The agent is continuing.`,
     };
   }
 }

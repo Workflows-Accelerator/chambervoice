@@ -126,6 +126,9 @@ export {
   HostClientError,
   resolveHostPassword,
   resolveHostOrigin,
+  QuestionOption,
+  QuestionInfo,
+  PendingQuestionRequest,
 } from './host-client.js';
 export {
   buildRoster,

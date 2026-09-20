@@ -54,6 +54,16 @@ const makeHost = (overrides = {}) => {
       ...overrides.createdSession,
     };
   };
+  host.getPendingQuestion = async (sessionId, directory) => {
+    calls.push({ method: 'getPendingQuestion', sessionId, directory });
+    if (overrides.getPendingQuestionThrows) throw new Error('pending question lookup failed');
+    return overrides.pendingQuestion !== undefined ? overrides.pendingQuestion : null;
+  };
+  host.replyQuestion = async (requestId, answers) => {
+    calls.push({ method: 'replyQuestion', requestId, answers });
+    if (overrides.replyQuestionThrows) throw new Error('replying to question failed');
+    return { ok: true };
+  };
 
   host.calls = calls;
   return host;
@@ -337,6 +347,165 @@ describe('Tool executor', () => {
     });
   });
 
+  describe('Question inspection and answering', () => {
+    const sampleQuestion = {
+      requestId: 'que_test_1',
+      sessionId: 'ses_1',
+      questions: [
+        {
+          header: 'Auth Provider',
+          question: 'Which authentication provider should we configure?',
+          options: [
+            { label: 'GitHub OAuth (Recommended)', description: 'Use GitHub OAuth app' },
+            { label: 'Email/Password', description: 'Local user database' },
+          ],
+          multiple: false,
+        },
+      ],
+    };
+
+    test('get_pending_question retrieves pending question for a session', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_pending_question', { session_id: 'ses_1' }, ctx(), 'c-q1');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.sessionId, 'ses_1');
+      assert.equal(outcome.result.requestId, 'que_test_1');
+      assert.equal(outcome.result.questions.length, 1);
+      assert.equal(outcome.result.questions[0].header, 'Auth Provider');
+    });
+
+    test('get_session_details includes pendingQuestion when session has pending question', async () => {
+      const host = makeHost({
+        sessions: [session('ses_1', { title: 'Auth Setup' })],
+        activity: { ses_1: 'waiting-question' },
+        pendingQuestion: sampleQuestion,
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_session_details', { session_id: 'ses_1' }, ctx(), 'c-q2');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.id, 'ses_1');
+      assert.ok(outcome.result.pendingQuestion);
+      assert.equal(outcome.result.pendingQuestion.requestId, 'que_test_1');
+      assert.equal(outcome.result.pendingQuestion.questions[0].header, 'Auth Provider');
+    });
+
+    test('answer_session_question submits answer to pending question using auto-detected requestId', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1', answer: 'GitHub OAuth (Recommended)' },
+        ctx(),
+        'c-q3',
+      );
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.status, 'answered');
+      assert.equal(outcome.result.requestId, 'que_test_1');
+
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.ok(replyCall);
+      assert.equal(replyCall.requestId, 'que_test_1');
+      assert.deepEqual(replyCall.answers, [['GitHub OAuth (Recommended)']]);
+    });
+
+    test('answer_session_question accepts explicit request_id', async () => {
+      const host = makeHost();
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1', request_id: 'que_custom_9', answer: 'Yes' },
+        ctx(),
+        'c-q4',
+      );
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.requestId, 'que_custom_9');
+
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.ok(replyCall);
+      assert.equal(replyCall.requestId, 'que_custom_9');
+    });
+
+    test('answer_session_question reports error when no pending question exists', async () => {
+      const host = makeHost({ pendingQuestion: null });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1', answer: 'Option A' },
+        ctx(),
+        'c-q5',
+      );
+
+      assert.equal(outcome.delegated, false);
+      assert.match(outcome.result.error, /No pending question found/);
+    });
+
+    test('answer_session_question reports error when answer is missing', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_1' },
+        ctx(),
+        'c-q6',
+      );
+
+      assert.equal(outcome.delegated, false);
+      assert.match(outcome.result.error, /answer is required/);
+    });
+
+    test('openchamber tool supports session.question action', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('openchamber', {
+        action: 'session.question',
+        parameters: { sessionId: 'ses_1' },
+      }, ctx(), 'c-q7');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.action, 'session.question');
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.question.requestId, 'que_test_1');
+    });
+
+    test('openchamber tool supports session.answer action', async () => {
+      const host = makeHost({ pendingQuestion: sampleQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('openchamber', {
+        action: 'session.answer',
+        parameters: {
+          sessionId: 'ses_1',
+          answer: 'Email/Password',
+        },
+      }, ctx(), 'c-q8');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.action, 'session.answer');
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.status, 'answered');
+
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.ok(replyCall);
+      assert.equal(replyCall.requestId, 'que_test_1');
+      assert.deepEqual(replyCall.answers, [['Email/Password']]);
+    });
+  });
+
   describe('guard rails', () => {
     test('an unknown tool name returns an error result', async () => {
       const executor = new ToolExecutor(makeHost());
@@ -362,7 +531,7 @@ describe('Tool executor', () => {
     test('a missing session id is reported for every tool that needs one', async () => {
       const executor = new ToolExecutor(makeHost({ sessions: [session('a')] }));
 
-      for (const name of ['get_session_details', 'read_session_messages', 'teleport_to_session']) {
+      for (const name of ['get_session_details', 'read_session_messages', 'teleport_to_session', 'get_pending_question', 'answer_session_question']) {
         const outcome = await executor.execute(name, {}, ctx(), 'c1');
         assert.match(outcome.result.error, /session id is required/, `${name} must require an id`);
       }

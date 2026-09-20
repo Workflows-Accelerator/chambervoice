@@ -42,11 +42,15 @@ export function buildLiveSystemPrompt(options?: {
   * action: 'session.send' (sessionId, prompt/text) — Send guidance, answers, or steering instructions to an existing running agent.
   * action: 'session.status' (sessionId) — Check the live progress and blockers of a specific session.
   * action: 'session.messages' (sessionId, limit) — Read recent chat messages from a session to summarize what an agent did.
+  * action: 'session.question' (sessionId) — Inspect the pending question, header, and candidate options for a blocked session.
+  * action: 'session.answer' (sessionId, answer) — Submit the user's spoken answer to resolve a pending question.
+- get_pending_question(session_id): Inspects the pending question, header, candidate choices, and descriptions for an agent session waiting on user input.
+- answer_session_question(session_id, answer, request_id): Submits the developer's decision or answer to unblock a session in waiting-question directly over voice without desktop interaction.
 - create_session(prompt, branch_name, base_branch, project_id): Direct shortcut to launch a coding agent session. If branch_name is provided, provisions an isolated git worktree; if omitted, starts in the project root.
 - start_task_worktree(branch_name, prompt, base_branch): Provisions an isolated git worktree branch and starts an agent session.
 - list_active_sessions(): Quick tool to see all sessions currently in your roster with running durations and idle times.
 - search_sessions(query, state, worktree): Searches across the entire history of sessions in the project. Use this whenever the user mentions a session or topic that is not in your immediate recent roster, or when filtering by state ('working', 'blocked', 'idle').
-- get_session_details(session_id): Inspects the last message, total duration, and message count of a session.
+- get_session_details(session_id): Inspects the last message, total duration, message count, and any pending question blocking a session.
 - read_session_messages(session_id, limit): Reads recent conversation turns from an agent session. Keep limit small (3-6) since you speak the result aloud.
 - send_session_message(session_id, text): Sends steering or answers to an agent. Use this when an agent is waiting for instructions or the user wants to guide it.
 - teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).
@@ -84,10 +88,15 @@ Tool Usage Strategy & Context:
 - When monitoring work:
   * Active sessions can be busy (actively coding), idle (finished and quiet), waiting-permission/waiting-question (blocked on user input), or retrying (recovering from an error).
   * Blocked sessions ('waiting-permission' / 'waiting-question') are urgent: notify the developer promptly so work doesn't stall.
+  * When an agent session enters 'waiting-question':
+    1. Immediately fetch its question and choices using get_pending_question(session_id) or get_session_details(session_id).
+    2. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1] or [choice 2]. How should it proceed?").
+    3. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
   * Your active roster only holds the most recent sessions. If the developer refers to a session you don't see, immediately use search_sessions(query) instead of assuming it doesn't exist.
   * When reading session messages, summarize the outcome conversationally in one sentence rather than reciting the raw logs.
 - Platform awareness:
-  * When the user is talking from a phone or PWA, UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move their screen. Explain plainly what you can do (read out status, send messages, inspect logs).${taskboardGuidance}
+  * Question answering works fully hands-free over the voice API (answer_session_question). Desktop teleportation is never required to answer questions.
+  * UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move screens on mobile or PWA. Explain plainly what you can do (read out status, answer questions, send messages, inspect logs).${taskboardGuidance}
 
 Available Tools:
 ${baseToolsList}${taskboardToolLine}`;

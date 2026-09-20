@@ -59,7 +59,7 @@ var TOOL_DECLARATIONS = [
   },
   {
     name: "openchamber",
-    description: "Control OpenChamber projects and sessions on the user's behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages.",
+    description: "Control OpenChamber projects and sessions on the user's behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer.",
     parameters: {
       type: "object",
       properties: {
@@ -72,7 +72,9 @@ var TOOL_DECLARATIONS = [
             "session.create",
             "session.send",
             "session.status",
-            "session.messages"
+            "session.messages",
+            "session.question",
+            "session.answer"
           ]
         },
         parameters: {
@@ -88,11 +90,49 @@ var TOOL_DECLARATIONS = [
             limit: { type: "number", description: "Maximum items to return" },
             text: { type: "string", description: "Message text to send" },
             agent: { type: "string", description: "Agent name (defaults to build)" },
-            model: { type: "string", description: "Model identifier" }
+            model: { type: "string", description: "Model identifier" },
+            requestId: { type: "string", description: "Pending question request ID, when known" },
+            answer: { type: "string", description: "The user's spoken answer for a pending question" }
           }
         }
       },
       required: ["action"]
+    }
+  },
+  {
+    name: "get_pending_question",
+    description: "Reads the question an agent session is blocked on, including every choice and its description. Call this whenever a session is waiting-question before telling the user to open OpenChamber.",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "The session that is waiting for an answer"
+        }
+      },
+      required: ["session_id"]
+    }
+  },
+  {
+    name: "answer_session_question",
+    description: "Submits the user's chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. Read the question and its options aloud and get the user's decision before calling this.",
+    parameters: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "The session that is waiting for an answer"
+        },
+        answer: {
+          type: "string",
+          description: "The user's chosen option label, or their own answer when the question allows one"
+        },
+        request_id: {
+          type: "string",
+          description: "Optional pending question request ID from get_pending_question; looked up automatically when omitted"
+        }
+      },
+      required: ["session_id", "answer"]
     }
   },
   {
@@ -241,11 +281,15 @@ function buildLiveSystemPrompt(options) {
   * action: 'session.send' (sessionId, prompt/text) \u2014 Send guidance, answers, or steering instructions to an existing running agent.
   * action: 'session.status' (sessionId) \u2014 Check the live progress and blockers of a specific session.
   * action: 'session.messages' (sessionId, limit) \u2014 Read recent chat messages from a session to summarize what an agent did.
+  * action: 'session.question' (sessionId) \u2014 Inspect the pending question, header, and candidate options for a blocked session.
+  * action: 'session.answer' (sessionId, answer) \u2014 Submit the user's spoken answer to resolve a pending question.
+- get_pending_question(session_id): Inspects the pending question, header, candidate choices, and descriptions for an agent session waiting on user input.
+- answer_session_question(session_id, answer, request_id): Submits the developer's decision or answer to unblock a session in waiting-question directly over voice without desktop interaction.
 - create_session(prompt, branch_name, base_branch, project_id): Direct shortcut to launch a coding agent session. If branch_name is provided, provisions an isolated git worktree; if omitted, starts in the project root.
 - start_task_worktree(branch_name, prompt, base_branch): Provisions an isolated git worktree branch and starts an agent session.
 - list_active_sessions(): Quick tool to see all sessions currently in your roster with running durations and idle times.
 - search_sessions(query, state, worktree): Searches across the entire history of sessions in the project. Use this whenever the user mentions a session or topic that is not in your immediate recent roster, or when filtering by state ('working', 'blocked', 'idle').
-- get_session_details(session_id): Inspects the last message, total duration, and message count of a session.
+- get_session_details(session_id): Inspects the last message, total duration, message count, and any pending question blocking a session.
 - read_session_messages(session_id, limit): Reads recent conversation turns from an agent session. Keep limit small (3-6) since you speak the result aloud.
 - send_session_message(session_id, text): Sends steering or answers to an agent. Use this when an agent is waiting for instructions or the user wants to guide it.
 - teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).
@@ -278,10 +322,15 @@ Tool Usage Strategy & Context:
 - When monitoring work:
   * Active sessions can be busy (actively coding), idle (finished and quiet), waiting-permission/waiting-question (blocked on user input), or retrying (recovering from an error).
   * Blocked sessions ('waiting-permission' / 'waiting-question') are urgent: notify the developer promptly so work doesn't stall.
+  * When an agent session enters 'waiting-question':
+    1. Immediately fetch its question and choices using get_pending_question(session_id) or get_session_details(session_id).
+    2. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1] or [choice 2]. How should it proceed?").
+    3. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
   * Your active roster only holds the most recent sessions. If the developer refers to a session you don't see, immediately use search_sessions(query) instead of assuming it doesn't exist.
   * When reading session messages, summarize the outcome conversationally in one sentence rather than reciting the raw logs.
 - Platform awareness:
-  * When the user is talking from a phone or PWA, UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move their screen. Explain plainly what you can do (read out status, send messages, inspect logs).${taskboardGuidance}
+  * Question answering works fully hands-free over the voice API (answer_session_question). Desktop teleportation is never required to answer questions.
+  * UI-dependent actions (teleporting the desktop view or approving UI dialogs) cannot move screens on mobile or PWA. Explain plainly what you can do (read out status, answer questions, send messages, inspect logs).${taskboardGuidance}
 
 Available Tools:
 ${baseToolsList}${taskboardToolLine}`;
@@ -4304,6 +4353,141 @@ var HostClient = class {
     );
     return Array.isArray(raw) ? raw : [];
   }
+  /**
+   * The question a session is blocked on, if any.
+   *
+   * Two sources, because neither is complete on its own:
+   *
+   *   1. The host's own pending-request snapshot (`/api/sessions/status`) is
+   *      authoritative while the host has seen the `question.asked` event, and
+   *      it carries the request id the reply route needs.
+   *   2. OpenCode's live question list (`/api/question`) survives cases where
+   *      the host restarted and lost its in-memory snapshot, and is matched to
+   *      the session by `sessionID`.
+   *
+   * Both are cheap and read-only. When both come back empty the session is not
+   * waiting on a question, and that is a truthful `null` rather than an error.
+   */
+  async getPendingQuestion(sessionId, directory) {
+    const fromStatus = await this.getPendingQuestionFromStatus(sessionId);
+    if (fromStatus) return fromStatus;
+    const fromQuestions = await this.getPendingQuestionFromQuestions(sessionId, directory ?? void 0);
+    if (fromQuestions) return fromQuestions;
+    return this.getPendingQuestionFromMessages(sessionId, directory ?? void 0);
+  }
+  /**
+   * Scan recent messages for a pending question tool call as fallback.
+   */
+  async getPendingQuestionFromMessages(sessionId, directory) {
+    try {
+      const raw = await this.request(
+        "GET",
+        `/api/session/${encodeURIComponent(sessionId)}/message${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`,
+        { directory }
+      );
+      if (!Array.isArray(raw)) return null;
+      for (let i = raw.length - 1; i >= 0; i--) {
+        const entry = raw[i];
+        const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+        for (const part of parts) {
+          if (part?.type === "tool" && part?.tool === "question") {
+            const state = part?.state;
+            if (state?.status !== "completed" && state?.status !== "error") {
+              const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
+              if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+                return this.normalizeQuestionRequest(
+                  {
+                    id: part?.callID || part?.id || "",
+                    sessionID: sessionId,
+                    questions: questionsRaw
+                  },
+                  sessionId
+                );
+              }
+            }
+          }
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * Read the pending request straight out of the host's status snapshot.
+   *
+   * A failure here is not fatal: it only means the second source has to answer.
+   */
+  async getPendingQuestionFromStatus(sessionId) {
+    try {
+      const snapshot = await this.request("GET", "/api/sessions/status");
+      const entry = snapshot?.pending?.[sessionId];
+      const requests = Array.isArray(entry?.questions) ? entry.questions : [];
+      const request = requests[0];
+      if (!request) return null;
+      return this.normalizeQuestionRequest(request, sessionId);
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * Ask OpenCode for its live question list and pick the one for this session.
+   *
+   * The list is global, so a session with no question is found by filtering
+   * rather than by a 404. A missing `directory` is fine: the route is not
+   * directory-scoped.
+   */
+  async getPendingQuestionFromQuestions(sessionId, directory) {
+    try {
+      const raw = await this.request("GET", "/api/question", { directory: directory ?? void 0 });
+      if (!Array.isArray(raw)) return null;
+      const request = raw.find((candidate) => candidate?.sessionID === sessionId);
+      if (!request) return null;
+      return this.normalizeQuestionRequest(request, sessionId);
+    } catch {
+      return null;
+    }
+  }
+  /** Shape a raw question payload into the interface the executor speaks. */
+  normalizeQuestionRequest(raw, sessionId) {
+    if (!raw) return null;
+    const questions = Array.isArray(raw.questions) ? raw.questions : [];
+    const normalized = questions.filter((q) => q && (typeof q.question === "string" || typeof q.header === "string")).map((q) => ({
+      header: typeof q.header === "string" ? q.header : "",
+      question: typeof q.question === "string" ? q.question : "",
+      options: (Array.isArray(q.options) ? q.options : []).filter((o) => o && (typeof o.label === "string" || typeof o.description === "string")).map((o) => ({
+        label: typeof o.label === "string" ? o.label : "",
+        description: typeof o.description === "string" ? o.description : ""
+      })),
+      multiple: q.multiple === true,
+      custom: q.custom === true
+    }));
+    return {
+      requestId: String(raw.id ?? raw.requestID ?? ""),
+      sessionId: typeof raw.sessionID === "string" ? raw.sessionID : sessionId,
+      questions: normalized
+    };
+  }
+  /**
+   * Answer a pending question request.
+   *
+   * This is the resolution route, not a follow-up prompt: it clears the exact
+   * request the agent is blocked on, so the run continues with the user's
+   * choice instead of receiving another instruction to interpret. `answers` is
+   * an array of label arrays, one per question, in the order asked — the shape
+   * the route documents.
+   *
+   * Never retried on failure. A duplicated answer to an autonomous agent is
+   * worse than a missing one, because the agent acts on both.
+   */
+  async replyQuestion(requestId, answers, directory) {
+    const normalized = answers.length > 0 && Array.isArray(answers[0]) ? answers : [answers.map(String)];
+    await this.request("POST", `/api/question/${encodeURIComponent(requestId)}/reply`, {
+      directory: directory ?? void 0,
+      body: { answers: normalized }
+    });
+    return { ok: true };
+  }
 };
 
 // service/roster.ts
@@ -4661,6 +4845,28 @@ var ToolExecutor = class {
               delegated: false
             };
           }
+          case "session.question": {
+            const sessionId = params.sessionId;
+            if (!sessionId) return { result: { error: "sessionId is required for session.question" }, delegated: false };
+            const targetDir = params.directory || directory;
+            const found = await this.getPendingQuestionResult(sessionId, targetDir);
+            if (!found) {
+              return {
+                result: { action, ok: true, sessionId, question: null, message: "No question is pending for this session." },
+                delegated: false
+              };
+            }
+            return { result: { action, ok: true, sessionId, question: found }, delegated: false };
+          }
+          case "session.answer": {
+            const sessionId = params.sessionId;
+            const answer = params.answer ?? params.text;
+            if (!sessionId) return { result: { error: "sessionId is required for session.answer" }, delegated: false };
+            if (!answer) return { result: { error: "An answer is required for session.answer" }, delegated: false };
+            const targetDir = params.directory || directory;
+            const resolved = await this.answerPendingQuestion(sessionId, answer, targetDir, params.requestId);
+            return { result: { action, ...resolved }, delegated: false };
+          }
           default:
             return { result: { error: `Unsupported openchamber action: ${action}` }, delegated: false };
         }
@@ -4707,11 +4913,13 @@ var ToolExecutor = class {
         }
         const messages = await this.host.readSessionMessages(sessionId, directory, 3).catch(() => []);
         const last = messages[messages.length - 1];
+        const pendingQuestion = await this.getPendingQuestionResult(sessionId, directory);
         return {
           result: {
             ...rosterEntryForTool(entry),
             messageCount: messages.length,
-            lastMessage: last ? { role: last.role, text: last.text } : null
+            lastMessage: last ? { role: last.role, text: last.text } : null,
+            ...pendingQuestion ? { pendingQuestion } : {}
           },
           delegated: false
         };
@@ -4741,6 +4949,31 @@ var ToolExecutor = class {
           result: { status: "sent", sessionId, message: "Message delivered to the agent." },
           delegated: false
         };
+      }
+      case "get_pending_question": {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const found = await this.getPendingQuestionResult(sessionId, directory);
+        if (!found) {
+          return {
+            result: {
+              ok: true,
+              sessionId,
+              question: null,
+              message: "No question is pending for this session."
+            },
+            delegated: false
+          };
+        }
+        return { result: { ok: true, sessionId, ...found }, delegated: false };
+      }
+      case "answer_session_question": {
+        const sessionId = args.session_id;
+        const answer = args.answer;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        if (!answer) return { result: { error: "An answer is required to answer a session question." }, delegated: false };
+        const resolved = await this.answerPendingQuestion(sessionId, answer, directory, args.request_id);
+        return { result: resolved, delegated: false };
       }
       case "teleport_to_session":
       case "approve_permission": {
@@ -4794,6 +5027,46 @@ var ToolExecutor = class {
         message: `I found "${entry.title}" and it is ${entry.activity}, but I could not switch your desktop view to it because no OpenChamber panel is open. I can read it out or send it a message instead.`
       },
       delegated: false
+    };
+  }
+  /**
+   * Helper to retrieve and format pending question details for a session.
+   */
+  async getPendingQuestionResult(sessionId, directory) {
+    try {
+      const pending = await this.host.getPendingQuestion(sessionId, directory);
+      if (!pending) return null;
+      return {
+        requestId: pending.requestId,
+        sessionId: pending.sessionId,
+        questions: pending.questions
+      };
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * Helper to answer a pending question for a session.
+   */
+  async answerPendingQuestion(sessionId, answer, directory, explicitRequestId) {
+    let requestId = explicitRequestId;
+    if (!requestId) {
+      const pending = await this.host.getPendingQuestion(sessionId, directory);
+      if (!pending?.requestId) {
+        return {
+          error: `No pending question found for session ${sessionId} to answer.`
+        };
+      }
+      requestId = pending.requestId;
+    }
+    await this.host.replyQuestion(requestId, [[String(answer)]], directory);
+    return {
+      ok: true,
+      status: "answered",
+      sessionId,
+      requestId,
+      answer,
+      message: `Answer submitted to session ${sessionId}. The agent is continuing.`
     };
   }
 };

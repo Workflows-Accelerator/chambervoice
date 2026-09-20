@@ -44,6 +44,39 @@ export interface HostProject {
   path: string;
 }
 
+/** One selectable answer offered by an agent's `question` tool. */
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+
+/**
+ * One question in a pending request.
+ *
+ * Mirrors OpenCode's question schema exactly: a `question` tool call can carry
+ * several questions at once, and the reply is an array of label arrays in the
+ * same order.
+ */
+export interface QuestionInfo {
+  header: string;
+  question: string;
+  options: QuestionOption[];
+  multiple: boolean;
+  custom: boolean;
+}
+
+/**
+ * A question request still waiting for an answer.
+ *
+ * `requestId` is what the reply route needs; `sessionId` is what the voice
+ * supervisor already knows. Both are carried so answering never has to guess.
+ */
+export interface PendingQuestionRequest {
+  requestId: string;
+  sessionId: string;
+  questions: QuestionInfo[];
+}
+
 export interface CreateSessionOptions {
   directory?: string | null;
   projectId?: string | null;
@@ -474,5 +507,174 @@ export class HostClient {
       { directory },
     );
     return Array.isArray(raw) ? raw : [];
+  }
+
+  /**
+   * The question a session is blocked on, if any.
+   *
+   * Two sources, because neither is complete on its own:
+   *
+   *   1. The host's own pending-request snapshot (`/api/sessions/status`) is
+   *      authoritative while the host has seen the `question.asked` event, and
+   *      it carries the request id the reply route needs.
+   *   2. OpenCode's live question list (`/api/question`) survives cases where
+   *      the host restarted and lost its in-memory snapshot, and is matched to
+   *      the session by `sessionID`.
+   *
+   * Both are cheap and read-only. When both come back empty the session is not
+   * waiting on a question, and that is a truthful `null` rather than an error.
+   */
+  public async getPendingQuestion(
+    sessionId: string,
+    directory?: string | null,
+  ): Promise<PendingQuestionRequest | null> {
+    const fromStatus = await this.getPendingQuestionFromStatus(sessionId);
+    if (fromStatus) return fromStatus;
+
+    const fromQuestions = await this.getPendingQuestionFromQuestions(sessionId, directory ?? undefined);
+    if (fromQuestions) return fromQuestions;
+
+    return this.getPendingQuestionFromMessages(sessionId, directory ?? undefined);
+  }
+
+  /**
+   * Scan recent messages for a pending question tool call as fallback.
+   */
+  private async getPendingQuestionFromMessages(
+    sessionId: string,
+    directory?: string,
+  ): Promise<PendingQuestionRequest | null> {
+    try {
+      const raw = await this.request<any[]>(
+        'GET',
+        `/api/session/${encodeURIComponent(sessionId)}/message${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`,
+        { directory },
+      );
+      if (!Array.isArray(raw)) return null;
+
+      for (let i = raw.length - 1; i >= 0; i--) {
+        const entry = raw[i];
+        const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+        for (const part of parts) {
+          if (part?.type === 'tool' && part?.tool === 'question') {
+            const state = part?.state;
+            if (state?.status !== 'completed' && state?.status !== 'error') {
+              const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
+              if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+                return this.normalizeQuestionRequest(
+                  {
+                    id: part?.callID || part?.id || '',
+                    sessionID: sessionId,
+                    questions: questionsRaw,
+                  },
+                  sessionId,
+                );
+              }
+            }
+          }
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Read the pending request straight out of the host's status snapshot.
+   *
+   * A failure here is not fatal: it only means the second source has to answer.
+   */
+  private async getPendingQuestionFromStatus(sessionId: string): Promise<PendingQuestionRequest | null> {
+    try {
+      const snapshot = await this.request<any>('GET', '/api/sessions/status');
+      const entry = snapshot?.pending?.[sessionId];
+      const requests = Array.isArray(entry?.questions) ? entry.questions : [];
+      const request = requests[0];
+      if (!request) return null;
+
+      return this.normalizeQuestionRequest(request, sessionId);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Ask OpenCode for its live question list and pick the one for this session.
+   *
+   * The list is global, so a session with no question is found by filtering
+   * rather than by a 404. A missing `directory` is fine: the route is not
+   * directory-scoped.
+   */
+  private async getPendingQuestionFromQuestions(
+    sessionId: string,
+    directory?: string,
+  ): Promise<PendingQuestionRequest | null> {
+    try {
+      const raw = await this.request<any[]>('GET', '/api/question', { directory: directory ?? undefined });
+      if (!Array.isArray(raw)) return null;
+
+      const request = raw.find((candidate) => candidate?.sessionID === sessionId);
+      if (!request) return null;
+
+      return this.normalizeQuestionRequest(request, sessionId);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Shape a raw question payload into the interface the executor speaks. */
+  private normalizeQuestionRequest(raw: any, sessionId: string): PendingQuestionRequest | null {
+    if (!raw) return null;
+
+    const questions = Array.isArray(raw.questions) ? raw.questions : [];
+    const normalized: QuestionInfo[] = questions
+      .filter((q: any) => q && (typeof q.question === 'string' || typeof q.header === 'string'))
+      .map((q: any) => ({
+        header: typeof q.header === 'string' ? q.header : '',
+        question: typeof q.question === 'string' ? q.question : '',
+        options: (Array.isArray(q.options) ? q.options : [])
+          .filter((o: any) => o && (typeof o.label === 'string' || typeof o.description === 'string'))
+          .map((o: any) => ({
+            label: typeof o.label === 'string' ? o.label : '',
+            description: typeof o.description === 'string' ? o.description : '',
+          })),
+        multiple: q.multiple === true,
+        custom: q.custom === true,
+      }));
+
+    return {
+      requestId: String(raw.id ?? raw.requestID ?? ''),
+      sessionId: typeof raw.sessionID === 'string' ? raw.sessionID : sessionId,
+      questions: normalized,
+    };
+  }
+
+  /**
+   * Answer a pending question request.
+   *
+   * This is the resolution route, not a follow-up prompt: it clears the exact
+   * request the agent is blocked on, so the run continues with the user's
+   * choice instead of receiving another instruction to interpret. `answers` is
+   * an array of label arrays, one per question, in the order asked — the shape
+   * the route documents.
+   *
+   * Never retried on failure. A duplicated answer to an autonomous agent is
+   * worse than a missing one, because the agent acts on both.
+   */
+  public async replyQuestion(
+    requestId: string,
+    answers: string[][] | string[],
+    directory?: string | null,
+  ): Promise<{ ok: boolean }> {
+    const normalized: string[][] = answers.length > 0 && Array.isArray(answers[0])
+      ? (answers as string[][])
+      : [(answers as string[]).map(String)];
+
+    await this.request('POST', `/api/question/${encodeURIComponent(requestId)}/reply`, {
+      directory: directory ?? undefined,
+      body: { answers: normalized },
+    });
+    return { ok: true };
   }
 }
