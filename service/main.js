@@ -4206,7 +4206,7 @@ var ChamberVoiceServer = class {
     if (this.geminiSession && !this.geminiSession.getConnected()) {
       this.geminiSession.connect();
     } else if (this.geminiSession?.getConnected()) {
-      void this.reconcileSessionsOnConnect();
+      void this.reconcileSessionsOnConnect({ isFreshConnect: true });
     }
     return { ok: true };
   }
@@ -4413,7 +4413,7 @@ var ChamberVoiceServer = class {
    * Reconciles session states when a call starts or resumes, ensuring that any
    * blockers or finished sessions that occurred while away are immediately reported.
    */
-  async reconcileSessionsOnConnect() {
+  async reconcileSessionsOnConnect(options) {
     if (!this.hostClient.isConfigured()) return;
     if (!this.activeDirectory) {
       this.activeDirectory = resolveProjectDirectory();
@@ -4426,6 +4426,10 @@ var ChamberVoiceServer = class {
     const prevStates = new Map(this.previousSessionStates);
     this.activeAlertedActivities.clear();
     this.lastAlertTimestamps.clear();
+    for (const timer of this.pendingIdleTimers.values()) clearTimeout(timer);
+    this.pendingIdleTimers.clear();
+    for (const timer of this.pendingPermissionTimers.values()) clearTimeout(timer);
+    this.pendingPermissionTimers.clear();
     await this.pollSessionActivity();
     let dispatchedCount = 0;
     for (const s of this.latestSessions) {
@@ -4454,7 +4458,7 @@ var ChamberVoiceServer = class {
         dispatchedCount++;
       }
     }
-    if (dispatchedCount === 0 && this.geminiSession) {
+    if (options?.isFreshConnect && dispatchedCount === 0 && this.geminiSession) {
       const activeCount = this.latestSessions.filter(
         (s) => s.activity === "busy" || s.activity === "running" || s.activity === "working"
       ).length;
@@ -4507,7 +4511,7 @@ var ChamberVoiceServer = class {
     }
     if (action === "wake") {
       this.setClientStandby(false);
-      void this.reconcileSessionsOnConnect();
+      void this.reconcileSessionsOnConnect({ isFreshConnect: false });
       return;
     }
     if (action === "mute") {
@@ -4622,7 +4626,7 @@ var ChamberVoiceServer = class {
         }
         this.geminiSession.connect();
       } else {
-        void this.reconcileSessionsOnConnect();
+        void this.reconcileSessionsOnConnect({ isFreshConnect: true });
       }
     }
     if (!linked) {
@@ -4790,7 +4794,7 @@ var ChamberVoiceServer = class {
       this.liveServer?.broadcast({ type: "status", connected: true, model: this.config.model });
       this.broadcastWs({ type: "status", connected: true });
       this.notifyPollers();
-      void this.reconcileSessionsOnConnect();
+      void this.reconcileSessionsOnConnect({ isFreshConnect: true });
     });
     this.geminiSession.on("error", (err) => {
       this.log.error("gemini.error", { err, pendingTools: this.pendingToolCalls.length });

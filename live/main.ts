@@ -419,6 +419,14 @@ function isDesktopLayout(): boolean {
 function showSessionsTab(): void {
   document.body.classList.remove('show-tasks-tab');
   if (linkTaskboard) linkTaskboard.classList.remove('active');
+  const t1 = findOptional('tabSessions');
+  const t2 = findOptional('tabTasks');
+  const t3 = findOptional('tabSessionsFromTasks');
+  const t4 = findOptional('tabTasksFromTasks');
+  if (t1) { t1.classList.add('active'); t1.setAttribute('aria-selected', 'true'); }
+  if (t2) { t2.classList.remove('active'); t2.setAttribute('aria-selected', 'false'); }
+  if (t3) { t3.classList.add('active'); t3.setAttribute('aria-selected', 'true'); }
+  if (t4) { t4.classList.remove('active'); t4.setAttribute('aria-selected', 'false'); }
   if (!isDesktopLayout()) {
     openSheet();
   }
@@ -427,6 +435,14 @@ function showSessionsTab(): void {
 function showTasksTab(): void {
   document.body.classList.add('show-tasks-tab');
   if (linkTaskboard) linkTaskboard.classList.add('active');
+  const t1 = findOptional('tabSessions');
+  const t2 = findOptional('tabTasks');
+  const t3 = findOptional('tabSessionsFromTasks');
+  const t4 = findOptional('tabTasksFromTasks');
+  if (t1) { t1.classList.remove('active'); t1.setAttribute('aria-selected', 'false'); }
+  if (t2) { t2.classList.add('active'); t2.setAttribute('aria-selected', 'true'); }
+  if (t3) { t3.classList.remove('active'); t3.setAttribute('aria-selected', 'false'); }
+  if (t4) { t4.classList.add('active'); t4.setAttribute('aria-selected', 'true'); }
   loadTasks();
   if (!isDesktopLayout()) {
     openTaskSheet();

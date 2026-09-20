@@ -152,8 +152,9 @@ describe('Server standby holds spoken alerts until wake', () => {
     server.hostClient.listSessions = async () => [];
     server.hostClient.getSessionActivity = async () => ({});
     server.previousSessionStates.clear();
+    server.latestSessions = [];
 
-    await server.reconcileSessionsOnConnect();
+    await server.reconcileSessionsOnConnect({ isFreshConnect: true });
 
     assert.equal(sent.length, 1, 'Must proactively greet the user so the model starts the talking');
     assert.match(sent[0], /Start the conversation yourself by greeting them/);

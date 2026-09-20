@@ -384,7 +384,7 @@ export class ChamberVoiceServer {
     if (this.geminiSession && !this.geminiSession.getConnected()) {
       this.geminiSession.connect();
     } else if (this.geminiSession?.getConnected()) {
-      void this.reconcileSessionsOnConnect();
+      void this.reconcileSessionsOnConnect({ isFreshConnect: true });
     }
     return { ok: true };
   }
@@ -648,7 +648,7 @@ export class ChamberVoiceServer {
    * Reconciles session states when a call starts or resumes, ensuring that any
    * blockers or finished sessions that occurred while away are immediately reported.
    */
-  public async reconcileSessionsOnConnect(): Promise<void> {
+  public async reconcileSessionsOnConnect(options?: { isFreshConnect?: boolean }): Promise<void> {
     if (!this.hostClient.isConfigured()) return;
     if (!this.activeDirectory) {
       this.activeDirectory = resolveProjectDirectory();
@@ -665,6 +665,10 @@ export class ChamberVoiceServer {
     // Reset alert tracking so the fresh Gemini session receives current blockers
     this.activeAlertedActivities.clear();
     this.lastAlertTimestamps.clear();
+    for (const timer of this.pendingIdleTimers.values()) clearTimeout(timer);
+    this.pendingIdleTimers.clear();
+    for (const timer of this.pendingPermissionTimers.values()) clearTimeout(timer);
+    this.pendingPermissionTimers.clear();
 
     await this.pollSessionActivity();
 
@@ -710,8 +714,8 @@ export class ChamberVoiceServer {
       }
     }
 
-    // When connected without pending blockers or finished sessions, prompt the model to speak first
-    if (dispatchedCount === 0 && this.geminiSession) {
+    // When connecting fresh without pending blockers or finished sessions, prompt the model to speak first
+    if (options?.isFreshConnect && dispatchedCount === 0 && this.geminiSession) {
       const activeCount = this.latestSessions.filter(
         (s) => s.activity === 'busy' || s.activity === 'running' || s.activity === 'working',
       ).length;
@@ -775,7 +779,7 @@ export class ChamberVoiceServer {
 
     if (action === 'wake') {
       this.setClientStandby(false);
-      void this.reconcileSessionsOnConnect();
+      void this.reconcileSessionsOnConnect({ isFreshConnect: false });
       return;
     }
 
@@ -907,7 +911,7 @@ export class ChamberVoiceServer {
         }
         this.geminiSession.connect();
       } else {
-        void this.reconcileSessionsOnConnect();
+        void this.reconcileSessionsOnConnect({ isFreshConnect: true });
       }
     }
     if (!linked) {
@@ -1126,7 +1130,7 @@ export class ChamberVoiceServer {
       this.liveServer?.broadcast({ type: 'status', connected: true, model: this.config.model });
       this.broadcastWs({ type: 'status', connected: true });
       this.notifyPollers();
-      void this.reconcileSessionsOnConnect();
+      void this.reconcileSessionsOnConnect({ isFreshConnect: true });
     });
 
     this.geminiSession.on('error', (err: Error) => {
