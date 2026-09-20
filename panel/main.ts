@@ -228,6 +228,7 @@ function appendTranscript(
   let copyBtn: HTMLButtonElement | null = null;
   if (text.startsWith('[Error]')) {
     bubble.classList.add('error');
+    bubble.classList.add('log');
     copyBtn = document.createElement('button');
     copyBtn.className = 'error-copy-btn';
     copyBtn.type = 'button';

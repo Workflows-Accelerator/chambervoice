@@ -480,6 +480,7 @@
       max-width: 88%;
       font-size: 12px;
       line-height: 1.45;
+      position: relative;
     }
 
     .message-bubble.user {
@@ -506,9 +507,10 @@
       border-radius: 4px;
     }
 
+    .message-bubble.error,
     .message-bubble.log.error {
       background: rgba(239, 68, 68, 0.12);
-      border-color: rgba(239, 68, 68, 0.4);
+      border: 1px solid rgba(239, 68, 68, 0.4);
       color: #fca5a5;
       position: relative;
       padding-right: 68px;
