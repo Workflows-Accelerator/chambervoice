@@ -4342,7 +4342,10 @@ var HostClient = class {
     const body = {
       parts: [{ type: "text", text }]
     };
-    if (model) body.model = model;
+    if (model) {
+      body.model = { providerID: model.providerID, modelID: model.modelID };
+      if (model.agent) body.agent = model.agent;
+    }
     await this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/prompt_async`, {
       directory,
       body

@@ -471,8 +471,12 @@ export class HostClient {
       parts: [{ type: 'text', text }],
     };
     // The session's own model is used when known, so a follow-up does not
-    // silently downgrade an agent mid-task.
-    if (model) body.model = model;
+    // silently downgrade an agent mid-task. `agent` is a top-level field in
+    // the prompt contract, never a member of `model`, so it is kept separate.
+    if (model) {
+      body.model = { providerID: model.providerID, modelID: model.modelID };
+      if (model.agent) body.agent = model.agent;
+    }
 
     await this.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt_async`, {
       directory,

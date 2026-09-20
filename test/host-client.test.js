@@ -363,4 +363,41 @@ describe('HostClient project and session creation', () => {
 
     assert.deepEqual(capturedBody.item.sendConfig, { providerID: 'openchamber', modelID: 'auto' });
   });
+
+  test('sendSessionMessage keeps agent top-level rather than polluting model', async () => {
+    let capturedBody = null;
+
+    const fetchImpl = async (url, opts) => {
+      if (String(url).endsWith('/auth/session')) {
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'set-cookie': 'openchamber_session=valid-cookie; Path=/' },
+        });
+      }
+      if (String(url).includes('/api/session/ses_p1/prompt_async')) {
+        capturedBody = JSON.parse(opts?.body || '{}');
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const client = new HostClient({
+      origin: 'http://127.0.0.1:3000',
+      password: 'test-password',
+      fetchImpl,
+    });
+
+    await client.sendSessionMessage('ses_p1', 'prompt text', '/workspace/repo', {
+      providerID: '9router',
+      modelID: 'engineer',
+      agent: 'solo',
+    });
+
+    assert.deepEqual(capturedBody.model, { providerID: '9router', modelID: 'engineer' });
+    assert.equal(capturedBody.agent, 'solo');
+    assert.equal(capturedBody.model.agent, undefined);
+  });
 });
