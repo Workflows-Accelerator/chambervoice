@@ -23,6 +23,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ALLOWED_BUNDLES = new Set([
   path.join('service', 'main.js'),
   path.join('panel', 'main.js'),
+  path.join('live', 'main.js'),
+  path.join('live', 'worklet.js'),
 ]);
 
 function sourceDirs() {

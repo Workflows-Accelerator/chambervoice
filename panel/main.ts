@@ -62,7 +62,6 @@ let micMuted = false;
 let isConnected = false;
 let isPolling = false;
 let voiceLinked = false;
-let directWs: WebSocket | null = null;
 let activeSessions: SessionSummary[] = [];
 let activeProjectId: string | null = null;
 let activeProjectDirectory: string | null = null;
@@ -404,27 +403,7 @@ async function openVoiceWindow(): Promise<boolean> {
   }
 }
 
-async function sendAudioChunk(base64Pcm: string) {
-  if (directWs && directWs.readyState === WebSocket.OPEN) {
-    directWs.send(JSON.stringify({ type: 'audioInput', pcmBase64: base64Pcm }));
-    return;
-  }
 
-  try {
-    const res = await host.serviceRequest({
-      method: 'POST',
-      path: '/audio/input',
-      body: JSON.stringify({ pcmBase64: base64Pcm }),
-    });
-
-    if (res.status === 200 && res.body) {
-      const data = JSON.parse(res.body);
-      handleServicePayload(data);
-    }
-  } catch {
-    // Ignore transient drop
-  }
-}
 
 // ==========================================
 // Service Polling & Event Loop
