@@ -343,9 +343,11 @@ export class ToolExecutor {
 
           case 'session.answer': {
             const sessionId = params.sessionId;
-            const answer = params.answer ?? params.text;
+            const answer = params.answers ?? params.answer ?? params.text;
             if (!sessionId) return { result: { error: 'sessionId is required for session.answer' }, delegated: false };
-            if (!answer) return { result: { error: 'An answer is required for session.answer' }, delegated: false };
+            if (answer === undefined || answer === null || answer === '') {
+              return { result: { error: 'An answer is required for session.answer' }, delegated: false };
+            }
             const targetDir = params.directory || directory!;
             const resolved = await this.answerPendingQuestion(sessionId, answer, targetDir, params.requestId);
             return { result: { action, ...resolved }, delegated: false };
@@ -476,9 +478,11 @@ export class ToolExecutor {
 
       case 'answer_session_question': {
         const sessionId = args.session_id;
-        const answer = args.answer;
+        const answer = args.answers ?? args.answer;
         if (!sessionId) return { result: { error: 'A session id is required.' }, delegated: false };
-        if (!answer) return { result: { error: 'An answer is required to answer a session question.' }, delegated: false };
+        if (answer === undefined || answer === null || answer === '') {
+          return { result: { error: 'An answer is required to answer a session question.' }, delegated: false };
+        }
 
         const resolved = await this.answerPendingQuestion(sessionId, answer, directory!, args.request_id);
         return { result: resolved, delegated: false };
@@ -530,6 +534,19 @@ export class ToolExecutor {
     }
 
     if (name === 'approve_permission') {
+      if (entry.activity === 'waiting-question') {
+        return {
+          result: {
+            status: 'is-question',
+            session: rosterEntryForTool(entry),
+            message:
+              `The session "${entry.title}" is waiting for an answer to a question, not a permission approval. `
+              + 'You can answer it hands-free right now over voice using get_pending_question and answer_session_question.',
+          },
+          delegated: false,
+        };
+      }
+
       return {
         result: {
           status: 'cannot-approve',
@@ -583,23 +600,46 @@ export class ToolExecutor {
    */
   private async answerPendingQuestion(
     sessionId: string,
-    answer: string,
+    answer: unknown,
     directory: string,
     explicitRequestId?: string,
   ): Promise<Record<string, any>> {
     let requestId = explicitRequestId;
+    let questionCount = 1;
 
-    if (!requestId) {
-      const pending = await this.host.getPendingQuestion(sessionId, directory);
-      if (!pending?.requestId) {
-        return {
-          error: `No pending question found for session ${sessionId} to answer.`,
-        };
+    const pending = await this.host.getPendingQuestion(sessionId, directory);
+    if (pending?.requestId) {
+      if (!requestId) requestId = pending.requestId;
+      if (Array.isArray(pending.questions) && pending.questions.length > 0) {
+        questionCount = pending.questions.length;
       }
-      requestId = pending.requestId;
     }
 
-    await this.host.replyQuestion(requestId, [[String(answer)]], directory);
+    if (!requestId) {
+      return {
+        error: `No pending question found for session ${sessionId} to answer.`,
+      };
+    }
+
+    // Format answers as string[][] matching OpenCode's Array<QuestionAnswer> contract
+    let normalizedAnswers: string[][];
+    if (Array.isArray(answer)) {
+      if (answer.length > 0 && Array.isArray(answer[0])) {
+        normalizedAnswers = (answer as any[][]).map((sub) => sub.map(String));
+      } else if (questionCount > 1) {
+        // Multi-question request: each array element answers one question
+        normalizedAnswers = (answer as any[]).map((ans) =>
+          Array.isArray(ans) ? ans.map(String) : [String(ans)],
+        );
+      } else {
+        // Single question with multiple choices: all choices answer question 0
+        normalizedAnswers = [(answer as any[]).map(String)];
+      }
+    } else {
+      normalizedAnswers = [[String(answer)]];
+    }
+
+    await this.host.replyQuestion(requestId, normalizedAnswers, directory);
 
     return {
       ok: true,

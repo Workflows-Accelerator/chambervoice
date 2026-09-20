@@ -136,12 +136,16 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
           type: 'string',
           description: 'The user\'s chosen option label, or their own answer when the question allows one',
         },
+        answers: {
+          type: 'array',
+          description: 'Optional list of answers in order if the request contains multiple questions, or multiple selected choices for a multi-select question',
+        },
         request_id: {
           type: 'string',
           description: 'Optional pending question request ID from get_pending_question; looked up automatically when omitted',
         },
       },
-      required: ['session_id', 'answer'],
+      required: ['session_id'],
     },
   },
   {

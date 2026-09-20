@@ -539,6 +539,9 @@ export class HostClient {
 
   /**
    * Scan recent messages for a pending question tool call as fallback.
+   *
+   * Only the tail message is inspected: an autonomous agent blocks on user
+   * input only at the end of its run, never in an earlier completed turn.
    */
   private async getPendingQuestionFromMessages(
     sessionId: string,
@@ -550,26 +553,24 @@ export class HostClient {
         `/api/session/${encodeURIComponent(sessionId)}/message${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`,
         { directory },
       );
-      if (!Array.isArray(raw)) return null;
+      if (!Array.isArray(raw) || raw.length === 0) return null;
 
-      for (let i = raw.length - 1; i >= 0; i--) {
-        const entry = raw[i];
-        const parts = Array.isArray(entry?.parts) ? entry.parts : [];
-        for (const part of parts) {
-          if (part?.type === 'tool' && part?.tool === 'question') {
-            const state = part?.state;
-            if (state?.status !== 'completed' && state?.status !== 'error') {
-              const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
-              if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
-                return this.normalizeQuestionRequest(
-                  {
-                    id: part?.callID || part?.id || '',
-                    sessionID: sessionId,
-                    questions: questionsRaw,
-                  },
-                  sessionId,
-                );
-              }
+      const last = raw[raw.length - 1];
+      const parts = Array.isArray(last?.parts) ? last.parts : [];
+      for (const part of parts) {
+        if (part?.type === 'tool' && part?.tool === 'question') {
+          const state = part?.state;
+          if (state?.status !== 'completed' && state?.status !== 'error') {
+            const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
+            if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+              return this.normalizeQuestionRequest(
+                {
+                  id: part?.callID || part?.id || '',
+                  sessionID: sessionId,
+                  questions: questionsRaw,
+                },
+                sessionId,
+              );
             }
           }
         }

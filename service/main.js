@@ -127,12 +127,16 @@ var TOOL_DECLARATIONS = [
           type: "string",
           description: "The user's chosen option label, or their own answer when the question allows one"
         },
+        answers: {
+          type: "array",
+          description: "Optional list of answers in order if the request contains multiple questions, or multiple selected choices for a multi-select question"
+        },
         request_id: {
           type: "string",
           description: "Optional pending question request ID from get_pending_question; looked up automatically when omitted"
         }
       },
-      required: ["session_id", "answer"]
+      required: ["session_id"]
     }
   },
   {
@@ -4377,6 +4381,9 @@ var HostClient = class {
   }
   /**
    * Scan recent messages for a pending question tool call as fallback.
+   *
+   * Only the tail message is inspected: an autonomous agent blocks on user
+   * input only at the end of its run, never in an earlier completed turn.
    */
   async getPendingQuestionFromMessages(sessionId, directory) {
     try {
@@ -4385,25 +4392,23 @@ var HostClient = class {
         `/api/session/${encodeURIComponent(sessionId)}/message${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`,
         { directory }
       );
-      if (!Array.isArray(raw)) return null;
-      for (let i = raw.length - 1; i >= 0; i--) {
-        const entry = raw[i];
-        const parts = Array.isArray(entry?.parts) ? entry.parts : [];
-        for (const part of parts) {
-          if (part?.type === "tool" && part?.tool === "question") {
-            const state = part?.state;
-            if (state?.status !== "completed" && state?.status !== "error") {
-              const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
-              if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
-                return this.normalizeQuestionRequest(
-                  {
-                    id: part?.callID || part?.id || "",
-                    sessionID: sessionId,
-                    questions: questionsRaw
-                  },
-                  sessionId
-                );
-              }
+      if (!Array.isArray(raw) || raw.length === 0) return null;
+      const last = raw[raw.length - 1];
+      const parts = Array.isArray(last?.parts) ? last.parts : [];
+      for (const part of parts) {
+        if (part?.type === "tool" && part?.tool === "question") {
+          const state = part?.state;
+          if (state?.status !== "completed" && state?.status !== "error") {
+            const questionsRaw = state?.input?.questions ?? part?.input?.questions ?? [];
+            if (Array.isArray(questionsRaw) && questionsRaw.length > 0) {
+              return this.normalizeQuestionRequest(
+                {
+                  id: part?.callID || part?.id || "",
+                  sessionID: sessionId,
+                  questions: questionsRaw
+                },
+                sessionId
+              );
             }
           }
         }
@@ -4860,9 +4865,11 @@ var ToolExecutor = class {
           }
           case "session.answer": {
             const sessionId = params.sessionId;
-            const answer = params.answer ?? params.text;
+            const answer = params.answers ?? params.answer ?? params.text;
             if (!sessionId) return { result: { error: "sessionId is required for session.answer" }, delegated: false };
-            if (!answer) return { result: { error: "An answer is required for session.answer" }, delegated: false };
+            if (answer === void 0 || answer === null || answer === "") {
+              return { result: { error: "An answer is required for session.answer" }, delegated: false };
+            }
             const targetDir = params.directory || directory;
             const resolved = await this.answerPendingQuestion(sessionId, answer, targetDir, params.requestId);
             return { result: { action, ...resolved }, delegated: false };
@@ -4969,9 +4976,11 @@ var ToolExecutor = class {
       }
       case "answer_session_question": {
         const sessionId = args.session_id;
-        const answer = args.answer;
+        const answer = args.answers ?? args.answer;
         if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
-        if (!answer) return { result: { error: "An answer is required to answer a session question." }, delegated: false };
+        if (answer === void 0 || answer === null || answer === "") {
+          return { result: { error: "An answer is required to answer a session question." }, delegated: false };
+        }
         const resolved = await this.answerPendingQuestion(sessionId, answer, directory, args.request_id);
         return { result: resolved, delegated: false };
       }
@@ -5009,6 +5018,16 @@ var ToolExecutor = class {
       };
     }
     if (name === "approve_permission") {
+      if (entry.activity === "waiting-question") {
+        return {
+          result: {
+            status: "is-question",
+            session: rosterEntryForTool(entry),
+            message: `The session "${entry.title}" is waiting for an answer to a question, not a permission approval. You can answer it hands-free right now over voice using get_pending_question and answer_session_question.`
+          },
+          delegated: false
+        };
+      }
       return {
         result: {
           status: "cannot-approve",
@@ -5050,16 +5069,34 @@ var ToolExecutor = class {
    */
   async answerPendingQuestion(sessionId, answer, directory, explicitRequestId) {
     let requestId = explicitRequestId;
-    if (!requestId) {
-      const pending = await this.host.getPendingQuestion(sessionId, directory);
-      if (!pending?.requestId) {
-        return {
-          error: `No pending question found for session ${sessionId} to answer.`
-        };
+    let questionCount = 1;
+    const pending = await this.host.getPendingQuestion(sessionId, directory);
+    if (pending?.requestId) {
+      if (!requestId) requestId = pending.requestId;
+      if (Array.isArray(pending.questions) && pending.questions.length > 0) {
+        questionCount = pending.questions.length;
       }
-      requestId = pending.requestId;
     }
-    await this.host.replyQuestion(requestId, [[String(answer)]], directory);
+    if (!requestId) {
+      return {
+        error: `No pending question found for session ${sessionId} to answer.`
+      };
+    }
+    let normalizedAnswers;
+    if (Array.isArray(answer)) {
+      if (answer.length > 0 && Array.isArray(answer[0])) {
+        normalizedAnswers = answer.map((sub) => sub.map(String));
+      } else if (questionCount > 1) {
+        normalizedAnswers = answer.map(
+          (ans) => Array.isArray(ans) ? ans.map(String) : [String(ans)]
+        );
+      } else {
+        normalizedAnswers = [answer.map(String)];
+      }
+    } else {
+      normalizedAnswers = [[String(answer)]];
+    }
+    await this.host.replyQuestion(requestId, normalizedAnswers, directory);
     return {
       ok: true,
       status: "answered",

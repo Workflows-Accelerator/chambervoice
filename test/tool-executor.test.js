@@ -504,6 +504,68 @@ describe('Tool executor', () => {
       assert.equal(replyCall.requestId, 'que_test_1');
       assert.deepEqual(replyCall.answers, [['Email/Password']]);
     });
+
+    test('answer_session_question formats multiple answers for multi-question requests', async () => {
+      const multiQuestion = {
+        requestId: 'que_multi_2',
+        sessionId: 'ses_multi',
+        questions: [
+          { header: 'Q1', question: 'Pick 1' },
+          { header: 'Q2', question: 'Pick 2' },
+        ],
+      };
+      const host = makeHost({ pendingQuestion: multiQuestion });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_multi', answers: ['Ans 1', 'Ans 2'] },
+        ctx(),
+        'c-q9',
+      );
+
+      assert.equal(outcome.result.ok, true);
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.ok(replyCall);
+      assert.deepEqual(replyCall.answers, [['Ans 1'], ['Ans 2']]);
+    });
+
+    test('answer_session_question formats multiple selected choices for a single multi-select question', async () => {
+      const singleMultiSelect = {
+        requestId: 'que_ms_1',
+        sessionId: 'ses_ms',
+        questions: [{ header: 'Tags', question: 'Select tags', multiple: true }],
+      };
+      const host = makeHost({ pendingQuestion: singleMultiSelect });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_ms', answers: ['Tag A', 'Tag B'] },
+        ctx(),
+        'c-q10',
+      );
+
+      assert.equal(outcome.result.ok, true);
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.ok(replyCall);
+      assert.deepEqual(replyCall.answers, [['Tag A', 'Tag B']]);
+    });
+
+    test('approve_permission on waiting-question steers user to voice answer tool', async () => {
+      const host = makeHost({
+        sessions: [session('ses_wq', { title: 'Auth Config' })],
+        activity: { ses_wq: 'waiting-question' },
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('approve_permission', { session_id: 'ses_wq' }, ctx(), 'c-wq-perm');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.status, 'is-question');
+      assert.match(outcome.result.message, /waiting for an answer to a question/);
+      assert.match(outcome.result.message, /answer_session_question/);
+    });
   });
 
   describe('guard rails', () => {
