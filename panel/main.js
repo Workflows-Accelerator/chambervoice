@@ -1592,14 +1592,21 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }).join("\n\n");
   }
 
-  // panel/main.ts
-  function normalizeModel(m) {
-    if (!m || typeof m !== "string") return "models/gemini-3.8-live";
-    const trimmed = m.trim();
-    if (trimmed.includes("3.8")) return "models/gemini-3.8-live";
-    if (!trimmed.startsWith("models/")) return `models/${trimmed}`;
-    return trimmed;
+  // shared/model.ts
+  var DEFAULT_GEMINI_MODEL = "models/gemini-3.8-live";
+  function normalizeGeminiModel(raw) {
+    if (typeof raw !== "string") return DEFAULT_GEMINI_MODEL;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return DEFAULT_GEMINI_MODEL;
+    return trimmed.startsWith("models/") ? trimmed : `models/${trimmed}`;
   }
+  function modelDisplayName(model) {
+    return normalizeGeminiModel(model).replace(/^models\//, "");
+  }
+
+  // panel/main.ts
+  var activeModel = DEFAULT_GEMINI_MODEL;
+  var activeModelName = () => modelDisplayName(activeModel);
   var host = connectHost();
   var audioRecorder = null;
   var audioPlayer = null;
@@ -1809,10 +1816,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           if (elBtnStopAudio) elBtnStopAudio.style.display = "inline-flex";
           updateActivity("Assistant speaking (click Stop to interrupt)");
           updateStatus("speaking", "Speaking");
-          elVoiceStatusText.textContent = "Gemini 3.8 speaking...";
+          elVoiceStatusText.textContent = `${activeModelName()} speaking...`;
         } else {
           if (elBtnStopAudio) elBtnStopAudio.style.display = "none";
-          updateActivity("Model: gemini-3.8-live | Standby");
+          updateActivity(`Model: ${activeModelName()} | Standby`);
           visualizer?.setMode(audioRecorder?.getIsMuted() ? "muted" : "listening");
           elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? "Microphone muted" : "Listening for speech...";
           if (isConnected) updateStatus("live", "Connected");
@@ -1833,7 +1840,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
           } else {
             visualizer?.setMode("listening");
             elVoiceStatusText.textContent = "Listening for speech...";
-            updateActivity("Model: gemini-3.8-live | Standby");
+            updateActivity(`Model: ${activeModelName()} | Standby`);
           }
         }
       }
@@ -1968,13 +1975,13 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         updateStatus("live", "Connected");
         elConnectLabel.textContent = "Disconnect";
         elBtnConnect.className = "btn btn-danger";
-        updateActivity("Model: gemini-3.8-live | Connected");
+        updateActivity(`Model: ${activeModelName()} | Connected`);
       } else if (!data.connected && isConnected) {
         isConnected = false;
         updateStatus("disconnected", "Disconnected");
         elConnectLabel.textContent = "Connect";
         elBtnConnect.className = "btn btn-primary";
-        updateActivity("Model: gemini-3.8-live | Disconnected");
+        updateActivity(`Model: ${activeModelName()} | Disconnected`);
       }
     }
   }
@@ -2099,7 +2106,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       output = { error: err.message || "Tool execution failed" };
       appendTranscript("tool", `[Error] Tool failure: ${output.error}`);
     }
-    updateActivity("Model: gemini-3.8-live | Standby");
+    updateActivity(`Model: ${activeModelName()} | Standby`);
     try {
       await host.serviceRequest({
         method: "POST",
@@ -2201,7 +2208,8 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       const savedModel = await host.storage.get("gemini_model");
       const savedVoice = await host.storage.get("gemini_voice");
       if (typeof savedKey === "string") elSettingApiKey.value = savedKey;
-      elSettingModel.value = typeof savedModel === "string" ? normalizeModel(savedModel) : "models/gemini-3.8-live";
+      elSettingModel.value = normalizeGeminiModel(typeof savedModel === "string" ? savedModel : DEFAULT_GEMINI_MODEL);
+      activeModel = elSettingModel.value;
       if (typeof savedVoice === "string") elSettingVoice.value = savedVoice;
       const savedThinking = await host.storage.get("gemini_thinking_enabled");
       const savedBudget = await host.storage.get("gemini_thinking_budget");
@@ -2248,9 +2256,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   });
   async function saveSettings() {
     const apiKey = elSettingApiKey.value.trim();
-    const rawModel = elSettingModel.value.trim() || "models/gemini-3.8-live";
-    const model = normalizeModel(rawModel);
+    const rawModel = elSettingModel.value.trim() || DEFAULT_GEMINI_MODEL;
+    const model = normalizeGeminiModel(rawModel);
     elSettingModel.value = model;
+    activeModel = model;
     const voice = elSettingVoice.value;
     const taskboardEnabled = elSettingTaskboard ? elSettingTaskboard.checked : false;
     const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
@@ -2313,12 +2322,13 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     }
     updateStatus("connecting", "Connecting...");
     elConnectLabel.textContent = "Connecting...";
-    appendTranscript("tool", "[Notice] Connecting to Gemini 3.8 Live...");
-    updateActivity("Connecting to Gemini 3.8 Live...");
+    appendTranscript("tool", `[Notice] Connecting to ${activeModelName()}...`);
+    updateActivity(`Connecting to ${activeModelName()}...`);
     const micReady = await openVoiceWindow();
     try {
       const apiKey = elSettingApiKey.value.trim() || void 0;
-      const model = normalizeModel(elSettingModel.value.trim() || "models/gemini-3.8-live");
+      const model = normalizeGeminiModel(elSettingModel.value.trim() || DEFAULT_GEMINI_MODEL);
+      activeModel = model;
       const voice = elSettingVoice.value || void 0;
       const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
       const thinkingBudget = elSettingThinkingBudget ? parseInt(elSettingThinkingBudget.value, 10) || 1024 : 1024;
@@ -2375,7 +2385,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     elBtnStopAudio.onclick = () => {
       audioPlayer?.stopPlayback();
       elBtnStopAudio.style.display = "none";
-      updateActivity("Model: gemini-3.8-live | Interrupted");
+      updateActivity(`Model: ${activeModelName()} | Interrupted`);
       elVoiceStatusText.textContent = "Playback stopped";
       if (isConnected) updateStatus("live", "Connected");
       appendTranscript("tool", "[Notice] Assistant audio playback stopped by user");
@@ -2391,7 +2401,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
     if (!text || !text.trim()) return;
     const prompt = text.trim();
     appendTranscript("user", prompt);
-    updateActivity("Gemini 3.8 Live thinking...");
+    updateActivity(`${activeModelName()} thinking...`);
     visualizer?.setMode("speaking");
     try {
       const res = await host.serviceRequest({
@@ -2407,7 +2417,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }
     } catch (err) {
       appendTranscript("tool", `[Error] Failed to send prompt: ${err.message}`);
-      updateActivity("Model: gemini-3.8-live | Standby");
+      updateActivity(`Model: ${activeModelName()} | Standby`);
       visualizer?.setMode("idle");
     }
   }
@@ -2456,7 +2466,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       elBtnMute.classList.remove("btn-danger");
       elVoiceStatusText.textContent = "Listening for speech...";
       visualizer?.setMode("listening");
-      updateActivity("Model: gemini-3.8-live | Standby");
+      updateActivity(`Model: ${activeModelName()} | Standby`);
     }
   };
   elBtnConnect.onclick = () => {
@@ -2536,11 +2546,11 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   });
   host.onSettings((settings) => {
     if (settings) {
-      if (settings["model"]) elSettingModel.value = normalizeModel(settings["model"]);
+      if (settings["model"]) elSettingModel.value = normalizeGeminiModel(settings["model"]);
       if (settings["voice"]) elSettingVoice.value = settings["voice"];
       if (settings["api-key"]) elSettingApiKey.value = settings["api-key"];
     }
   });
   updateStatus("disconnected", "Disconnected");
-  updateActivity("Model: gemini-3.8-live");
+  updateActivity(`Model: ${activeModelName()}`);
 })();

@@ -142,6 +142,7 @@ export {
 } from './roster.js';
 export { ToolExecutor, UI_ACTIONS } from './tool-executor.js';
 export { resolveProjectDirectory } from './config.js';
+export { DEFAULT_GEMINI_MODEL, normalizeGeminiModel, modelDisplayName } from '../shared/model.js';
 export { SessionReader } from './session-reader.js';
 export {
   formatDurationHuman,

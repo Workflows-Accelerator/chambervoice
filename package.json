@@ -50,7 +50,8 @@
         "settings": [
           {
             "id": "model",
-            "label": "Model (default: models/gemini-3.8-live)"
+            "label": "Model (default: models/gemini-3.8-live)",
+            "placeholder": "models/gemini-3.8-live"
           },
           {
             "id": "voice",

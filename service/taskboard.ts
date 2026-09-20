@@ -3,6 +3,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { TOOL_DECLARATIONS, ToolFunctionDeclaration } from './tools.js';
 import { resolveDataDir } from './config.js';
+// Imported from shared rather than via ./config.js: config.ts already imports
+// this module, and routing through it would deepen that cycle.
+import { modelDisplayName } from '../shared/model.js';
 
 export const TASKBOARD_TOOL_DECLARATION: ToolFunctionDeclaration = {
   name: 'list_task_board_tasks',
@@ -34,6 +37,8 @@ export function buildLiveSystemPrompt(options?: {
   basePrompt?: string;
   systemPromptContext?: string;
   taskboardEnabled?: boolean;
+  /** Model actually driving the call, so the prompt never misstates it. */
+  model?: string;
 }): string {
   const baseToolsList = `- openchamber(action, parameters): Unified control tool for OpenChamber projects and agent sessions.
   * action: 'projects.list' — Call this when the developer asks what projects are available or wants to switch projects.
@@ -73,7 +78,7 @@ export function buildLiveSystemPrompt(options?: {
 - When the developer wants to tackle a task from the board, propose launching a worktree session tied to that task's issue.`
     : '';
 
-  const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice engineering partner and supervisor for OpenChamber powered by Gemini 3.8 Live.
+  const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice engineering partner and supervisor for OpenChamber powered by ${modelDisplayName(options?.model)}.
 You sit beside the developer, collaborating over voice to brainstorm, design solutions, and coordinate autonomous coding agents running across isolated git worktrees and project workspaces.
 
 Strict Language Constraint:

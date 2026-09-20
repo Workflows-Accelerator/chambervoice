@@ -62,7 +62,11 @@ describe('Gemini Live Protocol & Framing', () => {
     }
 
     assert.ok(lastReceivedSetup, 'Setup message should have been received by mock server');
-    assert.equal(lastReceivedSetup.model, 'models/gemini-3.8-live');
+    // The requested model must reach the wire unchanged. This previously
+    // asserted 'models/gemini-3.8-live': the old normalizer rewrote any id
+    // containing "3.8" to the default, so asking for flash silently connected
+    // to a different model and the test codified that substitution.
+    assert.equal(lastReceivedSetup.model, 'models/gemini-3.8-flash-live');
     assert.equal(lastReceivedSetup.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName, 'Aoede');
 
     const tools = lastReceivedSetup.tools?.[0]?.functionDeclarations;

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GeminiLiveSession, TranscriptEvent } from './gemini-live.js';
-import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel, resolveProjectDirectory } from './config.js';
+import { ServiceConfig, resolveGeminiApiKey, normalizeGeminiModel, modelDisplayName, resolveProjectDirectory } from './config.js';
 import { ChamberVoiceLiveServer } from './live-server.js';
 import { LIVE_PAGE_VERSION } from './live-page.js';
 import { TOOL_DECLARATIONS } from './tools.js';
@@ -294,6 +294,10 @@ export class ChamberVoiceServer {
         callDurationSeconds: Math.round(callDurationSeconds),
         activeCallSeconds: Math.round(activeCallSeconds),
         callStartedAt: this.callStartedAt,
+        // The surfaces that show cost also name the model. Sending it with the
+        // figures keeps the label honest instead of baking a name into markup
+        // that never updates when the model changes.
+        model: modelDisplayName(this.config.model),
       };
     }
     return {
@@ -303,6 +307,7 @@ export class ChamberVoiceServer {
       callDurationSeconds: Math.round(callDurationSeconds),
       activeCallSeconds: Math.round(activeCallSeconds),
       callStartedAt: this.callStartedAt,
+      model: modelDisplayName(this.config.model),
     };
   }
 

@@ -175,12 +175,13 @@ export class GeminiLiveSession extends EventEmitter {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.setupSent = true;
 
-    const modelName = normalizeGeminiModel(this.options.model || 'models/gemini-3.8-live');
+    const modelName = normalizeGeminiModel(this.options.model);
     const voiceName = this.options.voice || 'Puck';
 
     const systemPrompt = buildLiveSystemPrompt({
       systemPromptContext: this.options.systemPrompt,
       taskboardEnabled: this.options.taskboardEnabled,
+      model: modelName,
     });
 
     const tools = getToolDeclarations({

@@ -366,6 +366,18 @@ var TOOL_DECLARATIONS = [
   }
 ];
 
+// shared/model.ts
+var DEFAULT_GEMINI_MODEL = "models/gemini-3.8-live";
+function normalizeGeminiModel(raw) {
+  if (typeof raw !== "string") return DEFAULT_GEMINI_MODEL;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return DEFAULT_GEMINI_MODEL;
+  return trimmed.startsWith("models/") ? trimmed : `models/${trimmed}`;
+}
+function modelDisplayName(model) {
+  return normalizeGeminiModel(model).replace(/^models\//, "");
+}
+
 // service/taskboard.ts
 var TASKBOARD_TOOL_DECLARATION = {
   name: "list_task_board_tasks",
@@ -421,7 +433,7 @@ When planning work or reviewing progress:
 - Check the task board with list_task_board_tasks() to identify active issues and open tickets.
 - Relate what coding agents are working on to specific tasks on the board.
 - When the developer wants to tackle a task from the board, propose launching a worktree session tied to that task's issue.` : "";
-  const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice engineering partner and supervisor for OpenChamber powered by Gemini 3.8 Live.
+  const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice engineering partner and supervisor for OpenChamber powered by ${modelDisplayName(options?.model)}.
 You sit beside the developer, collaborating over voice to brainstorm, design solutions, and coordinate autonomous coding agents running across isolated git worktrees and project workspaces.
 
 Strict Language Constraint:
@@ -735,19 +747,6 @@ function resolveGeminiApiKey(inMemoryOverride) {
   }
   return null;
 }
-function normalizeGeminiModel(raw) {
-  if (!raw || typeof raw !== "string") {
-    return "models/gemini-3.8-live";
-  }
-  const trimmed = raw.trim();
-  if (trimmed.includes("3.8")) {
-    return "models/gemini-3.8-live";
-  }
-  if (!trimmed.startsWith("models/")) {
-    return `models/${trimmed}`;
-  }
-  return trimmed;
-}
 function resolveThinkingConfig() {
   try {
     const dataDir = resolveDataDir();
@@ -768,7 +767,7 @@ function resolveThinkingConfig() {
 function loadInitialConfig() {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || "3333", 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
-  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || "models/gemini-3.8-live");
+  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL);
   let voice = process.env.GEMINI_VOICE || "Puck";
   try {
     const dataDir = resolveDataDir();
@@ -1194,11 +1193,12 @@ var GeminiLiveSession = class extends EventEmitter {
   sendSetupMessage() {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.setupSent = true;
-    const modelName = normalizeGeminiModel(this.options.model || "models/gemini-3.8-live");
+    const modelName = normalizeGeminiModel(this.options.model);
     const voiceName = this.options.voice || "Puck";
     const systemPrompt = buildLiveSystemPrompt({
       systemPromptContext: this.options.systemPrompt,
-      taskboardEnabled: this.options.taskboardEnabled
+      taskboardEnabled: this.options.taskboardEnabled,
+      model: modelName
     });
     const tools = getToolDeclarations({
       taskboardEnabled: this.options.taskboardEnabled
@@ -3677,7 +3677,7 @@ function renderLivePage(options) {
     <div class="cost-summary-card">
       <div class="cost-summary-label">Estimated Total Cost</div>
       <div class="cost-summary-val" id="csTotalCost">$0.0000</div>
-      <div class="cost-summary-sub" id="csModelName">Gemini 3.8 Live</div>
+      <div class="cost-summary-sub" id="csModelName">&mdash;</div>
     </div>
 
     <div class="cost-grid" style="margin-bottom: 2px;">
@@ -4491,6 +4491,11 @@ function renderLivePage(options) {
 
       var elCsTotal = document.getElementById('csTotalCost');
       if (elCsTotal && text) elCsTotal.textContent = text;
+
+      // Name the model the figures were actually billed against, rather than a
+      // name baked into the markup that never changes.
+      var elCsModel = document.getElementById('csModelName');
+      if (elCsModel && costData.model) elCsModel.textContent = costData.model;
 
       if (costData.formatted) {
         var elAudioIn = document.getElementById('csAudioInVal');
@@ -7455,7 +7460,11 @@ var ChamberVoiceServer = class {
         standbySavedUsd,
         callDurationSeconds: Math.round(callDurationSeconds),
         activeCallSeconds: Math.round(activeCallSeconds),
-        callStartedAt: this.callStartedAt
+        callStartedAt: this.callStartedAt,
+        // The surfaces that show cost also name the model. Sending it with the
+        // figures keeps the label honest instead of baking a name into markup
+        // that never updates when the model changes.
+        model: modelDisplayName(this.config.model)
       };
     }
     return {
@@ -7464,7 +7473,8 @@ var ChamberVoiceServer = class {
       standbySavedUsd,
       callDurationSeconds: Math.round(callDurationSeconds),
       activeCallSeconds: Math.round(activeCallSeconds),
-      callStartedAt: this.callStartedAt
+      callStartedAt: this.callStartedAt,
+      model: modelDisplayName(this.config.model)
     };
   }
   /** Snapshot a voice window receives the moment it connects. */
@@ -9396,6 +9406,7 @@ export {
   ChamberVoiceLogger,
   ChamberVoiceServer,
   ConversationCompactor,
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_LIVE_PORT,
   DEFAULT_MODEL_PRICING,
   GeminiLiveSession,
@@ -9434,6 +9445,8 @@ export {
   getToolDeclarations,
   isTaskboardInstalled,
   loadInitialConfig,
+  modelDisplayName,
+  normalizeGeminiModel,
   renderAudioScript,
   renderCaptureWorkletSource,
   renderLivePage,

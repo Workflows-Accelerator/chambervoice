@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { isTaskboardInstalled } from './taskboard.js';
+import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from '../shared/model.js';
 
 export interface ServiceConfig {
   port: number;
@@ -202,19 +203,7 @@ export function resolveGeminiApiKey(inMemoryOverride?: string | null): string | 
   return null;
 }
 
-export function normalizeGeminiModel(raw?: string | null): string {
-  if (!raw || typeof raw !== 'string') {
-    return 'models/gemini-3.8-live';
-  }
-  const trimmed = raw.trim();
-  if (trimmed.includes('3.8')) {
-    return 'models/gemini-3.8-live';
-  }
-  if (!trimmed.startsWith('models/')) {
-    return `models/${trimmed}`;
-  }
-  return trimmed;
-}
+export { DEFAULT_GEMINI_MODEL, normalizeGeminiModel, modelDisplayName } from '../shared/model.js';
 
 export function resolveThinkingConfig(): { thinkingEnabled: boolean; thinkingBudget: number } {
   try {
@@ -236,7 +225,7 @@ export function resolveThinkingConfig(): { thinkingEnabled: boolean; thinkingBud
 export function loadInitialConfig(): ServiceConfig {
   const port = parseInt(process.env.OPENCHAMBER_SERVICE_PORT || '3333', 10);
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN || '';
-  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || 'models/gemini-3.8-live');
+  let model = normalizeGeminiModel(process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL);
   let voice = process.env.GEMINI_VOICE || 'Puck';
 
   try {

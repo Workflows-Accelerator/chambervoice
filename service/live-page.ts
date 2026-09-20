@@ -1212,7 +1212,7 @@ export function renderLivePage(options: LivePageOptions): string {
     <div class="cost-summary-card">
       <div class="cost-summary-label">Estimated Total Cost</div>
       <div class="cost-summary-val" id="csTotalCost">$0.0000</div>
-      <div class="cost-summary-sub" id="csModelName">Gemini 3.8 Live</div>
+      <div class="cost-summary-sub" id="csModelName">&mdash;</div>
     </div>
 
     <div class="cost-grid" style="margin-bottom: 2px;">
@@ -2026,6 +2026,11 @@ export function renderLivePage(options: LivePageOptions): string {
 
       var elCsTotal = document.getElementById('csTotalCost');
       if (elCsTotal && text) elCsTotal.textContent = text;
+
+      // Name the model the figures were actually billed against, rather than a
+      // name baked into the markup that never changes.
+      var elCsModel = document.getElementById('csModelName');
+      if (elCsModel && costData.model) elCsModel.textContent = costData.model;
 
       if (costData.formatted) {
         var elAudioIn = document.getElementById('csAudioInVal');

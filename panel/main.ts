@@ -11,6 +11,7 @@ import {
   formatRelativeTime,
 } from '../shared/duration.js';
 import { formatTranscriptForClipboard, FormattedTranscriptMessage } from '../shared/transcript-export.js';
+import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel, modelDisplayName } from '../shared/model.js';
 
 // ==========================================
 // Types & Interfaces
@@ -30,13 +31,14 @@ interface SessionSummary {
   outcome?: string | null;
 }
 
-function normalizeModel(m?: string | null): string {
-  if (!m || typeof m !== 'string') return 'models/gemini-3.8-live';
-  const trimmed = m.trim();
-  if (trimmed.includes('3.8')) return 'models/gemini-3.8-live';
-  if (!trimmed.startsWith('models/')) return `models/${trimmed}`;
-  return trimmed;
-}
+/**
+ * The model the panel currently believes is connected, kept as state so status
+ * text can report the truth instead of a hardcoded name.
+ */
+let activeModel: string = DEFAULT_GEMINI_MODEL;
+
+/** Short model name for status lines, with the `models/` prefix removed. */
+const activeModelName = (): string => modelDisplayName(activeModel);
 
 // ==========================================
 // Initialization & Host Connection
@@ -296,10 +298,10 @@ function setupAudioPipeline() {
         if (elBtnStopAudio) elBtnStopAudio.style.display = 'inline-flex';
         updateActivity('Assistant speaking (click Stop to interrupt)');
         updateStatus('speaking', 'Speaking');
-        elVoiceStatusText.textContent = 'Gemini 3.8 speaking...';
+        elVoiceStatusText.textContent = `${activeModelName()} speaking...`;
       } else {
         if (elBtnStopAudio) elBtnStopAudio.style.display = 'none';
-        updateActivity('Model: gemini-3.8-live | Standby');
+        updateActivity(`Model: ${activeModelName()} | Standby`);
         visualizer?.setMode(audioRecorder?.getIsMuted() ? 'muted' : 'listening');
         elVoiceStatusText.textContent = audioRecorder?.getIsMuted() ? 'Microphone muted' : 'Listening for speech...';
         if (isConnected) updateStatus('live', 'Connected');
@@ -321,7 +323,7 @@ function setupAudioPipeline() {
         } else {
           visualizer?.setMode('listening');
           elVoiceStatusText.textContent = 'Listening for speech...';
-          updateActivity('Model: gemini-3.8-live | Standby');
+          updateActivity(`Model: ${activeModelName()} | Standby`);
         }
       }
     },
@@ -502,13 +504,13 @@ function handleServicePayload(data: any) {
       updateStatus('live', 'Connected');
       elConnectLabel.textContent = 'Disconnect';
       elBtnConnect.className = 'btn btn-danger';
-      updateActivity('Model: gemini-3.8-live | Connected');
+      updateActivity(`Model: ${activeModelName()} | Connected`);
     } else if (!data.connected && isConnected) {
       isConnected = false;
       updateStatus('disconnected', 'Disconnected');
       elConnectLabel.textContent = 'Connect';
       elBtnConnect.className = 'btn btn-primary';
-      updateActivity('Model: gemini-3.8-live | Disconnected');
+      updateActivity(`Model: ${activeModelName()} | Disconnected`);
     }
   }
 }
@@ -641,7 +643,7 @@ async function executeToolCall(call: { callId: string; name: string; args: Recor
     appendTranscript('tool', `[Error] Tool failure: ${output.error}`);
   }
 
-  updateActivity('Model: gemini-3.8-live | Standby');
+  updateActivity(`Model: ${activeModelName()} | Standby`);
 
   try {
     await host.serviceRequest({
@@ -771,7 +773,8 @@ async function loadSavedSettings() {
     const savedVoice = await host.storage.get('gemini_voice');
 
     if (typeof savedKey === 'string') elSettingApiKey.value = savedKey;
-    elSettingModel.value = typeof savedModel === 'string' ? normalizeModel(savedModel) : 'models/gemini-3.8-live';
+    elSettingModel.value = normalizeGeminiModel(typeof savedModel === 'string' ? savedModel : DEFAULT_GEMINI_MODEL);
+    activeModel = elSettingModel.value;
     if (typeof savedVoice === 'string') elSettingVoice.value = savedVoice;
 
     const savedThinking = await host.storage.get('gemini_thinking_enabled');
@@ -821,9 +824,10 @@ elSettingThinking?.addEventListener('change', () => {
 
 async function saveSettings() {
   const apiKey = elSettingApiKey.value.trim();
-  const rawModel = elSettingModel.value.trim() || 'models/gemini-3.8-live';
-  const model = normalizeModel(rawModel);
+  const rawModel = elSettingModel.value.trim() || DEFAULT_GEMINI_MODEL;
+  const model = normalizeGeminiModel(rawModel);
   elSettingModel.value = model;
+  activeModel = model;
   const voice = elSettingVoice.value;
   const taskboardEnabled = elSettingTaskboard ? elSettingTaskboard.checked : false;
   const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
@@ -895,8 +899,8 @@ async function toggleConnection() {
 
   updateStatus('connecting', 'Connecting...');
   elConnectLabel.textContent = 'Connecting...';
-  appendTranscript('tool', '[Notice] Connecting to Gemini 3.8 Live...');
-  updateActivity('Connecting to Gemini 3.8 Live...');
+  appendTranscript('tool', `[Notice] Connecting to ${activeModelName()}...`);
+  updateActivity(`Connecting to ${activeModelName()}...`);
 
   // The panel cannot open the microphone: this iframe is sandboxed without
   // allow-same-origin, so its origin is opaque and the browser refuses
@@ -906,7 +910,8 @@ async function toggleConnection() {
 
   try {
     const apiKey = elSettingApiKey.value.trim() || undefined;
-    const model = normalizeModel(elSettingModel.value.trim() || 'models/gemini-3.8-live');
+    const model = normalizeGeminiModel(elSettingModel.value.trim() || DEFAULT_GEMINI_MODEL);
+    activeModel = model;
     const voice = elSettingVoice.value || undefined;
     const thinkingEnabled = elSettingThinking ? elSettingThinking.checked : false;
     const thinkingBudget = elSettingThinkingBudget ? parseInt(elSettingThinkingBudget.value, 10) || 1024 : 1024;
@@ -972,7 +977,7 @@ if (elBtnStopAudio) {
   elBtnStopAudio.onclick = () => {
     audioPlayer?.stopPlayback();
     elBtnStopAudio.style.display = 'none';
-    updateActivity('Model: gemini-3.8-live | Interrupted');
+    updateActivity(`Model: ${activeModelName()} | Interrupted`);
     elVoiceStatusText.textContent = 'Playback stopped';
     if (isConnected) updateStatus('live', 'Connected');
     appendTranscript('tool', '[Notice] Assistant audio playback stopped by user');
@@ -988,7 +993,7 @@ async function sendUserPrompt(text: string) {
   if (!text || !text.trim()) return;
   const prompt = text.trim();
   appendTranscript('user', prompt);
-  updateActivity('Gemini 3.8 Live thinking...');
+  updateActivity(`${activeModelName()} thinking...`);
   visualizer?.setMode('speaking');
 
   try {
@@ -1005,7 +1010,7 @@ async function sendUserPrompt(text: string) {
     }
   } catch (err: any) {
     appendTranscript('tool', `[Error] Failed to send prompt: ${err.message}`);
-    updateActivity('Model: gemini-3.8-live | Standby');
+    updateActivity(`Model: ${activeModelName()} | Standby`);
     visualizer?.setMode('idle');
   }
 }
@@ -1057,7 +1062,7 @@ elBtnMute.onclick = () => {
     elBtnMute.classList.remove('btn-danger');
     elVoiceStatusText.textContent = 'Listening for speech...';
     visualizer?.setMode('listening');
-    updateActivity('Model: gemini-3.8-live | Standby');
+    updateActivity(`Model: ${activeModelName()} | Standby`);
   }
 };
 
@@ -1150,11 +1155,11 @@ host.onReady((ctx) => {
 
 host.onSettings((settings) => {
   if (settings) {
-    if (settings['model']) elSettingModel.value = normalizeModel(settings['model']);
+    if (settings['model']) elSettingModel.value = normalizeGeminiModel(settings['model']);
     if (settings['voice']) elSettingVoice.value = settings['voice'];
     if (settings['api-key']) elSettingApiKey.value = settings['api-key'];
   }
 });
 
 updateStatus('disconnected', 'Disconnected');
-updateActivity('Model: gemini-3.8-live');
+updateActivity(`Model: ${activeModelName()}`);
