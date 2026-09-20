@@ -120,7 +120,7 @@ var TOOL_DECLARATIONS = [
   },
   {
     name: "answer_session_question",
-    description: "Submits the user's chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. Read the question and its options aloud and get the user's decision before calling this.",
+    description: "Submits the user's chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order.",
     parameters: {
       type: "object",
       properties: {
@@ -130,14 +130,14 @@ var TOOL_DECLARATIONS = [
         },
         answer: {
           type: "string",
-          description: "The user's chosen option label, or their own answer when the question allows one"
+          description: "The user's chosen option label, or their own answer when the question allows one (for single-question requests)"
         },
         answers: {
           type: "array",
-          description: "Optional list of answers in order if the request contains multiple questions, or multiple selected choices for a multi-select question",
+          description: "Required when the request is a bundle of multiple questions: a list of chosen answers in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question",
           items: {
             type: "string",
-            description: "Answer choice or label"
+            description: "Answer choice or label for a question"
           }
         },
         request_id: {
@@ -342,8 +342,16 @@ Tool Usage Strategy & Context:
   * Blocked sessions ('waiting-permission' / 'waiting-question') are urgent: notify the developer promptly so work doesn't stall.
   * When an agent session enters 'waiting-question':
     1. Immediately fetch its question and choices using get_pending_question(session_id) or get_session_details(session_id).
-    2. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1] or [choice 2]. How should it proceed?").
-    3. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
+    2. Check if it is a single question or a bundle of multiple questions.
+    3. Proactively explain the blocker over voice: state the question clearly and list candidate options concisely (e.g. "The auth session is blocked with a question: [question]. The choices are: [choice 1] or [choice 2]. How should it proceed?").
+    4. Listen for the developer's spoken decision, confirm it, and submit it using answer_session_question(session_id, answer). NEVER tell the developer to open OpenChamber on a desktop to answer a question when you can answer it directly hands-free.
+  * Bundled questions (Multiple Questions Asked Together):
+    - When get_pending_question returns isBundle: true or multiple questions:
+      1. Mention the question count (e.g. "The agent has a bundle of 3 questions for us...").
+      2. Walk through each question and its choices conversationally with the developer.
+      3. Collect the developer's choice for EACH question.
+      4. DO NOT submit partial answers! The tool rejects submissions if any question is left unanswered.
+      5. Pass answers: [choice1, choice2, ...] with answers for all questions in order.
   * Confirmation & Uncertainty Protocol for questions:
     - DO NOT rush to immediately submit an answer if the developer's response is ambiguous, terse, or if they sound unsure.
     - If the developer asks for clarification, says "I don't know", or gives a vague word (like "stay", "maybe", or "sure"), explain the differences or trade-offs conversationally.
@@ -5435,10 +5443,17 @@ var ToolExecutor = class {
     try {
       const pending = await this.host.getPendingQuestion(sessionId, directory);
       if (!pending) return null;
+      const questions = Array.isArray(pending.questions) ? pending.questions : [];
+      const questionCount = questions.length;
+      const isBundle = questionCount > 1;
+      const instructions = isBundle ? `This request is a bundle of ${questionCount} questions. All questions must be answered before submitting: ` + questions.map((q, i) => `Q${i + 1}: ${q.header || q.question}`).join("; ") + `. Walk through all ${questionCount} questions with the developer, collect their choices, and pass answers: [ans1, ans2, ...] to answer_session_question. Do NOT submit a partial answer.` : "Present the question and options, confirm the developer decision, and submit using answer_session_question.";
       return {
         requestId: pending.requestId,
         sessionId: pending.sessionId,
-        questions: pending.questions
+        questions,
+        questionCount,
+        isBundle,
+        instructions
       };
     } catch (error) {
       if (bestEffort) return null;
@@ -5476,6 +5491,26 @@ var ToolExecutor = class {
       }
     } else {
       normalizedAnswers = [[String(answer)]];
+    }
+    if (pending && Array.isArray(pending.questions) && pending.questions.length > 1) {
+      const expectedCount = pending.questions.length;
+      const providedCount = normalizedAnswers.length;
+      if (providedCount < expectedCount) {
+        const unanswered = pending.questions.slice(providedCount);
+        const unansweredHeaders = unanswered.map((q, idx) => `Q${providedCount + idx + 1}: "${q.header || q.question}"`).join("; ");
+        return {
+          error: `This question request contains a bundle of ${expectedCount} questions, but only ${providedCount} answer(s) were provided. All questions in the bundle must be answered before submitting; partial submissions are rejected. Unanswered questions: ${unansweredHeaders}. Please ask the developer for their choices on the remaining questions, then submit answers for all questions together: answers: [${pending.questions.map((_, i) => `choice${i + 1}`).join(", ")}].`
+        };
+      }
+    }
+    for (let i = 0; i < normalizedAnswers.length; i++) {
+      const sub = normalizedAnswers[i];
+      if (!sub || sub.length === 0 || sub.every((s) => !s || !s.trim())) {
+        const qHeader = pending?.questions?.[i]?.header || pending?.questions?.[i]?.question || `Question ${i + 1}`;
+        return {
+          error: `Question ${i + 1} ("${qHeader}") has an empty answer. Please provide a valid answer for all questions in the bundle.`
+        };
+      }
     }
     await this.host.replyQuestion(requestId, normalizedAnswers, directory);
     return {
@@ -5714,7 +5749,7 @@ var ChamberVoiceServer = class {
         }
         let alertText = null;
         if (isQuestion) {
-          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}") (or get_session_details("${s.id}")), explain the question and candidate options concisely over voice, and ask the developer how to proceed before submitting their answer using answer_session_question("${s.id}", answer). Do NOT tell the developer to open OpenChamber on a desktop.]`;
+          alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}"). Note: If the request is a bundle of multiple questions, walk through ALL questions conversationally with the developer to collect their choice for each one, then submit answers: [ans1, ans2, ...] together. Partial answers will be rejected by the tool. Do NOT tell the developer to open OpenChamber on a desktop.]`;
         } else if (isPermission) {
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || "default"}") is in 'waiting-permission' state and requires permission approval. Notify the user over voice.]`;
         } else if (isError) {

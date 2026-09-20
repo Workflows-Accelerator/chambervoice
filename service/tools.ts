@@ -130,7 +130,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   {
     name: 'answer_session_question',
     description:
-      'Submits the user\'s chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. Read the question and its options aloud and get the user\'s decision before calling this.',
+      'Submits the user\'s chosen answer to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order.',
     parameters: {
       type: 'object',
       properties: {
@@ -140,14 +140,14 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         },
         answer: {
           type: 'string',
-          description: 'The user\'s chosen option label, or their own answer when the question allows one',
+          description: 'The user\'s chosen option label, or their own answer when the question allows one (for single-question requests)',
         },
         answers: {
           type: 'array',
-          description: 'Optional list of answers in order if the request contains multiple questions, or multiple selected choices for a multi-select question',
+          description: 'Required when the request is a bundle of multiple questions: a list of chosen answers in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question',
           items: {
             type: 'string',
-            description: 'Answer choice or label',
+            description: 'Answer choice or label for a question',
           },
         },
         request_id: {

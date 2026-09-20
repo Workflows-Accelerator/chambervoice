@@ -612,6 +612,132 @@ describe('Tool executor', () => {
       assert.deepEqual(replyCall.answers, [['Tag A', 'Tag B']]);
     });
 
+    test('get_pending_question flags bundled questions with isBundle and instructions', async () => {
+      const bundle3 = {
+        requestId: 'que_b3',
+        sessionId: 'ses_b3',
+        questions: [
+          { header: 'Language', question: 'Primary language?' },
+          { header: 'Testing', question: 'Testing preference?' },
+          { header: 'Architecture', question: 'Repository structure?' },
+        ],
+      };
+      const host = makeHost({ pendingQuestion: bundle3 });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('get_pending_question', { session_id: 'ses_b3' }, ctx(), 'c-qb3');
+
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.isBundle, true);
+      assert.equal(outcome.result.questionCount, 3);
+      assert.match(outcome.result.instructions, /bundle of 3 questions/i);
+    });
+
+    test('answer_session_question rejects partial submission when bundled questions are not all answered', async () => {
+      const bundle3 = {
+        requestId: 'que_b3',
+        sessionId: 'ses_b3',
+        questions: [
+          { header: 'Language', question: 'Primary language?' },
+          { header: 'Testing', question: 'Testing preference?' },
+          { header: 'Architecture', question: 'Repository structure?' },
+        ],
+      };
+      const host = makeHost({ pendingQuestion: bundle3 });
+      const executor = new ToolExecutor(host);
+
+      // Caller only provided 1 answer ('TypeScript') for a 3-question bundle
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_b3', answer: 'TypeScript' },
+        ctx(),
+        'c-qb-partial',
+      );
+
+      assert.ok(outcome.result.error, 'Partial answer to bundled question must be rejected');
+      assert.match(outcome.result.error, /bundle of 3 questions/i);
+      assert.match(outcome.result.error, /All questions in the bundle must be answered/i);
+      assert.match(outcome.result.error, /Testing/i);
+      assert.match(outcome.result.error, /Architecture/i);
+
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.equal(replyCall, undefined, 'Host reply endpoint must not be invoked on partial answer');
+    });
+
+    test('openchamber session.answer rejects partial submission for bundled questions', async () => {
+      const bundle3 = {
+        requestId: 'que_b3',
+        sessionId: 'ses_b3',
+        questions: [
+          { header: 'Language', question: 'Primary language?' },
+          { header: 'Testing', question: 'Testing preference?' },
+        ],
+      };
+      const host = makeHost({ pendingQuestion: bundle3 });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('openchamber', {
+        action: 'session.answer',
+        parameters: { sessionId: 'ses_b3', answer: 'TypeScript' },
+      }, ctx(), 'c-oc-partial');
+
+      assert.ok(outcome.result.error);
+      assert.match(outcome.result.error, /bundle of 2 questions/i);
+      assert.equal(host.calls.find((c) => c.method === 'replyQuestion'), undefined);
+    });
+
+    test('answer_session_question succeeds when all bundled questions are answered in array', async () => {
+      const bundle3 = {
+        requestId: 'que_b3',
+        sessionId: 'ses_b3',
+        questions: [
+          { header: 'Language', question: 'Primary language?' },
+          { header: 'Testing', question: 'Testing preference?' },
+          { header: 'Architecture', question: 'Repository structure?' },
+        ],
+      };
+      const host = makeHost({ pendingQuestion: bundle3 });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_b3', answers: ['TypeScript', 'Full E2E', 'Monorepo'] },
+        ctx(),
+        'c-qb-full',
+      );
+
+      assert.equal(outcome.result.ok, true);
+      assert.equal(outcome.result.status, 'answered');
+      const replyCall = host.calls.find((c) => c.method === 'replyQuestion');
+      assert.ok(replyCall);
+      assert.deepEqual(replyCall.answers, [['TypeScript'], ['Full E2E'], ['Monorepo']]);
+    });
+
+    test('answer_session_question rejects submissions with empty answers for any question in bundle', async () => {
+      const bundle3 = {
+        requestId: 'que_b3',
+        sessionId: 'ses_b3',
+        questions: [
+          { header: 'Language', question: 'Primary language?' },
+          { header: 'Testing', question: 'Testing preference?' },
+        ],
+      };
+      const host = makeHost({ pendingQuestion: bundle3 });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute(
+        'answer_session_question',
+        { session_id: 'ses_b3', answers: ['TypeScript', '   '] },
+        ctx(),
+        'c-qb-blank',
+      );
+
+      assert.ok(outcome.result.error);
+      assert.match(outcome.result.error, /empty answer/i);
+      assert.match(outcome.result.error, /Testing/i);
+      assert.equal(host.calls.find((c) => c.method === 'replyQuestion'), undefined);
+    });
+
     test('approve_permission on waiting-question steers user to voice answer tool', async () => {
       const host = makeHost({
         sessions: [session('ses_wq', { title: 'Auth Config' })],

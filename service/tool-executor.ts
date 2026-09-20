@@ -659,10 +659,22 @@ export class ToolExecutor {
       const pending = await this.host.getPendingQuestion(sessionId, directory);
       if (!pending) return null;
 
+      const questions = Array.isArray(pending.questions) ? pending.questions : [];
+      const questionCount = questions.length;
+      const isBundle = questionCount > 1;
+      const instructions = isBundle
+        ? `This request is a bundle of ${questionCount} questions. All questions must be answered before submitting: `
+          + questions.map((q, i) => `Q${i + 1}: ${q.header || q.question}`).join('; ')
+          + `. Walk through all ${questionCount} questions with the developer, collect their choices, and pass answers: [ans1, ans2, ...] to answer_session_question. Do NOT submit a partial answer.`
+        : 'Present the question and options, confirm the developer decision, and submit using answer_session_question.';
+
       return {
         requestId: pending.requestId,
         sessionId: pending.sessionId,
-        questions: pending.questions,
+        questions,
+        questionCount,
+        isBundle,
+        instructions,
       };
     } catch (error) {
       if (bestEffort) return null;
@@ -712,6 +724,38 @@ export class ToolExecutor {
       }
     } else {
       normalizedAnswers = [[String(answer)]];
+    }
+
+    // Guard: for bundled questions (multiple questions asked together), all questions must be answered!
+    if (pending && Array.isArray(pending.questions) && pending.questions.length > 1) {
+      const expectedCount = pending.questions.length;
+      const providedCount = normalizedAnswers.length;
+
+      if (providedCount < expectedCount) {
+        const unanswered = pending.questions.slice(providedCount);
+        const unansweredHeaders = unanswered
+          .map((q, idx) => `Q${providedCount + idx + 1}: "${q.header || q.question}"`)
+          .join('; ');
+
+        return {
+          error:
+            `This question request contains a bundle of ${expectedCount} questions, but only ${providedCount} answer(s) were provided. `
+            + `All questions in the bundle must be answered before submitting; partial submissions are rejected. `
+            + `Unanswered questions: ${unansweredHeaders}. `
+            + `Please ask the developer for their choices on the remaining questions, then submit answers for all questions together: answers: [${pending.questions.map((_, i) => `choice${i + 1}`).join(', ')}].`,
+        };
+      }
+    }
+
+    // Guard: ensure no answer in the list is empty or whitespace
+    for (let i = 0; i < normalizedAnswers.length; i++) {
+      const sub = normalizedAnswers[i];
+      if (!sub || sub.length === 0 || sub.every((s) => !s || !s.trim())) {
+        const qHeader = pending?.questions?.[i]?.header || pending?.questions?.[i]?.question || `Question ${i + 1}`;
+        return {
+          error: `Question ${i + 1} ("${qHeader}") has an empty answer. Please provide a valid answer for all questions in the bundle.`,
+        };
+      }
     }
 
     await this.host.replyQuestion(requestId, normalizedAnswers, directory);
