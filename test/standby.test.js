@@ -147,6 +147,18 @@ describe('Server standby holds spoken alerts until wake', () => {
     assert.ok(sent.some((text) => text.includes('Task Blocked') && text.includes('waiting for your answer to a question')));
   });
 
+  test('reconcileSessionsOnConnect initiates conversation with proactive greeting when no session blockers exist', async () => {
+    sent.length = 0;
+    server.hostClient.listSessions = async () => [];
+    server.hostClient.getSessionActivity = async () => ({});
+    server.previousSessionStates.clear();
+
+    await server.reconcileSessionsOnConnect();
+
+    assert.equal(sent.length, 1, 'Must proactively greet the user so the model starts the talking');
+    assert.match(sent[0], /Start the conversation yourself by greeting them/);
+  });
+
   test('cold standby disconnects Gemini session to stop token billing and reconnects on wake', async () => {
     let disconnected = false;
     let connected = false;

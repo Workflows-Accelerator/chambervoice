@@ -338,7 +338,7 @@ body {
 }
 
 .pill {
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 7px;
   padding: 5px 11px;
@@ -1051,6 +1051,7 @@ body.has-captions .stage-hero {
   body { flex-direction: row; }
   .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   .sheet-handle { display: none !important; }
+  .pill { display: inline-flex; }
 
   #sheet, #taskSheet {
     position: static;

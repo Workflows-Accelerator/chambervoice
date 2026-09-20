@@ -668,6 +668,7 @@ export class ChamberVoiceServer {
 
     await this.pollSessionActivity();
 
+    let dispatchedCount = 0;
     // Check current sessions for active blockers or sessions that finished while away
     for (const s of this.latestSessions) {
       if (!s || !s.id) continue;
@@ -677,15 +678,18 @@ export class ChamberVoiceServer {
       if (activity === 'waiting-question') {
         const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") is currently waiting for your answer to a question. Call get_pending_question("${s.id}") and inform the developer immediately.]`;
         this.dispatchSessionAlert(s.id, 'waiting-question', s.title, text);
+        dispatchedCount++;
       } else if (activity === 'waiting-permission') {
         const isAuto = await this.hostClient.getSessionAutoAccept(s.id).catch(() => false);
         if (!isAuto) {
           const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") is currently waiting for permission approval. Call get_session_details("${s.id}") to inspect it, and inform the developer so you can approve, deny, or enable auto-accept mode.]`;
           this.dispatchSessionAlert(s.id, 'waiting-permission', s.title, text);
+          dispatchedCount++;
         }
       } else if (activity === 'retrying') {
         const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") encountered an error and is retrying. Notify the developer.]`;
         this.dispatchSessionAlert(s.id, 'retrying', s.title, text);
+        dispatchedCount++;
       } else if (
         activity === 'idle' &&
         ((prev &&
@@ -702,7 +706,21 @@ export class ChamberVoiceServer {
           ? `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || 'default'}") stopped with an error or failure. Notify the developer.]`
           : `[SYSTEM NOTIFICATION: While you were away, session "${s.title}" (worktree "${s.worktree || 'default'}") finished working and is now idle. Summarize that the agent completed its task.]`;
         this.dispatchSessionAlert(s.id, isFailed ? 'failed' : 'idle', s.title, text);
+        dispatchedCount++;
       }
+    }
+
+    // When connected without pending blockers or finished sessions, prompt the model to speak first
+    if (dispatchedCount === 0 && this.geminiSession) {
+      const activeCount = this.latestSessions.filter(
+        (s) => s.activity === 'busy' || s.activity === 'running' || s.activity === 'working',
+      ).length;
+      const sessionContext =
+        activeCount > 0
+          ? `There ${activeCount === 1 ? 'is 1 active agent session' : `are ${activeCount} active agent sessions`} running right now.`
+          : 'There are no active agent sessions running right now.';
+      const greetingPrompt = `[SYSTEM NOTIFICATION: The developer has just connected to this ChamberVoice session. Start the conversation yourself by greeting them warmly and concisely in 1-2 sentences. Let them know you're ready as their voice coding supervisor. ${sessionContext}]`;
+      this.geminiSession.sendProactivePrompt(greetingPrompt);
     }
   }
 

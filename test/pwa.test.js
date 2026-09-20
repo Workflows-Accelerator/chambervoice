@@ -215,4 +215,10 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
     assert.match(html, /#sheet\s*\.\s*sheet-close,\s*#taskSheet\s*\.\s*sheet-close\s*\{[^}]*display:\s*none\s*!important/, 'must hide mobile close button on desktop');
     assert.ok(html.includes('.task-list::-webkit-scrollbar'), 'task list must have styled desktop scrollbar');
   });
+
+  test('status pill is hidden on mobile and kept on desktop since the orb visualizes state', () => {
+    const html = liveSurface();
+    assert.match(html, /\.pill\s*\{[^}]*display:\s*none/, 'Status pill must be hidden on mobile');
+    assert.match(html, /@media\s*\(min-width:\s*900px\)[^{]*\{[\s\S]*?\.pill\s*\{[^}]*display:\s*inline-flex/, 'Status pill must be visible on desktop');
+  });
 });
