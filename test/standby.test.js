@@ -133,4 +133,32 @@ describe('Server standby holds spoken alerts until wake', () => {
     assert.ok(sent.some((text) => text.includes('Task Done') && text.includes('finished working and is now idle')));
     assert.ok(sent.some((text) => text.includes('Task Blocked') && text.includes('waiting for your answer to a question')));
   });
+
+  test('cold standby disconnects Gemini session to stop token billing and reconnects on wake', async () => {
+    let disconnected = false;
+    let connected = false;
+    let isConn = true;
+
+    gemini.disconnect = () => {
+      disconnected = true;
+      isConn = false;
+    };
+    gemini.connect = () => {
+      connected = true;
+      isConn = true;
+    };
+    gemini.getConnected = () => isConn;
+
+    server.handleLiveControl('standby', {});
+    // Wait for the compaction promise and cold disconnect to settle
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(disconnected, true, 'Gemini session must disconnect during cold standby');
+
+    server.handleLiveControl('wake', {});
+    assert.equal(connected, true, 'Gemini session must reconnect upon wake');
+
+    const hello = server.buildLiveHello();
+    assert.ok(hello.compaction, 'buildLiveHello must report compaction telemetry');
+    assert.equal(typeof hello.compaction.standbySavedSeconds, 'number');
+  });
 });

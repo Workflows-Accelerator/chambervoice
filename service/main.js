@@ -1214,6 +1214,13 @@ var GeminiLiveSession = class extends EventEmitter {
         thinkingBudget: this.options.thinkingBudget && this.options.thinkingBudget > 0 ? this.options.thinkingBudget : 1024
       };
     }
+    let promptWithCompaction = systemPrompt;
+    if (this.options.compactedContext && this.options.compactedContext.trim()) {
+      promptWithCompaction += `
+
+[Previous Conversation Summary & Compacted State]:
+${this.options.compactedContext.trim()}`;
+    }
     const setupPayload = {
       setup: {
         model: modelName,
@@ -1223,7 +1230,7 @@ var GeminiLiveSession = class extends EventEmitter {
         systemInstruction: {
           parts: [
             {
-              text: systemPrompt
+              text: promptWithCompaction
             }
           ]
         },
@@ -1235,6 +1242,7 @@ var GeminiLiveSession = class extends EventEmitter {
       }
     };
     this.ws.send(JSON.stringify(setupPayload));
+    this.dispatchNextQueuedAlert();
   }
   sendRealtimeAudio(base64Pcm16k) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
@@ -1267,7 +1275,12 @@ var GeminiLiveSession = class extends EventEmitter {
     return true;
   }
   sendProactivePrompt(alertText) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) {
+      if (!this.queuedProactiveAlerts.includes(alertText)) {
+        this.queuedProactiveAlerts.push(alertText);
+      }
+      return true;
+    }
     if (this.isModelResponding) {
       if (!this.queuedProactiveAlerts.includes(alertText)) {
         this.queuedProactiveAlerts.push(alertText);
@@ -6552,6 +6565,284 @@ var ToolExecutor = class {
   }
 };
 
+// service/compaction.ts
+var ConversationCompactor = class {
+  hostClient;
+  minTurns;
+  minTokens;
+  verbatimTurns;
+  inFlightController = null;
+  activeSummary = null;
+  lastCompactedIndex = 0;
+  log = getLogger();
+  constructor(hostClient, options = {}) {
+    this.hostClient = hostClient;
+    this.minTurns = options.minTurns ?? 8;
+    this.minTokens = options.minTokens ?? 3e3;
+    this.verbatimTurns = options.verbatimTurns ?? 6;
+  }
+  /**
+   * Estimate token count of text or transcript entries (~4 characters per token heuristic).
+   */
+  estimateTokens(entries, extraText = "") {
+    let charCount = extraText.length;
+    for (const e of entries) {
+      charCount += (e.text || "").length + 15;
+    }
+    return Math.ceil(charCount / 4);
+  }
+  /**
+   * Evaluates whether the accumulated entries exceed the minimum turns AND token threshold.
+   */
+  shouldCompact(entries) {
+    const conversational = entries.filter((e) => e.role === "user" || e.role === "model");
+    if (conversational.length < this.minTurns) {
+      return false;
+    }
+    const estimatedTokens = this.estimateTokens(entries, this.activeSummary || "");
+    return estimatedTokens >= this.minTokens;
+  }
+  /**
+   * Immediately abort any in-flight background compaction if user speaks or an alert arrives.
+   */
+  cancelInFlight() {
+    if (this.inFlightController) {
+      this.log.info("compaction.cancelled", { reason: "interrupted by user or alert" });
+      try {
+        this.inFlightController.abort();
+      } catch {
+      }
+      this.inFlightController = null;
+    }
+  }
+  isCompacting() {
+    return this.inFlightController !== null;
+  }
+  getActiveSummary() {
+    return this.activeSummary;
+  }
+  setActiveSummary(summary) {
+    this.activeSummary = summary;
+  }
+  getLastCompactedIndex() {
+    return this.lastCompactedIndex;
+  }
+  reset() {
+    this.cancelInFlight();
+    this.activeSummary = null;
+    this.lastCompactedIndex = 0;
+  }
+  /**
+   * Run background compaction on transcript entries using dynamic small-model resolution.
+   */
+  async compact(entries, options = {}) {
+    if (!options.force && !this.shouldCompact(entries)) {
+      const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
+      return {
+        compacted: false,
+        summary: this.activeSummary || void 0,
+        verbatimEntries: entries,
+        compactedCount: 0,
+        tokensBefore: currentTokens,
+        tokensAfter: currentTokens,
+        savedTokens: 0
+      };
+    }
+    this.cancelInFlight();
+    const controller = new AbortController();
+    this.inFlightController = controller;
+    try {
+      const totalEntries = entries.length;
+      const cutoff = Math.max(0, totalEntries - this.verbatimTurns);
+      const toCompact = entries.slice(0, cutoff);
+      const verbatim = entries.slice(cutoff);
+      if (toCompact.length === 0) {
+        const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
+        return {
+          compacted: false,
+          summary: this.activeSummary || void 0,
+          verbatimEntries: entries,
+          compactedCount: 0,
+          tokensBefore: currentTokens,
+          tokensAfter: currentTokens,
+          savedTokens: 0
+        };
+      }
+      const tokensBefore = this.estimateTokens(entries, this.activeSummary || "");
+      let conversationText = "";
+      if (this.activeSummary) {
+        conversationText += `Previous Context Summary:
+${this.activeSummary}
+
+`;
+      }
+      conversationText += `Recent Conversation Turns to Compact:
+`;
+      for (const e of toCompact) {
+        const prefix = e.role === "user" ? "User" : e.role === "model" ? "Voice Supervisor" : "Tool";
+        conversationText += `${prefix}: ${e.text}
+`;
+      }
+      const prompt = `Condense the following conversation history into a dense, structured context summary (under 250 words) for a voice coding assistant.
+Preserve:
+1. The active user goal, project, and worktree branches discussed.
+2. Technical decisions made, instructions given, and agent session outcomes.
+3. Any unresolved questions, blockers, or pending next steps.
+Omit filler, greetings, and conversational banter.
+
+${conversationText}`;
+      const system = "You are an expert technical assistant. Output only a dense, bulleted summary of technical conversation state.";
+      const result = await this.hostClient.generateSmallModelText({
+        prompt,
+        system,
+        maxOutputTokens: 500,
+        directory: options.directory,
+        signal: controller.signal
+      });
+      if (controller.signal.aborted) {
+        throw new Error("Compaction aborted");
+      }
+      this.activeSummary = result.text.trim();
+      this.lastCompactedIndex = cutoff;
+      const tokensAfter = this.estimateTokens(verbatim, this.activeSummary);
+      const savedTokens = Math.max(0, tokensBefore - tokensAfter);
+      this.log.info("compaction.completed", {
+        provider: result.providerID,
+        model: result.modelID,
+        compactedEntries: toCompact.length,
+        verbatimEntries: verbatim.length,
+        tokensBefore,
+        tokensAfter,
+        savedTokens
+      });
+      return {
+        compacted: true,
+        summary: this.activeSummary,
+        verbatimEntries: verbatim,
+        compactedCount: toCompact.length,
+        tokensBefore,
+        tokensAfter,
+        savedTokens
+      };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === "AbortError" || err?.message?.includes("aborted")) {
+        this.log.debug("compaction.aborted");
+      } else {
+        this.log.warn("compaction.failed", { error: err?.message || String(err) });
+      }
+      const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
+      return {
+        compacted: false,
+        summary: this.activeSummary || void 0,
+        verbatimEntries: entries,
+        compactedCount: 0,
+        tokensBefore: currentTokens,
+        tokensAfter: currentTokens,
+        savedTokens: 0
+      };
+    } finally {
+      if (this.inFlightController === controller) {
+        this.inFlightController = null;
+      }
+    }
+  }
+};
+
+// shared/transcript.js
+var __defProp = Object.defineProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+var normalizeRole = (role) => {
+  if (role === "user") return "user";
+  if (role === "tool") return "tool";
+  return "model";
+};
+var TranscriptLog = class {
+  constructor(options = {}) {
+    __publicField(this, "entries", []);
+    __publicField(this, "openTurns", /* @__PURE__ */ new Map());
+    __publicField(this, "counter", 0);
+    __publicField(this, "limit");
+    this.limit = options.limit ?? 400;
+  }
+  /**
+   * Apply one fragment. Returns the entry it belongs to, so a caller can
+   * update just that element instead of re-rendering the whole log.
+   */
+  apply(fragment) {
+    const role = normalizeRole(fragment.role);
+    const text = typeof fragment.text === "string" ? fragment.text : "";
+    const timestamp = fragment.timestamp ?? Date.now();
+    if (fragment.turnId && fragment.final && text.length === 0) {
+      const open = this.openTurns.get(fragment.turnId);
+      if (open) {
+        open.complete = true;
+        this.openTurns.delete(fragment.turnId);
+        return open;
+      }
+      return null;
+    }
+    if (text.length === 0) return null;
+    if (fragment.turnId) {
+      const open = this.openTurns.get(fragment.turnId);
+      if (open) {
+        open.text += text;
+        open.timestamp = timestamp;
+        if (fragment.final) {
+          open.complete = true;
+          this.openTurns.delete(fragment.turnId);
+        }
+        return open;
+      }
+      this.counter += 1;
+      const entry2 = {
+        id: `${fragment.turnId}`,
+        role,
+        text,
+        timestamp,
+        complete: fragment.final === true
+      };
+      this.entries.push(entry2);
+      if (!entry2.complete) this.openTurns.set(fragment.turnId, entry2);
+      this.trim();
+      return entry2;
+    }
+    this.counter += 1;
+    const entry = {
+      id: `entry-${this.counter}`,
+      role,
+      text,
+      timestamp,
+      complete: true
+    };
+    this.entries.push(entry);
+    this.trim();
+    return entry;
+  }
+  trim() {
+    while (this.entries.length > this.limit) {
+      const dropped = this.entries.shift();
+      if (dropped) {
+        for (const [key, value] of this.openTurns) {
+          if (value === dropped) this.openTurns.delete(key);
+        }
+      }
+    }
+  }
+  all() {
+    return this.entries.slice();
+  }
+  clear() {
+    this.entries = [];
+    this.openTurns.clear();
+  }
+  /** Close every open turn, for when a call ends mid-sentence. */
+  sealAll() {
+    for (const entry of this.openTurns.values()) entry.complete = true;
+    this.openTurns.clear();
+  }
+};
+
 // service/server.ts
 function formatToolCallArgs(args) {
   if (!args || typeof args !== "object" || Object.keys(args).length === 0) return "";
@@ -6604,6 +6895,13 @@ var ChamberVoiceServer = class {
    */
   clientStandby = false;
   pendingStandbyAlerts = [];
+  compactor;
+  serverTranscriptLog = new TranscriptLog({ limit: 500 });
+  allTranscriptEntries = [];
+  standbyStartedAt = 0;
+  totalStandbySavedSeconds = 0;
+  inactivityTimer = null;
+  muteTimer = null;
   /**
    * When each pending tool call was dispatched, keyed by call id.
    *
@@ -6619,6 +6917,11 @@ var ChamberVoiceServer = class {
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
     this.hostClient = new HostClient();
     this.toolExecutor = new ToolExecutor(this.hostClient);
+    this.compactor = new ConversationCompactor(this.hostClient, {
+      minTurns: 8,
+      minTokens: 3e3,
+      verbatimTurns: 6
+    });
     this.activeDirectory = config.projectDirectory ?? null;
     this.log.info("service.start", {
       port: config.port,
@@ -6644,6 +6947,10 @@ var ChamberVoiceServer = class {
   }
   handleLiveAudioChunk(pcmBase64) {
     this.trackInboundAudio(pcmBase64.length);
+    if (this.compactor.isCompacting()) {
+      this.compactor.cancelInFlight();
+    }
+    this.resetInactivityTimer();
     if (this.geminiSession && this.geminiSession.getConnected()) {
       if (this.liveAudioBuffer.length > 0) {
         const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
@@ -6657,6 +6964,39 @@ var ChamberVoiceServer = class {
         this.liveAudioBuffer.push(pcmBase64);
       }
     }
+  }
+  resetInactivityTimer() {
+    if (this.inactivityTimer) {
+      clearTimeout(this.inactivityTimer);
+      this.inactivityTimer = null;
+    }
+    this.inactivityTimer = setTimeout(() => {
+      if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+        this.log.info("compaction.inactivity_trigger", {
+          entriesCount: this.allTranscriptEntries.length
+        });
+        void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+          if (res.compacted && res.summary) {
+            this.geminiSession?.updateOptions({ compactedContext: res.summary });
+            this.broadcastCompactionUpdate(res);
+          }
+        });
+      }
+    }, 9e4);
+    this.inactivityTimer.unref?.();
+  }
+  broadcastCompactionUpdate(res) {
+    const payload = {
+      type: "compaction",
+      summary: res.summary,
+      tokensBefore: res.tokensBefore,
+      tokensAfter: res.tokensAfter,
+      savedTokens: res.savedTokens,
+      compactedCount: res.compactedCount
+    };
+    this.broadcastWs(payload);
+    this.liveServer?.broadcast(payload);
+    this.notifyPollers();
   }
   /**
    * Summarise the inbound microphone stream on a fixed cadence.
@@ -6700,7 +7040,13 @@ var ChamberVoiceServer = class {
       tools: this.voiceToolNames(),
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
       cost: this.latestCost || this.geminiSession?.getCost() || null,
-      standby: this.clientStandby
+      standby: this.clientStandby,
+      compaction: {
+        compacted: Boolean(this.compactor.getActiveSummary()),
+        summary: this.compactor.getActiveSummary(),
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd: this.totalStandbySavedSeconds / 60 * 576e-5
+      }
     };
   }
   async verifyHostPassword(password) {
@@ -6854,6 +7200,9 @@ var ChamberVoiceServer = class {
     if (activity === "waiting-permission" || activity === "waiting-question") {
       this.activeAlertedActivities.set(sessionId, activity);
     }
+    if (this.compactor.isCompacting()) {
+      this.compactor.cancelInFlight();
+    }
     this.log.info("session.alert", { sessionId, activity });
     const transcriptText = `[Supervisor] Alert: Agent in '${title}' is ${activity}`;
     this.pendingTranscripts.push({
@@ -7006,6 +7355,31 @@ var ChamberVoiceServer = class {
         timestamp: Date.now()
       });
       this.notifyPollers();
+      if (muted) {
+        if (this.muteTimer) clearTimeout(this.muteTimer);
+        this.muteTimer = setTimeout(() => {
+          if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+            this.log.info("compaction.mute_trigger", {
+              entriesCount: this.allTranscriptEntries.length
+            });
+            void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+              if (res.compacted && res.summary) {
+                this.geminiSession?.updateOptions({ compactedContext: res.summary });
+                this.broadcastCompactionUpdate(res);
+              }
+            });
+          }
+        }, 3e4);
+        this.muteTimer.unref?.();
+      } else {
+        if (this.muteTimer) {
+          clearTimeout(this.muteTimer);
+          this.muteTimer = null;
+        }
+        if (this.compactor.isCompacting()) {
+          this.compactor.cancelInFlight();
+        }
+      }
     }
   }
   /**
@@ -7023,10 +7397,41 @@ var ChamberVoiceServer = class {
     });
     this.broadcastWs({ type: "standby", active: on });
     this.notifyPollers();
-    if (!on && this.pendingStandbyAlerts.length > 0) {
-      const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
-      for (const text of pending) {
-        this.geminiSession?.sendProactivePrompt(text);
+    if (on) {
+      this.standbyStartedAt = Date.now();
+      void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+        if (res.compacted && res.summary) {
+          this.geminiSession?.updateOptions({
+            compactedContext: res.summary
+          });
+          this.broadcastCompactionUpdate(res);
+        }
+      }).catch(() => {
+      }).finally(() => {
+        if (this.clientStandby && this.geminiSession?.getConnected()) {
+          this.log.info("standby.cold_disconnect", { reason: "entering cold standby to eliminate token burn" });
+          this.geminiSession.disconnect();
+        }
+      });
+    } else {
+      if (this.standbyStartedAt > 0) {
+        const elapsedSec = (Date.now() - this.standbyStartedAt) / 1e3;
+        this.totalStandbySavedSeconds += elapsedSec;
+        this.standbyStartedAt = 0;
+      }
+      if (this.geminiSession && !this.geminiSession.getConnected()) {
+        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+        if (apiKey) {
+          this.config.geminiApiKey = apiKey;
+          this.geminiSession.updateOptions({ apiKey });
+        }
+        this.geminiSession.connect();
+      }
+      if (this.pendingStandbyAlerts.length > 0) {
+        const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
+        for (const text of pending) {
+          this.geminiSession?.sendProactivePrompt(text);
+        }
       }
     }
   }
@@ -7079,6 +7484,16 @@ var ChamberVoiceServer = class {
         turnId: evt.turnId,
         final: evt.final === true
       });
+      const applied = this.serverTranscriptLog.apply(evt);
+      if (applied) {
+        this.allTranscriptEntries = this.serverTranscriptLog.getEntries();
+      }
+      if (evt.role === "user" && evt.text && evt.text.trim()) {
+        this.resetInactivityTimer();
+        if (this.compactor.isCompacting()) {
+          this.compactor.cancelInFlight();
+        }
+      }
       this.pendingTranscripts.push(evt);
       this.liveServer?.broadcast({ type: "transcript", data: evt });
       this.broadcastWs({ type: "transcript", data: evt });
@@ -7229,23 +7644,29 @@ var ChamberVoiceServer = class {
         cost: this.latestCost?.formatted?.total ?? null
       });
       this.toolCallStarts.clear();
-      if (info.code !== 1e3) {
+      if (info.code !== 1e3 && !this.clientStandby) {
         this.pendingTranscripts.push({
           role: "model",
           text: `[Error] Disconnected from Gemini (${info.code}): ${info.reason || "Connection closed"}`,
           timestamp: Date.now()
         });
       }
-      this.liveServer?.broadcast({ type: "status", connected: false, reason: info.reason });
-      this.broadcastWs({ type: "status", connected: false, reason: info.reason });
+      this.liveServer?.broadcast({ type: "status", connected: false, reason: info.reason, standby: this.clientStandby });
+      this.broadcastWs({ type: "status", connected: false, reason: info.reason, standby: this.clientStandby });
       this.notifyPollers();
     });
     this.geminiSession.on("usage", (usageData) => {
       this.latestUsage = usageData;
       this.latestCost = this.geminiSession?.getCost() || this.latestCost;
       this.pendingTelemetryUpdate = true;
-      this.broadcastWs({ type: "usage", usage: this.latestUsage, cost: this.latestCost });
-      this.liveServer?.broadcast({ type: "usage", usage: this.latestUsage, cost: this.latestCost });
+      const standbySavedUsd = this.totalStandbySavedSeconds / 60 * 576e-5;
+      const enrichedCost = {
+        ...this.latestCost,
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd
+      };
+      this.broadcastWs({ type: "usage", usage: this.latestUsage, cost: enrichedCost });
+      this.liveServer?.broadcast({ type: "usage", usage: this.latestUsage, cost: enrichedCost });
       this.notifyPollers();
     });
     this.geminiSession.on("cost", (costData) => {
@@ -7256,8 +7677,14 @@ var ChamberVoiceServer = class {
         this.latestUsage = this.geminiSession?.getUsage();
       }
       this.pendingTelemetryUpdate = true;
-      this.broadcastWs({ type: "cost", cost: this.latestCost, usage: this.latestUsage });
-      this.liveServer?.broadcast({ type: "cost", cost: this.latestCost, usage: this.latestUsage });
+      const standbySavedUsd = this.totalStandbySavedSeconds / 60 * 576e-5;
+      const enrichedCost = {
+        ...this.latestCost,
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd
+      };
+      this.broadcastWs({ type: "cost", cost: enrichedCost, usage: this.latestUsage });
+      this.liveServer?.broadcast({ type: "cost", cost: enrichedCost, usage: this.latestUsage });
       this.notifyPollers();
     });
   }
@@ -7753,6 +8180,15 @@ var ChamberVoiceServer = class {
   stop() {
     return new Promise((resolve) => {
       this.stopSessionMonitor();
+      if (this.inactivityTimer) {
+        clearTimeout(this.inactivityTimer);
+        this.inactivityTimer = null;
+      }
+      if (this.muteTimer) {
+        clearTimeout(this.muteTimer);
+        this.muteTimer = null;
+      }
+      this.compactor.cancelInFlight();
       for (const timer of this.pendingIdleTimers.values()) {
         clearTimeout(timer);
       }
@@ -8394,189 +8830,6 @@ function formatTranscriptForClipboard(messages) {
     return speaker ? `${timePrefix}${speaker}: ${trimmedText}` : `${timePrefix}${trimmedText}`;
   }).join("\n\n");
 }
-
-// service/compaction.ts
-var ConversationCompactor = class {
-  hostClient;
-  minTurns;
-  minTokens;
-  verbatimTurns;
-  inFlightController = null;
-  activeSummary = null;
-  lastCompactedIndex = 0;
-  log = getLogger();
-  constructor(hostClient, options = {}) {
-    this.hostClient = hostClient;
-    this.minTurns = options.minTurns ?? 8;
-    this.minTokens = options.minTokens ?? 3e3;
-    this.verbatimTurns = options.verbatimTurns ?? 6;
-  }
-  /**
-   * Estimate token count of text or transcript entries (~4 characters per token heuristic).
-   */
-  estimateTokens(entries, extraText = "") {
-    let charCount = extraText.length;
-    for (const e of entries) {
-      charCount += (e.text || "").length + 15;
-    }
-    return Math.ceil(charCount / 4);
-  }
-  /**
-   * Evaluates whether the accumulated entries exceed the minimum turns AND token threshold.
-   */
-  shouldCompact(entries) {
-    const conversational = entries.filter((e) => e.role === "user" || e.role === "model");
-    if (conversational.length < this.minTurns) {
-      return false;
-    }
-    const estimatedTokens = this.estimateTokens(entries, this.activeSummary || "");
-    return estimatedTokens >= this.minTokens;
-  }
-  /**
-   * Immediately abort any in-flight background compaction if user speaks or an alert arrives.
-   */
-  cancelInFlight() {
-    if (this.inFlightController) {
-      this.log.info("compaction.cancelled", { reason: "interrupted by user or alert" });
-      try {
-        this.inFlightController.abort();
-      } catch {
-      }
-      this.inFlightController = null;
-    }
-  }
-  isCompacting() {
-    return this.inFlightController !== null;
-  }
-  getActiveSummary() {
-    return this.activeSummary;
-  }
-  setActiveSummary(summary) {
-    this.activeSummary = summary;
-  }
-  getLastCompactedIndex() {
-    return this.lastCompactedIndex;
-  }
-  reset() {
-    this.cancelInFlight();
-    this.activeSummary = null;
-    this.lastCompactedIndex = 0;
-  }
-  /**
-   * Run background compaction on transcript entries using dynamic small-model resolution.
-   */
-  async compact(entries, options = {}) {
-    if (!options.force && !this.shouldCompact(entries)) {
-      const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
-      return {
-        compacted: false,
-        summary: this.activeSummary || void 0,
-        verbatimEntries: entries,
-        compactedCount: 0,
-        tokensBefore: currentTokens,
-        tokensAfter: currentTokens,
-        savedTokens: 0
-      };
-    }
-    this.cancelInFlight();
-    const controller = new AbortController();
-    this.inFlightController = controller;
-    try {
-      const totalEntries = entries.length;
-      const cutoff = Math.max(0, totalEntries - this.verbatimTurns);
-      const toCompact = entries.slice(0, cutoff);
-      const verbatim = entries.slice(cutoff);
-      if (toCompact.length === 0) {
-        const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
-        return {
-          compacted: false,
-          summary: this.activeSummary || void 0,
-          verbatimEntries: entries,
-          compactedCount: 0,
-          tokensBefore: currentTokens,
-          tokensAfter: currentTokens,
-          savedTokens: 0
-        };
-      }
-      const tokensBefore = this.estimateTokens(entries, this.activeSummary || "");
-      let conversationText = "";
-      if (this.activeSummary) {
-        conversationText += `Previous Context Summary:
-${this.activeSummary}
-
-`;
-      }
-      conversationText += `Recent Conversation Turns to Compact:
-`;
-      for (const e of toCompact) {
-        const prefix = e.role === "user" ? "User" : e.role === "model" ? "Voice Supervisor" : "Tool";
-        conversationText += `${prefix}: ${e.text}
-`;
-      }
-      const prompt = `Condense the following conversation history into a dense, structured context summary (under 250 words) for a voice coding assistant.
-Preserve:
-1. The active user goal, project, and worktree branches discussed.
-2. Technical decisions made, instructions given, and agent session outcomes.
-3. Any unresolved questions, blockers, or pending next steps.
-Omit filler, greetings, and conversational banter.
-
-${conversationText}`;
-      const system = "You are an expert technical assistant. Output only a dense, bulleted summary of technical conversation state.";
-      const result = await this.hostClient.generateSmallModelText({
-        prompt,
-        system,
-        maxOutputTokens: 500,
-        directory: options.directory,
-        signal: controller.signal
-      });
-      if (controller.signal.aborted) {
-        throw new Error("Compaction aborted");
-      }
-      this.activeSummary = result.text.trim();
-      this.lastCompactedIndex = cutoff;
-      const tokensAfter = this.estimateTokens(verbatim, this.activeSummary);
-      const savedTokens = Math.max(0, tokensBefore - tokensAfter);
-      this.log.info("compaction.completed", {
-        provider: result.providerID,
-        model: result.modelID,
-        compactedEntries: toCompact.length,
-        verbatimEntries: verbatim.length,
-        tokensBefore,
-        tokensAfter,
-        savedTokens
-      });
-      return {
-        compacted: true,
-        summary: this.activeSummary,
-        verbatimEntries: verbatim,
-        compactedCount: toCompact.length,
-        tokensBefore,
-        tokensAfter,
-        savedTokens
-      };
-    } catch (err) {
-      if (controller.signal.aborted || err?.name === "AbortError" || err?.message?.includes("aborted")) {
-        this.log.debug("compaction.aborted");
-      } else {
-        this.log.warn("compaction.failed", { error: err?.message || String(err) });
-      }
-      const currentTokens = this.estimateTokens(entries, this.activeSummary || "");
-      return {
-        compacted: false,
-        summary: this.activeSummary || void 0,
-        verbatimEntries: entries,
-        compactedCount: 0,
-        tokensBefore: currentTokens,
-        tokensAfter: currentTokens,
-        savedTokens: 0
-      };
-    } finally {
-      if (this.inFlightController === controller) {
-        this.inFlightController = null;
-      }
-    }
-  }
-};
 
 // service/main.ts
 async function main() {

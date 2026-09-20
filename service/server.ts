@@ -11,6 +11,8 @@ import { getLogger } from './logger.js';
 import { HostClient, resolveHostPassword, resolveHostOrigin } from './host-client.js';
 import { ToolExecutor } from './tool-executor.js';
 import { renderRosterForPrompt, RosterEntry, worktreeLabel } from './roster.js';
+import { ConversationCompactor, CompactionResult } from './compaction.js';
+import { TranscriptEntry, TranscriptLog } from '../shared/transcript.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -75,6 +77,13 @@ export class ChamberVoiceServer {
    */
   private clientStandby = false;
   private pendingStandbyAlerts: string[] = [];
+  private compactor: ConversationCompactor;
+  private serverTranscriptLog = new TranscriptLog({ limit: 500 });
+  private allTranscriptEntries: TranscriptEntry[] = [];
+  private standbyStartedAt = 0;
+  private totalStandbySavedSeconds = 0;
+  private inactivityTimer: NodeJS.Timeout | null = null;
+  private muteTimer: NodeJS.Timeout | null = null;
 
   /**
    * When each pending tool call was dispatched, keyed by call id.
@@ -92,6 +101,11 @@ export class ChamberVoiceServer {
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
     this.hostClient = new HostClient();
     this.toolExecutor = new ToolExecutor(this.hostClient);
+    this.compactor = new ConversationCompactor(this.hostClient, {
+      minTurns: 8,
+      minTokens: 3000,
+      verbatimTurns: 6,
+    });
     this.activeDirectory = config.projectDirectory ?? null;
     this.log.info('service.start', {
       port: config.port,
@@ -119,6 +133,10 @@ export class ChamberVoiceServer {
 
   public handleLiveAudioChunk(pcmBase64: string): void {
     this.trackInboundAudio(pcmBase64.length);
+    if (this.compactor.isCompacting()) {
+      this.compactor.cancelInFlight();
+    }
+    this.resetInactivityTimer();
     if (this.geminiSession && this.geminiSession.getConnected()) {
       if (this.liveAudioBuffer.length > 0) {
         const buffered = this.liveAudioBuffer.splice(0, this.liveAudioBuffer.length);
@@ -132,6 +150,41 @@ export class ChamberVoiceServer {
         this.liveAudioBuffer.push(pcmBase64);
       }
     }
+  }
+
+  private resetInactivityTimer(): void {
+    if (this.inactivityTimer) {
+      clearTimeout(this.inactivityTimer);
+      this.inactivityTimer = null;
+    }
+    this.inactivityTimer = setTimeout(() => {
+      if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+        this.log.info('compaction.inactivity_trigger', {
+          entriesCount: this.allTranscriptEntries.length,
+        });
+        void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+          if (res.compacted && res.summary) {
+            this.geminiSession?.updateOptions({ compactedContext: res.summary });
+            this.broadcastCompactionUpdate(res);
+          }
+        });
+      }
+    }, 90000);
+    this.inactivityTimer.unref?.();
+  }
+
+  private broadcastCompactionUpdate(res: CompactionResult): void {
+    const payload = {
+      type: 'compaction',
+      summary: res.summary,
+      tokensBefore: res.tokensBefore,
+      tokensAfter: res.tokensAfter,
+      savedTokens: res.savedTokens,
+      compactedCount: res.compactedCount,
+    };
+    this.broadcastWs(payload);
+    this.liveServer?.broadcast(payload);
+    this.notifyPollers();
   }
 
   /**
@@ -183,6 +236,12 @@ export class ChamberVoiceServer {
       usage: this.latestUsage || this.geminiSession?.getUsage() || null,
       cost: this.latestCost || this.geminiSession?.getCost() || null,
       standby: this.clientStandby,
+      compaction: {
+        compacted: Boolean(this.compactor.getActiveSummary()),
+        summary: this.compactor.getActiveSummary(),
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd: (this.totalStandbySavedSeconds / 60) * 0.00576,
+      },
     };
   }
 
@@ -370,6 +429,10 @@ export class ChamberVoiceServer {
       this.activeAlertedActivities.set(sessionId, activity);
     }
 
+    if (this.compactor.isCompacting()) {
+      this.compactor.cancelInFlight();
+    }
+
     this.log.info('session.alert', { sessionId, activity });
 
     // 1. Log the alert explicitly to the transcript log so users see why the assistant spoke
@@ -554,6 +617,32 @@ export class ChamberVoiceServer {
         timestamp: Date.now(),
       });
       this.notifyPollers();
+
+      if (muted) {
+        if (this.muteTimer) clearTimeout(this.muteTimer);
+        this.muteTimer = setTimeout(() => {
+          if (!this.clientStandby && this.compactor.shouldCompact(this.allTranscriptEntries)) {
+            this.log.info('compaction.mute_trigger', {
+              entriesCount: this.allTranscriptEntries.length,
+            });
+            void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+              if (res.compacted && res.summary) {
+                this.geminiSession?.updateOptions({ compactedContext: res.summary });
+                this.broadcastCompactionUpdate(res);
+              }
+            });
+          }
+        }, 30000);
+        this.muteTimer.unref?.();
+      } else {
+        if (this.muteTimer) {
+          clearTimeout(this.muteTimer);
+          this.muteTimer = null;
+        }
+        if (this.compactor.isCompacting()) {
+          this.compactor.cancelInFlight();
+        }
+      }
     }
   }
 
@@ -575,10 +664,45 @@ export class ChamberVoiceServer {
     this.broadcastWs({ type: 'standby', active: on });
     this.notifyPollers();
 
-    if (!on && this.pendingStandbyAlerts.length > 0) {
-      const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
-      for (const text of pending) {
-        this.geminiSession?.sendProactivePrompt(text);
+    if (on) {
+      this.standbyStartedAt = Date.now();
+      // Compact in background if eligible
+      void this.compactor.compact(this.allTranscriptEntries, { directory: this.activeDirectory }).then((res) => {
+        if (res.compacted && res.summary) {
+          this.geminiSession?.updateOptions({
+            compactedContext: res.summary,
+          });
+          this.broadcastCompactionUpdate(res);
+        }
+      }).catch(() => {}).finally(() => {
+        // Cold Standby: cleanly disconnect Gemini Live WebSocket to stop token billing
+        if (this.clientStandby && this.geminiSession?.getConnected()) {
+          this.log.info('standby.cold_disconnect', { reason: 'entering cold standby to eliminate token burn' });
+          this.geminiSession.disconnect();
+        }
+      });
+    } else {
+      if (this.standbyStartedAt > 0) {
+        const elapsedSec = (Date.now() - this.standbyStartedAt) / 1000;
+        this.totalStandbySavedSeconds += elapsedSec;
+        this.standbyStartedAt = 0;
+      }
+
+      // Reconnect Gemini Live if disconnected
+      if (this.geminiSession && !this.geminiSession.getConnected()) {
+        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+        if (apiKey) {
+          this.config.geminiApiKey = apiKey;
+          this.geminiSession.updateOptions({ apiKey });
+        }
+        this.geminiSession.connect();
+      }
+
+      if (this.pendingStandbyAlerts.length > 0) {
+        const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
+        for (const text of pending) {
+          this.geminiSession?.sendProactivePrompt(text);
+        }
       }
     }
   }
@@ -646,6 +770,16 @@ export class ChamberVoiceServer {
         turnId: (evt as any).turnId,
         final: (evt as any).final === true,
       });
+      const applied = this.serverTranscriptLog.apply(evt);
+      if (applied) {
+        this.allTranscriptEntries = this.serverTranscriptLog.getEntries();
+      }
+      if (evt.role === 'user' && evt.text && evt.text.trim()) {
+        this.resetInactivityTimer();
+        if (this.compactor.isCompacting()) {
+          this.compactor.cancelInFlight();
+        }
+      }
       this.pendingTranscripts.push(evt);
       this.liveServer?.broadcast({ type: 'transcript', data: evt });
       this.broadcastWs({ type: 'transcript', data: evt });
@@ -834,15 +968,15 @@ export class ChamberVoiceServer {
         cost: this.latestCost?.formatted?.total ?? null,
       });
       this.toolCallStarts.clear();
-      if (info.code !== 1000) {
+      if (info.code !== 1000 && !this.clientStandby) {
         this.pendingTranscripts.push({
           role: 'model',
           text: `[Error] Disconnected from Gemini (${info.code}): ${info.reason || 'Connection closed'}`,
           timestamp: Date.now(),
         });
       }
-      this.liveServer?.broadcast({ type: 'status', connected: false, reason: info.reason });
-      this.broadcastWs({ type: 'status', connected: false, reason: info.reason });
+      this.liveServer?.broadcast({ type: 'status', connected: false, reason: info.reason, standby: this.clientStandby });
+      this.broadcastWs({ type: 'status', connected: false, reason: info.reason, standby: this.clientStandby });
       this.notifyPollers();
     });
 
@@ -850,8 +984,14 @@ export class ChamberVoiceServer {
       this.latestUsage = usageData;
       this.latestCost = this.geminiSession?.getCost() || this.latestCost;
       this.pendingTelemetryUpdate = true;
-      this.broadcastWs({ type: 'usage', usage: this.latestUsage, cost: this.latestCost });
-      this.liveServer?.broadcast({ type: 'usage', usage: this.latestUsage, cost: this.latestCost });
+      const standbySavedUsd = (this.totalStandbySavedSeconds / 60) * 0.00576;
+      const enrichedCost = {
+        ...this.latestCost,
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd,
+      };
+      this.broadcastWs({ type: 'usage', usage: this.latestUsage, cost: enrichedCost });
+      this.liveServer?.broadcast({ type: 'usage', usage: this.latestUsage, cost: enrichedCost });
       this.notifyPollers();
     });
 
@@ -863,8 +1003,14 @@ export class ChamberVoiceServer {
         this.latestUsage = this.geminiSession?.getUsage();
       }
       this.pendingTelemetryUpdate = true;
-      this.broadcastWs({ type: 'cost', cost: this.latestCost, usage: this.latestUsage });
-      this.liveServer?.broadcast({ type: 'cost', cost: this.latestCost, usage: this.latestUsage });
+      const standbySavedUsd = (this.totalStandbySavedSeconds / 60) * 0.00576;
+      const enrichedCost = {
+        ...this.latestCost,
+        standbySavedSeconds: Math.round(this.totalStandbySavedSeconds),
+        standbySavedUsd,
+      };
+      this.broadcastWs({ type: 'cost', cost: enrichedCost, usage: this.latestUsage });
+      this.liveServer?.broadcast({ type: 'cost', cost: enrichedCost, usage: this.latestUsage });
       this.notifyPollers();
     });
   }
@@ -1455,6 +1601,15 @@ export class ChamberVoiceServer {
   public stop(): Promise<void> {
     return new Promise((resolve) => {
       this.stopSessionMonitor();
+      if (this.inactivityTimer) {
+        clearTimeout(this.inactivityTimer);
+        this.inactivityTimer = null;
+      }
+      if (this.muteTimer) {
+        clearTimeout(this.muteTimer);
+        this.muteTimer = null;
+      }
+      this.compactor.cancelInFlight();
       for (const timer of this.pendingIdleTimers.values()) {
         clearTimeout(timer);
       }

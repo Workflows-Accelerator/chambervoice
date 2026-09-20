@@ -20,6 +20,8 @@ export interface GeminiLiveOptions {
   taskboardEnabled?: boolean;
   thinkingEnabled?: boolean;
   thinkingBudget?: number;
+  /** Dense background summary of previous conversation state after compaction. */
+  compactedContext?: string;
 }
 
 export interface TranscriptEvent {
@@ -202,6 +204,11 @@ export class GeminiLiveSession extends EventEmitter {
       };
     }
 
+    let promptWithCompaction = systemPrompt;
+    if (this.options.compactedContext && this.options.compactedContext.trim()) {
+      promptWithCompaction += `\n\n[Previous Conversation Summary & Compacted State]:\n${this.options.compactedContext.trim()}`;
+    }
+
     const setupPayload = {
       setup: {
         model: modelName,
@@ -211,7 +218,7 @@ export class GeminiLiveSession extends EventEmitter {
         systemInstruction: {
           parts: [
             {
-              text: systemPrompt,
+              text: promptWithCompaction,
             },
           ],
         },
@@ -224,6 +231,7 @@ export class GeminiLiveSession extends EventEmitter {
     };
 
     this.ws.send(JSON.stringify(setupPayload));
+    this.dispatchNextQueuedAlert();
   }
 
   public sendRealtimeAudio(base64Pcm16k: string): boolean {
@@ -264,7 +272,12 @@ export class GeminiLiveSession extends EventEmitter {
   }
 
   public sendProactivePrompt(alertText: string): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSent) {
+      if (!this.queuedProactiveAlerts.includes(alertText)) {
+        this.queuedProactiveAlerts.push(alertText);
+      }
+      return true;
+    }
 
     // If the model is currently speaking or in an active turn, queue the alert so
     // we never cut off the supervisor mid-sentence. It dispatches on turnComplete.
