@@ -3052,6 +3052,8 @@ function renderLivePage(options) {
 
   function reconnectCall() {
     var savedAuth = localStorage.getItem('chambervoice_password');
+    var audioPromise = audio.start();
+
     fetch('/live/session/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3070,11 +3072,12 @@ function renderLivePage(options) {
       if (data && data.token) {
         TOKEN = data.token;
         stopped = false;
-        audio.start().then(function () {
+        return audioPromise.then(function () {
           openSocket();
         }).catch(function (err) {
           setStatus('error', 'Microphone error');
           setStage('Microphone error', err.message);
+          showReconnect('Microphone access needed');
         });
       }
     }).catch(function (err) {
@@ -3173,7 +3176,16 @@ function renderLivePage(options) {
         if (d && d.ok && d.token) {
           TOKEN = d.token;
           loadProjects(TOKEN);
-          audio.start().then(function () { openSocket(); });
+          audio.start().then(function () {
+            openSocket();
+          }).catch(function () {
+            setStatus('error', 'Microphone standby');
+            setStage('Ready to connect', 'Tap Start Voice Session to allow microphone');
+            if (btnReconnect) {
+              btnReconnect.style.display = 'inline-block';
+              btnReconnect.textContent = 'Start Voice Session';
+            }
+          });
         } else {
           showAuthModal();
         }
@@ -3189,8 +3201,12 @@ function renderLivePage(options) {
       var name = (err && err.name) || (err && err.message) || 'Error';
       orb.setStatus('paused');
       setStatus('error', 'Blocked');
+      if (btnReconnect) {
+        btnReconnect.style.display = 'inline-block';
+        btnReconnect.textContent = 'Start Voice Session';
+      }
       if (name === 'NotAllowedError') {
-        setStage('Microphone blocked', 'Allow microphone access, then reload this page');
+        setStage('Microphone blocked', 'Tap Start Voice Session and allow microphone access');
       } else if (name === 'NotFoundError') {
         setStage('No microphone', 'This device has no microphone available');
       } else if (name === 'NO_MEDIA_DEVICES') {
@@ -5504,7 +5520,7 @@ var ChamberVoiceLiveServer = class {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:;"
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;"
       });
       res.end(html2);
       return;
@@ -5520,7 +5536,7 @@ var ChamberVoiceLiveServer = class {
       "Referrer-Policy": "no-referrer",
       // This page must keep a real origin to hold the microphone permission,
       // so it carries no sandbox directive. It loads no third-party code.
-      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:;"
+      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;"
     });
     res.end(html);
   }

@@ -1156,6 +1156,8 @@ export function renderLivePage(options: LivePageOptions): string {
 
   function reconnectCall() {
     var savedAuth = localStorage.getItem('chambervoice_password');
+    var audioPromise = audio.start();
+
     fetch('/live/session/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1174,11 +1176,12 @@ export function renderLivePage(options: LivePageOptions): string {
       if (data && data.token) {
         TOKEN = data.token;
         stopped = false;
-        audio.start().then(function () {
+        return audioPromise.then(function () {
           openSocket();
         }).catch(function (err) {
           setStatus('error', 'Microphone error');
           setStage('Microphone error', err.message);
+          showReconnect('Microphone access needed');
         });
       }
     }).catch(function (err) {
@@ -1277,7 +1280,16 @@ export function renderLivePage(options: LivePageOptions): string {
         if (d && d.ok && d.token) {
           TOKEN = d.token;
           loadProjects(TOKEN);
-          audio.start().then(function () { openSocket(); });
+          audio.start().then(function () {
+            openSocket();
+          }).catch(function () {
+            setStatus('error', 'Microphone standby');
+            setStage('Ready to connect', 'Tap Start Voice Session to allow microphone');
+            if (btnReconnect) {
+              btnReconnect.style.display = 'inline-block';
+              btnReconnect.textContent = 'Start Voice Session';
+            }
+          });
         } else {
           showAuthModal();
         }
@@ -1293,8 +1305,12 @@ export function renderLivePage(options: LivePageOptions): string {
       var name = (err && err.name) || (err && err.message) || 'Error';
       orb.setStatus('paused');
       setStatus('error', 'Blocked');
+      if (btnReconnect) {
+        btnReconnect.style.display = 'inline-block';
+        btnReconnect.textContent = 'Start Voice Session';
+      }
       if (name === 'NotAllowedError') {
-        setStage('Microphone blocked', 'Allow microphone access, then reload this page');
+        setStage('Microphone blocked', 'Tap Start Voice Session and allow microphone access');
       } else if (name === 'NotFoundError') {
         setStage('No microphone', 'This device has no microphone available');
       } else if (name === 'NO_MEDIA_DEVICES') {

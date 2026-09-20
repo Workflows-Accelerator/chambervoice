@@ -284,7 +284,7 @@ export class ChamberVoiceLiveServer {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:;",
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;",
       });
       res.end(html);
       return;
@@ -302,7 +302,7 @@ export class ChamberVoiceLiveServer {
       'Referrer-Policy': 'no-referrer',
       // This page must keep a real origin to hold the microphone permission,
       // so it carries no sandbox directive. It loads no third-party code.
-      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:;",
+      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; manifest-src 'self' data:; img-src 'self' data:;",
     });
     res.end(html);
   }
