@@ -65,6 +65,7 @@ const elHudCostTotal = document.getElementById('hudCostTotal') as HTMLSpanElemen
 const elHudAudioTokens = document.getElementById('hudAudioTokens') as HTMLSpanElement | null;
 const elHudTextTokens = document.getElementById('hudTextTokens') as HTMLSpanElement | null;
 const elHudTotalTokens = document.getElementById('hudTotalTokens') as HTMLSpanElement | null;
+const elHudStandbySaved = document.getElementById('hudStandbySaved') as HTMLSpanElement | null;
 const elVoiceStatusText = document.getElementById('voiceStatusText') as HTMLDivElement;
 const elVoiceActivityLabel = document.getElementById('voiceActivityLabel') as HTMLDivElement | null;
 const elBtnStopAudio = document.getElementById('btnStopAudio') as HTMLButtonElement | null;
@@ -143,6 +144,10 @@ function updateCostUI(costData?: any, usageData?: any) {
     }
     if (elHudCostTotal) {
       elHudCostTotal.textContent = totalFormatted;
+    }
+    if (elHudStandbySaved) {
+      const savedUsd = costData.standbySavedUsd;
+      elHudStandbySaved.textContent = typeof savedUsd === 'number' ? `$${savedUsd.toFixed(4)}` : '$0.0000';
     }
   }
 

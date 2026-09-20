@@ -1619,6 +1619,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var elHudAudioTokens = document.getElementById("hudAudioTokens");
   var elHudTextTokens = document.getElementById("hudTextTokens");
   var elHudTotalTokens = document.getElementById("hudTotalTokens");
+  var elHudStandbySaved = document.getElementById("hudStandbySaved");
   var elVoiceStatusText = document.getElementById("voiceStatusText");
   var elVoiceActivityLabel = document.getElementById("voiceActivityLabel");
   var elBtnStopAudio = document.getElementById("btnStopAudio");
@@ -1687,6 +1688,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       }
       if (elHudCostTotal) {
         elHudCostTotal.textContent = totalFormatted;
+      }
+      if (elHudStandbySaved) {
+        const savedUsd = costData.standbySavedUsd;
+        elHudStandbySaved.textContent = typeof savedUsd === "number" ? `$${savedUsd.toFixed(4)}` : "$0.0000";
       }
     }
     if (usageData) {

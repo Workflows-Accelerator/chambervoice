@@ -175,4 +175,15 @@ describe('ChamberVoice call controls, sheet gestures, and task cards', () => {
     assert.ok(html.includes('.task-label'), 'label chip must be styled');
     assert.ok(html.includes('function taskLabelColor'), 'label colors must be derived client-side');
   });
+
+  test('renderLivePage includes cost telemetry bottom sheet and clickable pill', () => {
+    const html = renderLivePage({ token: 'test-token' });
+    assert.ok(html.includes('id="btnCostDetails"'), 'must have clickable cost pill button');
+    assert.ok(html.includes('id="costSheet"'), 'must have cost bottom sheet');
+    assert.ok(html.includes('id="csTotalCost"'), 'must show total cost in sheet');
+    assert.ok(html.includes('id="csAudioInVal"'), 'must show audio in breakdown in sheet');
+    assert.ok(html.includes('id="csStandbySaved"'), 'must show standby saved in sheet');
+    assert.ok(html.includes('function openCostSheet'), 'must define openCostSheet');
+    assert.ok(html.includes('function closeCostSheet'), 'must define closeCostSheet');
+  });
 });

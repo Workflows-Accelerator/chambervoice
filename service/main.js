@@ -2896,11 +2896,118 @@ function renderLivePage(options) {
   .pill.error { color: var(--err); border-color: rgba(239,68,68,0.35); }
   .pill.error .dot { background: var(--err); }
 
+  .cost-pill-btn {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border-subtle);
+    border-radius: 9999px;
+    padding: 3px 9px;
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .cost-pill-btn:hover, .cost-pill-btn:active {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
   .cost {
     font-family: var(--mono);
     font-size: 12px;
     font-weight: 600;
-    color: var(--txt-faint);
+    color: var(--txt-muted);
+  }
+
+  .cost-sheet-body {
+    padding: 0 16px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .cost-summary-card {
+    background: var(--surf-muted);
+    border: 1px solid var(--border-col);
+    border-radius: 12px;
+    padding: 16px;
+    text-align: center;
+  }
+  .cost-summary-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--txt-muted);
+  }
+  .cost-summary-val {
+    font-family: var(--mono);
+    font-size: 28px;
+    font-weight: 700;
+    color: var(--succ);
+    margin: 4px 0;
+  }
+  .cost-summary-sub {
+    font-size: 12px;
+    color: var(--txt-muted);
+  }
+  .cost-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .cost-grid-item {
+    background: var(--surf-muted);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 10px;
+  }
+  .cost-item-label {
+    font-size: 11px;
+    color: var(--txt-muted);
+    margin-bottom: 2px;
+  }
+  .cost-item-val {
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--txt);
+  }
+  .cost-item-sub {
+    font-size: 10px;
+    color: var(--txt-muted);
+    margin-top: 2px;
+  }
+  .cost-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--txt-muted);
+    margin-top: 4px;
+  }
+  .savings-card {
+    background: rgba(16, 185, 129, 0.06);
+    border: 1px solid rgba(16, 185, 129, 0.2);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .savings-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .savings-sub {
+    font-size: 11px;
+    color: var(--txt-muted);
+    margin-top: 2px;
+  }
+  .savings-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.07);
+    margin: 8px 0;
   }
 
   /* ---------- call stage ---------- */
@@ -3352,7 +3459,9 @@ function renderLivePage(options) {
         <span class="dot"></span>
         <span id="statusText">Starting</span>
       </div>
-      <span class="cost" id="cost"></span>
+      <button id="btnCostDetails" class="cost-pill-btn" type="button" aria-label="View Cost & Usage Details">
+        <span class="cost" id="cost"></span>
+      </button>
     </div>
   </header>
 
@@ -3506,6 +3615,59 @@ function renderLivePage(options) {
   </div>
 </aside>
 
+<aside class="sheet" id="costSheet">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">Cost & Usage Telemetry</span>
+    <button class="sheet-close" id="costSheetClose" type="button">Done</button>
+  </div>
+  <div class="cost-sheet-body">
+    <div class="cost-summary-card">
+      <div class="cost-summary-label">Estimated Total Cost</div>
+      <div class="cost-summary-val" id="csTotalCost">$0.0000</div>
+      <div class="cost-summary-sub" id="csModelName">Gemini 3.8 Live</div>
+    </div>
+
+    <div class="cost-grid">
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Input Audio</div>
+        <div class="cost-item-val" id="csAudioInVal">$0.0000</div>
+        <div class="cost-item-sub" id="csAudioInTok">0 tokens</div>
+      </div>
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Output Audio</div>
+        <div class="cost-item-val" id="csAudioOutVal">$0.0000</div>
+        <div class="cost-item-sub" id="csAudioOutTok">0 tokens</div>
+      </div>
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Context (Input Text)</div>
+        <div class="cost-item-val" id="csTextInVal">$0.0000</div>
+        <div class="cost-item-sub" id="csTextInTok">0 tokens</div>
+      </div>
+      <div class="cost-grid-item">
+        <div class="cost-item-label">Model Thinking</div>
+        <div class="cost-item-val" id="csThinkVal">$0.0000</div>
+        <div class="cost-item-sub" id="csThinkTok">0 tokens</div>
+      </div>
+    </div>
+
+    <div class="cost-section-title">Optimization & Savings</div>
+    <div class="savings-card">
+      <div class="savings-row">
+        <span>Cold Standby Saved</span>
+        <strong id="csStandbySaved" style="color: var(--succ);">$0.0000</strong>
+      </div>
+      <div class="savings-sub" id="csStandbyTime">0s cold sleep ($0 token burn)</div>
+      <div class="savings-divider"></div>
+      <div class="savings-row">
+        <span>Compaction Status</span>
+        <strong id="csCompactionStatus" style="color: var(--txt-muted);">Monitoring</strong>
+      </div>
+      <div class="savings-sub" id="csCompactionSaved">Preserving recent verbatim turns</div>
+    </div>
+  </div>
+</aside>
+
 <div class="notice" id="notice"></div>
 
 <div id="authModal" class="auth-modal" style="display:none;">
@@ -3563,6 +3725,9 @@ function renderLivePage(options) {
   var taskList = document.getElementById('taskList');
   var taskSheetClose = document.getElementById('taskSheetClose');
   var linkTaskboard = document.getElementById('linkTaskboard');
+  var costSheet = document.getElementById('costSheet');
+  var costSheetClose = document.getElementById('costSheetClose');
+  var btnCostDetails = document.getElementById('btnCostDetails');
 
   var errorCard = document.getElementById('errorCard');
   var errorTitle = document.getElementById('errorTitle');
@@ -3893,19 +4058,21 @@ function renderLivePage(options) {
 
   function openSheet() {
     closeTaskSheet();
+    closeCostSheet();
     sheet.style.height = '';
     sheet.classList.add('open');
     scrim.classList.add('open');
   }
   function closeSheet() {
     sheet.classList.remove('open');
-    if (!taskSheet || !taskSheet.classList.contains('open')) {
+    if ((!taskSheet || !taskSheet.classList.contains('open')) && (!costSheet || !costSheet.classList.contains('open'))) {
       scrim.classList.remove('open');
     }
   }
 
   function openTaskSheet() {
     closeSheet();
+    closeCostSheet();
     if (taskSheet) {
       taskSheet.style.height = '';
       taskSheet.classList.add('open');
@@ -3916,7 +4083,24 @@ function renderLivePage(options) {
 
   function closeTaskSheet() {
     if (taskSheet) taskSheet.classList.remove('open');
-    if (!sheet || !sheet.classList.contains('open')) {
+    if ((!sheet || !sheet.classList.contains('open')) && (!costSheet || !costSheet.classList.contains('open'))) {
+      scrim.classList.remove('open');
+    }
+  }
+
+  function openCostSheet() {
+    closeSheet();
+    closeTaskSheet();
+    if (costSheet) {
+      costSheet.style.height = '';
+      costSheet.classList.add('open');
+    }
+    scrim.classList.add('open');
+  }
+
+  function closeCostSheet() {
+    if (costSheet) costSheet.classList.remove('open');
+    if ((!sheet || !sheet.classList.contains('open')) && (!taskSheet || !taskSheet.classList.contains('open'))) {
       scrim.classList.remove('open');
     }
   }
@@ -3924,6 +4108,13 @@ function renderLivePage(options) {
   document.getElementById('sheetOpen').addEventListener('click', openSheet);
   document.getElementById('sheetClose').addEventListener('click', closeSheet);
   if (taskSheetClose) taskSheetClose.addEventListener('click', closeTaskSheet);
+  if (costSheetClose) costSheetClose.addEventListener('click', closeCostSheet);
+  if (btnCostDetails) {
+    btnCostDetails.addEventListener('click', function (e) {
+      e.preventDefault();
+      openCostSheet();
+    });
+  }
   if (linkTaskboard) {
     linkTaskboard.addEventListener('click', function (e) {
       e.preventDefault();
@@ -3933,6 +4124,7 @@ function renderLivePage(options) {
   scrim.addEventListener('click', function () {
     closeSheet();
     closeTaskSheet();
+    closeCostSheet();
   });
 
   // ---------- sheet drag (touch) ----------
@@ -3995,7 +4187,7 @@ function renderLivePage(options) {
       // dismisses rather than bouncing back to a snap.
       if (current < 25 || (current < 45 && velocity < -0.6)) {
         el.style.height = '';
-        if (el === taskSheet) closeTaskSheet(); else closeSheet();
+        if (el === taskSheet) closeTaskSheet(); else if (el === costSheet) closeCostSheet(); else closeSheet();
         return;
       }
       var projected = current + velocity * 90;
@@ -4033,6 +4225,7 @@ function renderLivePage(options) {
 
   attachSheetDrag(sheet);
   attachSheetDrag(taskSheet);
+  attachSheetDrag(costSheet);
 
   function loadTasks() {
     if (!taskList) return;
@@ -4216,11 +4409,61 @@ function renderLivePage(options) {
     return String(num);
   }
 
-  function updateCost(costData) {
-    if (!costData) return;
-    var text = (costData.formatted && costData.formatted.total)
-      || (typeof costData.totalCost === 'number' ? '$' + costData.totalCost.toFixed(4) : '');
-    if (text) costEl.textContent = text;
+  function updateCost(costData, usageData, compactionData) {
+    if (!costData && !usageData && !compactionData) return;
+    if (costData) {
+      var text = (costData.formatted && costData.formatted.total)
+        || (typeof costData.totalCost === 'number' ? '$' + costData.totalCost.toFixed(4) : '');
+      if (text) costEl.textContent = text;
+
+      var elCsTotal = document.getElementById('csTotalCost');
+      if (elCsTotal && text) elCsTotal.textContent = text;
+
+      if (costData.formatted) {
+        var elAudioIn = document.getElementById('csAudioInVal');
+        if (elAudioIn && costData.formatted.inputAudio) elAudioIn.textContent = costData.formatted.inputAudio;
+        var elAudioOut = document.getElementById('csAudioOutVal');
+        if (elAudioOut && costData.formatted.outputAudio) elAudioOut.textContent = costData.formatted.outputAudio;
+        var elTextIn = document.getElementById('csTextInVal');
+        if (elTextIn && costData.formatted.inputText) elTextIn.textContent = costData.formatted.inputText;
+        var elThink = document.getElementById('csThinkVal');
+        if (elThink && costData.formatted.outputText) elThink.textContent = costData.formatted.outputText;
+      }
+
+      var elStandbySaved = document.getElementById('csStandbySaved');
+      var elStandbyTime = document.getElementById('csStandbyTime');
+      if (elStandbySaved && typeof costData.standbySavedUsd === 'number') {
+        elStandbySaved.textContent = '$' + costData.standbySavedUsd.toFixed(4);
+      }
+      if (elStandbyTime && typeof costData.standbySavedSeconds === 'number') {
+        var mins = Math.floor(costData.standbySavedSeconds / 60);
+        var secs = Math.round(costData.standbySavedSeconds % 60);
+        elStandbyTime.textContent = (mins > 0 ? mins + 'm ' : '') + secs + 's cold sleep ($0 token burn)';
+      }
+    }
+
+    if (usageData) {
+      var elAudioInTok = document.getElementById('csAudioInTok');
+      if (elAudioInTok) elAudioInTok.textContent = formatCompact(usageData.inputAudioTokens || 0) + ' tokens';
+      var elAudioOutTok = document.getElementById('csAudioOutTok');
+      if (elAudioOutTok) elAudioOutTok.textContent = formatCompact(usageData.outputAudioTokens || 0) + ' tokens';
+      var elTextInTok = document.getElementById('csTextInTok');
+      if (elTextInTok) elTextInTok.textContent = formatCompact(usageData.inputTextTokens || usageData.promptTokens || 0) + ' tokens';
+      var elThinkTok = document.getElementById('csThinkTok');
+      if (elThinkTok) elThinkTok.textContent = formatCompact(usageData.thoughtsTokens || 0) + ' tokens';
+    }
+
+    if (compactionData) {
+      var elCompStatus = document.getElementById('csCompactionStatus');
+      var elCompSaved = document.getElementById('csCompactionSaved');
+      if (elCompStatus) {
+        elCompStatus.textContent = compactionData.compacted ? 'Active (Compacted)' : 'Monitoring';
+        elCompStatus.style.color = compactionData.compacted ? 'var(--succ)' : 'var(--txt-muted)';
+      }
+      if (elCompSaved && compactionData.savedTokens) {
+        elCompSaved.textContent = 'Saved ~' + formatCompact(compactionData.savedTokens) + ' context tokens';
+      }
+    }
   }
 
   var heartbeatTimer = null;
@@ -4265,7 +4508,7 @@ function renderLivePage(options) {
 
       if (msg.type === 'ready') {
         if (Array.isArray(msg.sessions)) renderSessions(msg.sessions);
-        if (msg.cost) updateCost(msg.cost);
+        if (msg.cost || msg.usage || msg.compaction) updateCost(msg.cost, msg.usage, msg.compaction);
         setCallControls('active');
         if (msg.standby === true) {
           enterStandby('Standby active');
@@ -4285,7 +4528,12 @@ function renderLivePage(options) {
         return;
       }
       if (msg.type === 'heartbeat') return;
-      if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost); return; }
+      if (msg.type === 'compaction') {
+        updateCost(null, null, msg);
+        notify('Context compacted (saved ~' + formatCompact(msg.savedTokens) + ' tokens)');
+        return;
+      }
+      if (msg.type === 'cost' || msg.type === 'usage') { updateCost(msg.cost, msg.usage, null); return; }
       if (msg.type === 'audioChunk' && msg.data) { audio.playPcmChunk(msg.data); return; }
       if (msg.type === 'interrupted') { audio.stopPlayback(); return; }
       if (msg.type === 'transcript' && msg.data) {
@@ -7486,7 +7734,7 @@ var ChamberVoiceServer = class {
       });
       const applied = this.serverTranscriptLog.apply(evt);
       if (applied) {
-        this.allTranscriptEntries = this.serverTranscriptLog.getEntries();
+        this.allTranscriptEntries = this.serverTranscriptLog.all();
       }
       if (evt.role === "user" && evt.text && evt.text.trim()) {
         this.resetInactivityTimer();

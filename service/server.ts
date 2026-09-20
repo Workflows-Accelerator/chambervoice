@@ -772,7 +772,7 @@ export class ChamberVoiceServer {
       });
       const applied = this.serverTranscriptLog.apply(evt);
       if (applied) {
-        this.allTranscriptEntries = this.serverTranscriptLog.getEntries();
+        this.allTranscriptEntries = this.serverTranscriptLog.all();
       }
       if (evt.role === 'user' && evt.text && evt.text.trim()) {
         this.resetInactivityTimer();
