@@ -16,6 +16,47 @@ export interface ServiceConfig {
   livePublicOrigin: string | null;
   /** Whether the GitHub Task Board integration is active. */
   taskboardEnabled: boolean;
+  /**
+   * Project directory the supervisor watches when no panel is attached.
+   *
+   * A phone-only call has no panel to tell the service which project is open,
+   * so without this the supervisor would have nowhere to look.
+   */
+  projectDirectory?: string | null;
+}
+
+/**
+ * Directory the voice supervisor should watch by default.
+ *
+ * Read from the extension storage file first, then the host's own record of
+ * the last project opened, so a fresh phone call lands on the project the user
+ * was actually working in rather than nothing at all.
+ */
+export function resolveProjectDirectory(): string | null {
+  const fromStorage = readLiveSetting('project_directory');
+  if (fromStorage) return fromStorage;
+
+  const fromEnv = process.env.CHAMBERVOICE_PROJECT_DIR;
+  if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim();
+
+  try {
+    const settingsPath = path.join(resolveDataDir(), 'settings.json');
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      const activeId = parsed?.activeProjectId;
+      if (typeof activeId === 'string' && Array.isArray(parsed?.projects)) {
+        const match = parsed.projects.find((project: any) => project?.id === activeId);
+        if (typeof match?.path === 'string' && match.path.trim()) return match.path.trim();
+      }
+      if (typeof parsed?.lastDirectory === 'string' && parsed.lastDirectory.trim()) {
+        return parsed.lastDirectory.trim();
+      }
+    }
+  } catch {
+    // A missing or malformed settings file simply means no default.
+  }
+
+  return null;
 }
 
 export const DEFAULT_LIVE_PORT = 3009;
@@ -196,6 +237,7 @@ export function loadInitialConfig(): ServiceConfig {
     livePort: resolveLivePort(),
     livePublicOrigin: resolveLivePublicOrigin(),
     taskboardEnabled: resolveTaskboardEnabled(),
+    projectDirectory: resolveProjectDirectory(),
   };
 }
 

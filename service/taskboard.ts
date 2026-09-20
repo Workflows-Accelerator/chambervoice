@@ -35,8 +35,10 @@ export function buildLiveSystemPrompt(options?: {
   systemPromptContext?: string;
   taskboardEnabled?: boolean;
 }): string {
-  const baseToolsList = `- list_active_sessions(): to inspect running agents, branches, statuses, idle durations, running durations, message counts, and when sessions were created.
+  const baseToolsList = `- list_active_sessions(): the sessions currently in view, with state, worktree, and how long each has been idle or working.
+- search_sessions(query, state, worktree): to find a session that is NOT in your current view. Your roster holds only the most recent sessions, so use this whenever the user names something you cannot see, or asks for everything in a given state.
 - get_session_details(session_id): to read the last message of a chat, see how long it has been running, and view total message count.
+- read_session_messages(session_id, limit): to read the recent conversation in a session and summarise it. Keep the limit small; you are speaking the result aloud.
 - start_task_worktree(branch_name, prompt, base_branch): to launch an agent in an isolated worktree.
 - teleport_to_session(session_id): to jump the user's UI directly to that session.
 - send_session_message(session_id, text): to give instructions or answers to an agent.
@@ -60,7 +62,13 @@ Session states you may hear about and should interpret for the developer:
 The user can see a session panel with these details: how long each session has been idle, when it was created, its last outcome (completed or failed), and the tools you can act with. Mention these naturally when asked ("how long has that been idle?"), never as a lecture.
 
 When an agent needs permission or asks a question, notify the developer promptly and ask how they want to proceed.
-Always execute actions immediately when requested by voice.`;
+Always execute actions immediately when requested by voice.
+
+Your roster holds only the most recent sessions, so it is a view and not the whole world. If the developer names a session you cannot see, search for it rather than saying it does not exist.
+
+The developer may be talking to you from a phone with no OpenChamber window open. When that is the case you can still read, search, and message sessions, but you cannot move their desktop view: teleporting and approving a permission need the interface on screen. If a tool tells you it could not navigate or approve, say so plainly in one short sentence and offer what you can do instead. Never imply their screen changed when it did not.
+
+Some tools finish instantly and some do not. Starting a worktree agent hands the work to an agent that may run for a long time, so report that it started and move on; do not wait for it to finish or imply it has.`;
 
   const prompt = options?.basePrompt || defaultSystemPrompt;
 

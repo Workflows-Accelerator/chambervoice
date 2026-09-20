@@ -109,6 +109,22 @@ export {
   LOG_MAX_FILES,
   REDACTED,
 } from './logger.js';
+export {
+  HostClient,
+  HostClientError,
+  resolveHostPassword,
+  resolveHostOrigin,
+} from './host-client.js';
+export {
+  buildRoster,
+  renderRosterForPrompt,
+  rosterEntryForTool,
+  searchRoster,
+  worktreeLabel,
+  ROSTER_LIMIT,
+} from './roster.js';
+export { ToolExecutor, UI_ACTIONS } from './tool-executor.js';
+export { resolveProjectDirectory } from './config.js';
 export * from './cost.js';
 
 // If executed directly, run the server

@@ -287,6 +287,28 @@ var TaskboardReader = class {
 };
 
 // service/config.ts
+function resolveProjectDirectory() {
+  const fromStorage = readLiveSetting("project_directory");
+  if (fromStorage) return fromStorage;
+  const fromEnv = process.env.CHAMBERVOICE_PROJECT_DIR;
+  if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim();
+  try {
+    const settingsPath = path3.join(resolveDataDir2(), "settings.json");
+    if (fs3.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs3.readFileSync(settingsPath, "utf8"));
+      const activeId = parsed?.activeProjectId;
+      if (typeof activeId === "string" && Array.isArray(parsed?.projects)) {
+        const match = parsed.projects.find((project) => project?.id === activeId);
+        if (typeof match?.path === "string" && match.path.trim()) return match.path.trim();
+      }
+      if (typeof parsed?.lastDirectory === "string" && parsed.lastDirectory.trim()) {
+        return parsed.lastDirectory.trim();
+      }
+    }
+  } catch {
+  }
+  return null;
+}
 var DEFAULT_LIVE_PORT = 3009;
 function readLiveSetting(key) {
   try {
@@ -424,7 +446,8 @@ function loadInitialConfig() {
     systemPromptContext: "",
     livePort: resolveLivePort(),
     livePublicOrigin: resolveLivePublicOrigin(),
-    taskboardEnabled: resolveTaskboardEnabled()
+    taskboardEnabled: resolveTaskboardEnabled(),
+    projectDirectory: resolveProjectDirectory()
   };
 }
 function resolveTaskboardEnabled() {
@@ -1497,6 +1520,578 @@ function setLogger(logger) {
   shared = logger;
 }
 
+// service/host-client.ts
+import fs6 from "node:fs";
+import path6 from "node:path";
+var DEFAULT_HOST_ORIGIN = "http://127.0.0.1:3000";
+var HostClientError = class extends Error {
+  code;
+  constructor(message, code) {
+    super(message);
+    this.name = "HostClientError";
+    this.code = code;
+  }
+};
+function resolveHostPassword() {
+  const fromEnv = process.env.OPENCHAMBER_UI_PASSWORD;
+  if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim();
+  try {
+    const storagePath = path6.join(resolveDataDir2(), "guest-storage", "gemini-live.json");
+    if (!fs6.existsSync(storagePath)) return null;
+    const parsed = JSON.parse(fs6.readFileSync(storagePath, "utf8"));
+    const value = parsed?.host_password;
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+function resolveHostOrigin() {
+  const fromEnv = process.env.OPENCHAMBER_HOST_ORIGIN;
+  if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim().replace(/\/+$/, "");
+  try {
+    const storagePath = path6.join(resolveDataDir2(), "guest-storage", "gemini-live.json");
+    if (fs6.existsSync(storagePath)) {
+      const parsed = JSON.parse(fs6.readFileSync(storagePath, "utf8"));
+      const value = parsed?.host_origin;
+      if (typeof value === "string" && value.trim().length > 0) {
+        return value.trim().replace(/\/+$/, "");
+      }
+    }
+  } catch {
+  }
+  return DEFAULT_HOST_ORIGIN;
+}
+var HostClient = class {
+  origin;
+  password;
+  fetchImpl;
+  now;
+  log = getLogger();
+  /** Session cookie from the last successful login, with its expiry. */
+  cookie = null;
+  cookieIssuedAt = 0;
+  /**
+   * One login at a time.
+   *
+   * Several tool calls can land together at the start of a conversation; each
+   * discovering an expired cookie would otherwise fire its own login and the
+   * last one to finish would win, wasting round trips on the critical path of
+   * a live call.
+   */
+  loginInFlight = null;
+  constructor(options = {}) {
+    this.origin = options.origin ?? resolveHostOrigin();
+    this.password = options.password !== void 0 ? options.password : resolveHostPassword();
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? Date.now;
+  }
+  isConfigured() {
+    return typeof this.password === "string" && this.password.length > 0;
+  }
+  getOrigin() {
+    return this.origin;
+  }
+  /** Drop the cached cookie so the next call authenticates again. */
+  invalidateSession() {
+    this.cookie = null;
+    this.cookieIssuedAt = 0;
+  }
+  async login() {
+    if (!this.password) {
+      throw new HostClientError(
+        "No host password configured. Set host_password in the extension storage file.",
+        "NO_CREDENTIALS"
+      );
+    }
+    const response = await this.fetchImpl(`${this.origin}/auth/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ password: this.password })
+    });
+    if (!response.ok) {
+      throw new HostClientError(`Host rejected the password (HTTP ${response.status}).`, "AUTH_FAILED");
+    }
+    const raw = response.headers.get("set-cookie");
+    if (!raw) {
+      throw new HostClientError("Host returned no session cookie.", "AUTH_FAILED");
+    }
+    const cookie = raw.split(";", 1)[0];
+    this.cookie = cookie;
+    this.cookieIssuedAt = this.now();
+    this.log.debug("host.authenticated", { origin: this.origin });
+    return cookie;
+  }
+  async getCookie() {
+    if (this.cookie) return this.cookie;
+    if (this.loginInFlight) return this.loginInFlight;
+    this.loginInFlight = this.login().finally(() => {
+      this.loginInFlight = null;
+    });
+    return this.loginInFlight;
+  }
+  /**
+   * Perform an authenticated request, logging in first and retrying once if
+   * the cookie turned out to be stale. A 401 mid-call is expected eventually:
+   * sessions expire, and a live conversation can outlast one.
+   */
+  async request(method, routePath, options = {}) {
+    const send = async (cookie) => {
+      const headers = { Cookie: cookie, Accept: "application/json" };
+      if (options.body !== void 0) headers["Content-Type"] = "application/json";
+      if (options.directory) headers["x-opencode-directory"] = options.directory;
+      return this.fetchImpl(`${this.origin}${routePath}`, {
+        method,
+        headers,
+        body: options.body === void 0 ? void 0 : JSON.stringify(options.body)
+      });
+    };
+    let response = await send(await this.getCookie());
+    if (response.status === 401) {
+      this.invalidateSession();
+      response = await send(await this.getCookie());
+    }
+    if (!response.ok) {
+      throw new HostClientError(
+        `Host request failed: ${method} ${routePath} returned ${response.status}.`,
+        response.status === 404 ? "NOT_FOUND" : "REQUEST_FAILED"
+      );
+    }
+    const text = await response.text();
+    if (!text) return void 0;
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new HostClientError(`Host returned a non-JSON body for ${routePath}.`, "BAD_RESPONSE");
+    }
+  }
+  /**
+   * Live activity per session id.
+   *
+   * Returned as a plain map so a caller can join it onto a roster without a
+   * second round trip per session.
+   */
+  async getSessionActivity() {
+    const raw = await this.request("GET", "/api/session-activity");
+    const out = {};
+    for (const [id, value] of Object.entries(raw ?? {})) {
+      const type = typeof value?.type === "string" ? value.type : "unknown";
+      out[id] = type;
+    }
+    return out;
+  }
+  /** Sessions for one project directory, newest activity first. */
+  async listSessions(directory) {
+    const raw = await this.request(
+      "GET",
+      `/api/session?directory=${encodeURIComponent(directory)}`,
+      { directory }
+    );
+    if (!Array.isArray(raw)) return [];
+    return raw.map((entry) => ({
+      id: String(entry?.id ?? ""),
+      title: typeof entry?.title === "string" && entry.title.trim() ? entry.title : String(entry?.id ?? "untitled"),
+      directory: typeof entry?.directory === "string" ? entry.directory : null,
+      projectId: typeof entry?.projectID === "string" ? entry.projectID : null,
+      parentId: typeof entry?.parentID === "string" ? entry.parentID : null,
+      createdAt: typeof entry?.time?.created === "number" ? entry.time.created : null,
+      updatedAt: typeof entry?.time?.updated === "number" ? entry.time.updated : null,
+      agent: typeof entry?.agent === "string" ? entry.agent : null
+    }));
+  }
+  /**
+   * Recent messages in a session, oldest first.
+   *
+   * Text parts only, and truncated: the supervisor speaks its answers aloud,
+   * so a tool that returned a full transcript would spend the context budget
+   * on material that can never be read out.
+   */
+  async readSessionMessages(sessionId, directory, limit = 10) {
+    const raw = await this.request(
+      "GET",
+      `/api/session/${encodeURIComponent(sessionId)}/message?directory=${encodeURIComponent(directory)}`,
+      { directory }
+    );
+    if (!Array.isArray(raw)) return [];
+    const messages = raw.map((entry) => {
+      const info = entry?.info ?? entry;
+      const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+      const text = parts.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n").trim();
+      return {
+        role: typeof info?.role === "string" ? info.role : "unknown",
+        text: text.length > 800 ? `${text.slice(0, 800)}...` : text,
+        createdAt: typeof info?.time?.created === "number" ? info.time.created : null
+      };
+    }).filter((message) => message.text.length > 0);
+    return messages.slice(-limit);
+  }
+  /**
+   * Send a prompt into an existing session.
+   *
+   * `prompt_async` is the route the host's own message queue uses, verified
+   * against a live session rather than assumed: `/message` is a read route and
+   * would have failed silently at the worst possible moment.
+   *
+   * Never retried on failure. A duplicated instruction to an autonomous agent
+   * is worse than a missing one, because the agent acts on both.
+   */
+  async sendSessionMessage(sessionId, text, directory, model) {
+    const body = {
+      parts: [{ type: "text", text }]
+    };
+    if (model) body.model = model;
+    await this.request("POST", `/api/session/${encodeURIComponent(sessionId)}/prompt_async`, {
+      directory,
+      body
+    });
+    return { ok: true };
+  }
+  /** The model a session is running, used so a follow-up keeps its agent. */
+  async getSessionModel(sessionId, directory) {
+    try {
+      const sessions = await this.listSessionsRaw(directory);
+      const match = sessions.find((entry) => entry?.id === sessionId);
+      const providerID = match?.model?.providerID;
+      const modelID = match?.model?.id ?? match?.model?.modelID;
+      if (typeof providerID === "string" && typeof modelID === "string") {
+        return { providerID, modelID };
+      }
+    } catch {
+    }
+    return null;
+  }
+  async listSessionsRaw(directory) {
+    const raw = await this.request(
+      "GET",
+      `/api/session?directory=${encodeURIComponent(directory)}`,
+      { directory }
+    );
+    return Array.isArray(raw) ? raw : [];
+  }
+};
+
+// shared/duration.js
+function formatRelativeTime2(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  if (ms < 5e3) return "just now";
+  const totalSeconds = Math.floor(ms / 1e3);
+  if (totalSeconds < 60) return `${totalSeconds} seconds ago`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    return totalMinutes === 1 ? "1 minute ago" : `${totalMinutes} minutes ago`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  if (hours < 24) {
+    return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+  }
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+function formatRunningSince2(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  const rel = formatRelativeTime2(ms);
+  if (rel === "just now") return "running since just now";
+  return `running since ${rel}`;
+}
+function formatLastActive2(ms) {
+  if (ms === null || ms === void 0 || isNaN(ms)) return "unknown";
+  const rel = formatRelativeTime2(ms);
+  if (rel === "just now") return "last active just now";
+  return `last active ${rel}`;
+}
+
+// service/roster.ts
+var ROSTER_LIMIT = 20;
+var BLOCKED = /* @__PURE__ */ new Set(["waiting-permission", "waiting-question"]);
+var WORKING = /* @__PURE__ */ new Set(["busy", "running", "retrying"]);
+function worktreeLabel(directory, projectDirectory) {
+  if (!directory) return null;
+  if (projectDirectory && directory === projectDirectory) return null;
+  if (!directory.includes("/worktree/")) {
+    return projectDirectory && directory.startsWith(projectDirectory) ? null : null;
+  }
+  const leaf = directory.split("/").filter(Boolean).pop();
+  return leaf ?? null;
+}
+function buildRoster(options) {
+  const now = options.now ?? Date.now();
+  const limit = options.limit ?? ROSTER_LIMIT;
+  const entries = options.sessions.map((session) => {
+    const activity = options.activity[session.id] ?? "unknown";
+    const working2 = WORKING.has(activity);
+    return {
+      id: session.id,
+      title: session.title,
+      activity,
+      directory: session.directory,
+      worktree: worktreeLabel(session.directory, options.projectDirectory),
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      // A working session is not idle by definition, whatever its last
+      // write timestamp says.
+      idleMs: working2 ? 0 : session.updatedAt ? Math.max(0, now - session.updatedAt) : null,
+      runningMs: session.createdAt ? Math.max(0, now - session.createdAt) : null,
+      blocked: BLOCKED.has(activity),
+      working: working2
+    };
+  });
+  const byRecency = (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  const blocked = entries.filter((entry) => entry.blocked).sort(byRecency);
+  const working = entries.filter((entry) => entry.working && !entry.blocked).sort(byRecency);
+  const rest = entries.filter((entry) => !entry.blocked && !entry.working).sort(byRecency);
+  const remaining = Math.max(0, limit - blocked.length);
+  return [...blocked, ...working.slice(0, remaining), ...rest.slice(0, Math.max(0, remaining - working.length))];
+}
+function renderRosterForPrompt(entries) {
+  if (entries.length === 0) {
+    return "No sessions are currently open in this project.";
+  }
+  const lines = entries.map((entry) => {
+    const state = entry.blocked ? `NEEDS YOU (${entry.activity})` : entry.working ? "working" : `idle ${formatLastActive2(entry.idleMs).replace(/^last active /, "")}`;
+    const where = entry.worktree ? ` [worktree ${entry.worktree}]` : "";
+    return `- "${entry.title}"${where} - ${state} - id ${entry.id}`;
+  });
+  const blockedCount = entries.filter((entry) => entry.blocked).length;
+  const workingCount = entries.filter((entry) => entry.working).length;
+  const header = `${entries.length} session(s) in view: ${workingCount} working, ${blockedCount} needing you.`;
+  return `${header}
+${lines.join("\n")}`;
+}
+function rosterEntryForTool(entry) {
+  return {
+    id: entry.id,
+    title: entry.title,
+    activity: entry.activity,
+    worktree: entry.worktree,
+    needsYou: entry.blocked,
+    working: entry.working,
+    runningSince: formatRunningSince2(entry.runningMs),
+    lastActive: entry.working ? "active now" : formatLastActive2(entry.idleMs)
+  };
+}
+function searchRoster(entries, options) {
+  const limit = options.limit ?? 25;
+  const query = options.query?.trim().toLowerCase() ?? "";
+  const state = options.state ?? "all";
+  const worktree = options.worktree?.trim().toLowerCase() ?? "";
+  return entries.filter((entry) => {
+    if (query && !entry.title.toLowerCase().includes(query) && !entry.id.toLowerCase().includes(query)) {
+      return false;
+    }
+    if (worktree && (entry.worktree ?? "").toLowerCase() !== worktree) return false;
+    if (state === "working") return entry.working;
+    if (state === "blocked") return entry.blocked;
+    if (state === "idle") return !entry.working && !entry.blocked;
+    return true;
+  }).slice(0, limit);
+}
+
+// service/tool-executor.ts
+var UI_ACTIONS = /* @__PURE__ */ new Set(["teleport_to_session", "approve_permission"]);
+var ToolExecutor = class {
+  host;
+  log = getLogger();
+  constructor(host) {
+    this.host = host;
+  }
+  /**
+   * Current roster, read live from the host.
+   *
+   * Always fetched rather than cached: a supervisor that answers "what is
+   * running" from a stale snapshot is worse than one that takes an extra
+   * moment, because the user acts on what they are told.
+   */
+  async loadRoster(directory) {
+    const [sessions, activity] = await Promise.all([
+      this.host.listSessions(directory),
+      this.host.getSessionActivity().catch(() => ({}))
+    ]);
+    return buildRoster({
+      sessions,
+      activity,
+      projectDirectory: directory,
+      // The full list is built here; callers trim it. Search needs everything.
+      limit: Number.MAX_SAFE_INTEGER
+    });
+  }
+  async execute(name, args, context, callId) {
+    const startedAt = Date.now();
+    try {
+      const outcome = await this.dispatch(name, args, context, callId);
+      if (!outcome.delegated) {
+        this.log.info("tool.executed", {
+          callId,
+          name,
+          executor: "service",
+          durationMs: Date.now() - startedAt,
+          failed: Boolean(outcome.result?.error)
+        });
+      }
+      return outcome;
+    } catch (error) {
+      const message = error instanceof HostClientError ? error.message : error?.message || "The tool failed for an unknown reason.";
+      this.log.error("tool.failed", {
+        callId,
+        name,
+        executor: "service",
+        durationMs: Date.now() - startedAt,
+        err: error
+      });
+      return { result: { error: message }, delegated: false };
+    }
+  }
+  async dispatch(name, args, context, callId) {
+    const directory = context.directory;
+    if (UI_ACTIONS.has(name) && context.panelAttached && context.delegateToPanel) {
+      return this.handleUiAction(name, args, context, callId);
+    }
+    if (!this.host.isConfigured()) {
+      return {
+        result: {
+          error: "I cannot reach OpenChamber: no host password is configured for the voice extension. Set host_password in the extension storage file."
+        },
+        delegated: false
+      };
+    }
+    if (!directory && name !== "list_task_board_tasks") {
+      return {
+        result: { error: "No project directory is active, so I cannot look at sessions right now." },
+        delegated: false
+      };
+    }
+    switch (name) {
+      case "list_active_sessions": {
+        const roster = await this.loadRoster(directory);
+        const shown = roster.slice(0, 20);
+        return {
+          result: {
+            sessionCount: roster.length,
+            shown: shown.length,
+            sessions: shown.map(rosterEntryForTool),
+            // Told explicitly so the model offers search instead of implying
+            // the list it can see is everything that exists.
+            more: roster.length > shown.length ? roster.length - shown.length : 0
+          },
+          delegated: false
+        };
+      }
+      case "search_sessions": {
+        const roster = await this.loadRoster(directory);
+        const found = searchRoster(roster, {
+          query: args.query ?? null,
+          state: args.state ?? "all",
+          worktree: args.worktree ?? null,
+          limit: typeof args.limit === "number" ? Math.min(args.limit, 25) : 25
+        });
+        return {
+          result: {
+            matchCount: found.length,
+            searchedCount: roster.length,
+            sessions: found.map(rosterEntryForTool)
+          },
+          delegated: false
+        };
+      }
+      case "get_session_details": {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const roster = await this.loadRoster(directory);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        if (!entry) {
+          return { result: { error: `No session with id ${sessionId} in this project.` }, delegated: false };
+        }
+        const messages = await this.host.readSessionMessages(sessionId, directory, 3).catch(() => []);
+        const last = messages[messages.length - 1];
+        return {
+          result: {
+            ...rosterEntryForTool(entry),
+            messageCount: messages.length,
+            lastMessage: last ? { role: last.role, text: last.text } : null
+          },
+          delegated: false
+        };
+      }
+      case "read_session_messages": {
+        const sessionId = args.session_id;
+        if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+        const limit = typeof args.limit === "number" ? Math.min(Math.max(args.limit, 1), 20) : 6;
+        const messages = await this.host.readSessionMessages(sessionId, directory, limit);
+        return {
+          result: {
+            sessionId,
+            messageCount: messages.length,
+            messages: messages.map((message) => ({ role: message.role, text: message.text }))
+          },
+          delegated: false
+        };
+      }
+      case "send_session_message": {
+        const { session_id: sessionId, text } = args;
+        if (!sessionId || !text) {
+          return { result: { error: "Both a session id and the message text are required." }, delegated: false };
+        }
+        const model = await this.host.getSessionModel(sessionId, directory);
+        await this.host.sendSessionMessage(sessionId, text, directory, model);
+        return {
+          result: { status: "sent", sessionId, message: "Message delivered to the agent." },
+          delegated: false
+        };
+      }
+      case "teleport_to_session":
+      case "approve_permission": {
+        return this.handleUiAction(name, args, context, callId);
+      }
+      default:
+        return { result: { error: `I do not have a tool called ${name}.` }, delegated: false };
+    }
+  }
+  /**
+   * Actions that move the user's desktop view.
+   *
+   * With a panel attached these are delegated to it, because only a UI on
+   * screen can navigate. Without one, the supervisor does whatever part it
+   * genuinely can and says plainly what it could not do: the user asked from a
+   * phone, and pretending the desktop moved would be a lie they act on.
+   */
+  async handleUiAction(name, args, context, callId) {
+    const sessionId = args.session_id;
+    if (!sessionId) return { result: { error: "A session id is required." }, delegated: false };
+    if (context.panelAttached && context.delegateToPanel) {
+      this.log.info("tool.delegated", { callId, name, reason: "panel-attached" });
+      context.delegateToPanel(callId, name, args);
+      return { result: null, delegated: true };
+    }
+    const roster = await this.loadRoster(context.directory).catch(() => []);
+    const entry = roster.find((candidate) => candidate.id === sessionId);
+    this.log.info("tool.uiUnavailable", { callId, name, sessionId, found: Boolean(entry) });
+    if (!entry) {
+      return {
+        result: { error: `No session with id ${sessionId} in this project.` },
+        delegated: false
+      };
+    }
+    if (name === "approve_permission") {
+      return {
+        result: {
+          status: "cannot-approve",
+          session: rosterEntryForTool(entry),
+          // Named precisely so the supervisor can say what is true: the
+          // approval itself needs a screen, and this is why.
+          message: `The session "${entry.title}" is ${entry.activity}. Approving a permission needs the OpenChamber interface on screen, and no desktop panel is open right now, so I could not approve it for you. Open OpenChamber on your computer to approve it.`
+        },
+        delegated: false
+      };
+    }
+    return {
+      result: {
+        status: "cannot-navigate",
+        session: rosterEntryForTool(entry),
+        message: `I found "${entry.title}" and it is ${entry.activity}, but I could not switch your desktop view to it because no OpenChamber panel is open. I can read it out or send it a message instead.`
+      },
+      delegated: false
+    };
+  }
+};
+
 // service/server.ts
 var ChamberVoiceServer = class {
   config;
@@ -1515,6 +2110,16 @@ var ChamberVoiceServer = class {
   sessionReader;
   taskboardReader;
   log = getLogger();
+  hostClient;
+  toolExecutor;
+  /**
+   * Project directory the supervisor is watching.
+   *
+   * Seeded from the service configuration and refined by the panel when one is
+   * attached, so a desktop user following a project is tracked, while a
+   * phone-only call still has a directory to work from.
+   */
+  activeDirectory = null;
   /**
    * When each pending tool call was dispatched, keyed by call id.
    *
@@ -1528,13 +2133,21 @@ var ChamberVoiceServer = class {
     this.config = config;
     this.sessionReader = new SessionReader();
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
+    this.hostClient = new HostClient();
+    this.toolExecutor = new ToolExecutor(this.hostClient);
+    this.activeDirectory = config.projectDirectory ?? null;
     this.log.info("service.start", {
       port: config.port,
       model: config.model,
       voice: config.voice,
       livePort: config.livePort,
       liveOriginConfigured: Boolean(config.livePublicOrigin),
-      taskboardEnabled: config.taskboardEnabled
+      taskboardEnabled: config.taskboardEnabled,
+      // Without host credentials the supervisor is blind and handless on a
+      // phone, so this is the first thing to check in a bad call.
+      hostConfigured: this.hostClient.isConfigured(),
+      hostOrigin: this.hostClient.getOrigin(),
+      directory: this.activeDirectory
     });
   }
   /**
@@ -1694,49 +2307,41 @@ var ChamberVoiceServer = class {
       this.notifyPollers();
     });
     this.geminiSession.on("toolCall", (call) => {
+      const panelAttached = (this.wss?.clients.size ?? 0) > 0;
       this.log.info("tool.requested", {
         callId: call.callId,
         name: call.name,
         args: call.args,
-        // A tool queued for the panel while no panel is attached is the exact
-        // shape of the mobile hang, so the executor is recorded at dispatch.
-        executor: call.name === "list_active_sessions" ? "service" : "panel",
-        panelAttached: (this.wss?.clients.size ?? 0) > 0,
-        pollersWaiting: this.pollResolvers.length,
-        liveLinked: this.liveServer?.isLinked() ?? false
+        panelAttached,
+        liveLinked: this.liveServer?.isLinked() ?? false,
+        directory: this.activeDirectory
       });
-      if (call.name === "list_active_sessions") {
-        const result = {
-          sessions: this.latestSessions.map((s) => ({
-            id: s.id,
-            title: s.title || s.id,
-            activity: s.activity || "unknown",
-            worktree: s.worktree || null,
-            directory: s.directory || null
-          }))
-        };
-        this.geminiSession?.sendToolResponse(call.callId, result);
-        this.log.info("tool.completed", {
-          callId: call.callId,
-          name: call.name,
-          executor: "service",
-          durationMs: 0,
-          sessionCount: result.sessions.length,
-          // The roster is pushed by the panel, so an empty list here means the
-          // supervisor is answering from no data rather than from an idle host.
-          rosterStale: this.latestSessions.length === 0
-        });
-        return;
-      }
       this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
-      this.pendingToolCalls.push({
-        callId: call.callId,
-        name: call.name,
-        args: call.args,
-        timestamp: Date.now()
+      void this.toolExecutor.execute(
+        call.name,
+        call.args ?? {},
+        {
+          directory: this.activeDirectory,
+          panelAttached,
+          delegateToPanel: (callId, name, args) => {
+            this.toolCallStarts.set(callId, { name, startedAt: Date.now() });
+            this.pendingToolCalls.push({ callId, name, args, timestamp: Date.now() });
+            this.broadcastWs({ type: "toolCall", data: { callId, name, args } });
+            this.notifyPollers();
+          }
+        },
+        call.callId
+      ).then((outcome) => {
+        if (outcome.delegated) return;
+        this.toolCallStarts.delete(call.callId);
+        this.geminiSession?.sendToolResponse(call.callId, outcome.result ?? {});
+      }).catch((error) => {
+        this.toolCallStarts.delete(call.callId);
+        this.log.error("tool.dispatchFailed", { callId: call.callId, name: call.name, err: error });
+        this.geminiSession?.sendToolResponse(call.callId, {
+          error: error?.message || "The tool failed unexpectedly."
+        });
       });
-      this.broadcastWs({ type: "toolCall", data: call });
-      this.notifyPollers();
     });
     this.geminiSession.on("connected", () => {
       this.log.info("gemini.connected", {
@@ -2076,6 +2681,13 @@ var ChamberVoiceServer = class {
               return;
             }
             if (action === "session_snapshot") {
+              if (typeof payload?.directory === "string" && payload.directory.trim()) {
+                const next = payload.directory.trim();
+                if (next !== this.activeDirectory) {
+                  this.log.info("directory.changed", { from: this.activeDirectory, to: next, source: "panel" });
+                  this.activeDirectory = next;
+                }
+              }
               if (Array.isArray(payload?.sessions)) {
                 this.log.debug("roster.updated", {
                   source: "panel",
@@ -4373,21 +4985,34 @@ export {
   DEFAULT_LIVE_PORT,
   DEFAULT_MODEL_PRICING,
   GeminiLiveSession,
+  HostClient,
+  HostClientError,
   LOG_MAX_BYTES,
   LOG_MAX_FILES,
   LiveCostTracker,
   LiveSessionTokens2 as LiveSessionTokens,
   PRICING_SCHEDULE,
   REDACTED,
+  ROSTER_LIMIT,
+  ToolExecutor,
+  UI_ACTIONS,
+  buildRoster,
   calculateLiveSessionCost,
   formatUsd,
   getLogger,
   loadInitialConfig,
   renderLivePage2 as renderLivePage,
+  renderRosterForPrompt,
   resolveDataDir2 as resolveDataDir,
+  resolveHostOrigin,
+  resolveHostPassword,
   resolveLivePort,
   resolveLivePublicOrigin,
   resolvePricing,
+  resolveProjectDirectory,
+  rosterEntryForTool,
   sanitizeLogValue,
-  setLogger
+  searchRoster,
+  setLogger,
+  worktreeLabel
 };

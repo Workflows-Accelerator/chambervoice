@@ -55,6 +55,7 @@ let directWs: WebSocket | null = null;
 let previousSessionsState = new Map<string, string>(); // sessionId -> activity
 let activeSessions: SessionSummary[] = [];
 let activeProjectId: string | null = null;
+let activeProjectDirectory: string | null = null;
 
 // DOM References
 const elStatusBadge = document.getElementById('statusBadge') as HTMLDivElement;
@@ -708,7 +709,10 @@ function handleSessionsUpdate(snapshot: any) {
     path: '/control',
     body: JSON.stringify({
       action: 'session_snapshot',
-      payload: { sessions },
+      // The directory rides along because the panel is the only surface that
+      // knows which project the user actually has open. The service falls back
+      // to a configured default when no panel is attached, as on a phone.
+      payload: { sessions, directory: activeProjectDirectory },
     }),
   }).catch(() => {});
 
@@ -1075,6 +1079,7 @@ async function initSessionTracking(targetDirectory?: string | null) {
 
       if (activeProject) {
         activeProjectId = activeProject.id;
+        activeProjectDirectory = activeProject.directory ?? targetDirectory ?? null;
         await host.onSessions(activeProject.id, (sessSnap) => {
           handleSessionsUpdate(sessSnap);
         });

@@ -1611,6 +1611,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
   var previousSessionsState = /* @__PURE__ */ new Map();
   var activeSessions = [];
   var activeProjectId = null;
+  var activeProjectDirectory = null;
   var elStatusBadge = document.getElementById("statusBadge");
   var elStatusText = document.getElementById("statusText");
   var elCostBadge = document.getElementById("costBadge");
@@ -2140,7 +2141,10 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
       path: "/control",
       body: JSON.stringify({
         action: "session_snapshot",
-        payload: { sessions }
+        // The directory rides along because the panel is the only surface that
+        // knows which project the user actually has open. The service falls back
+        // to a configured default when no panel is attached, as on a phone.
+        payload: { sessions, directory: activeProjectDirectory }
       })
     }).catch(() => {
     });
@@ -2455,6 +2459,7 @@ textarea.oc-sdk-input { height: auto; padding: 8px 12px; resize: vertical; }
         const activeProject = projectsSnapshot.projects.find((p) => p.directory === targetDirectory) || projectsSnapshot.projects[0];
         if (activeProject) {
           activeProjectId = activeProject.id;
+          activeProjectDirectory = activeProject.directory ?? targetDirectory ?? null;
           await host.onSessions(activeProject.id, (sessSnap) => {
             handleSessionsUpdate(sessSnap);
           });

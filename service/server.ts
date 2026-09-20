@@ -7,6 +7,9 @@ import { TOOL_DECLARATIONS } from './tools.js';
 import { SessionReader, formatDurationHuman, formatRunningSince, formatLastActive } from './session-reader.js';
 import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
 import { getLogger } from './logger.js';
+import { HostClient } from './host-client.js';
+import { ToolExecutor } from './tool-executor.js';
+import { renderRosterForPrompt, RosterEntry } from './roster.js';
 
 export interface PendingToolCall {
   callId: string;
@@ -33,6 +36,17 @@ export class ChamberVoiceServer {
   private sessionReader: SessionReader;
   private taskboardReader: TaskboardReader;
   private log = getLogger();
+  private hostClient: HostClient;
+  private toolExecutor: ToolExecutor;
+
+  /**
+   * Project directory the supervisor is watching.
+   *
+   * Seeded from the service configuration and refined by the panel when one is
+   * attached, so a desktop user following a project is tracked, while a
+   * phone-only call still has a directory to work from.
+   */
+  private activeDirectory: string | null = null;
 
   /**
    * When each pending tool call was dispatched, keyed by call id.
@@ -48,6 +62,9 @@ export class ChamberVoiceServer {
     this.config = config;
     this.sessionReader = new SessionReader();
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
+    this.hostClient = new HostClient();
+    this.toolExecutor = new ToolExecutor(this.hostClient);
+    this.activeDirectory = config.projectDirectory ?? null;
     this.log.info('service.start', {
       port: config.port,
       model: config.model,
@@ -55,6 +72,11 @@ export class ChamberVoiceServer {
       livePort: config.livePort,
       liveOriginConfigured: Boolean(config.livePublicOrigin),
       taskboardEnabled: config.taskboardEnabled,
+      // Without host credentials the supervisor is blind and handless on a
+      // phone, so this is the first thing to check in a bad call.
+      hostConfigured: this.hostClient.isConfigured(),
+      hostOrigin: this.hostClient.getOrigin(),
+      directory: this.activeDirectory,
     });
   }
 
@@ -243,53 +265,58 @@ export class ChamberVoiceServer {
     });
 
     this.geminiSession.on('toolCall', (call: { callId: string; name: string; args: any }) => {
+      const panelAttached = (this.wss?.clients.size ?? 0) > 0;
+
       this.log.info('tool.requested', {
         callId: call.callId,
         name: call.name,
         args: call.args,
-        // A tool queued for the panel while no panel is attached is the exact
-        // shape of the mobile hang, so the executor is recorded at dispatch.
-        executor: call.name === 'list_active_sessions' ? 'service' : 'panel',
-        panelAttached: (this.wss?.clients.size ?? 0) > 0,
-        pollersWaiting: this.pollResolvers.length,
+        panelAttached,
         liveLinked: this.liveServer?.isLinked() ?? false,
+        directory: this.activeDirectory,
       });
 
-      // If list_active_sessions can be answered directly from cached session snapshot:
-      if (call.name === 'list_active_sessions') {
-        const result = {
-          sessions: this.latestSessions.map((s) => ({
-            id: s.id,
-            title: s.title || s.id,
-            activity: s.activity || 'unknown',
-            worktree: s.worktree || null,
-            directory: s.directory || null,
-          })),
-        };
-        this.geminiSession?.sendToolResponse(call.callId, result);
-        this.log.info('tool.completed', {
-          callId: call.callId,
-          name: call.name,
-          executor: 'service',
-          durationMs: 0,
-          sessionCount: result.sessions.length,
-          // The roster is pushed by the panel, so an empty list here means the
-          // supervisor is answering from no data rather than from an idle host.
-          rosterStale: this.latestSessions.length === 0,
-        });
-        return;
-      }
-
-      // Otherwise queue for panel execution:
       this.toolCallStarts.set(call.callId, { name: call.name, startedAt: Date.now() });
-      this.pendingToolCalls.push({
-        callId: call.callId,
-        name: call.name,
-        args: call.args,
-        timestamp: Date.now(),
-      });
-      this.broadcastWs({ type: 'toolCall', data: call });
-      this.notifyPollers();
+
+      // The service executes the tool itself. It is always running, so a call
+      // from a phone with no panel open is answered exactly like one from the
+      // desktop rather than queued against a frame that will never reply.
+      void this.toolExecutor
+        .execute(
+          call.name,
+          call.args ?? {},
+          {
+            directory: this.activeDirectory,
+            panelAttached,
+            delegateToPanel: (callId, name, args) => {
+              // A UI action with a panel present is handed to it, and the
+              // panel answers through the usual tool_result route. The start
+              // record is kept under the delegated name so the eventual reply
+              // can still be attributed and timed.
+              this.toolCallStarts.set(callId, { name, startedAt: Date.now() });
+              this.pendingToolCalls.push({ callId, name, args, timestamp: Date.now() });
+              this.broadcastWs({ type: 'toolCall', data: { callId, name, args } });
+              this.notifyPollers();
+            },
+          },
+          call.callId,
+        )
+        .then((outcome) => {
+          if (outcome.delegated) return;
+
+          this.toolCallStarts.delete(call.callId);
+          this.geminiSession?.sendToolResponse(call.callId, outcome.result ?? {});
+        })
+        .catch((error) => {
+          // Reaching here means the executor's own guard failed. The model is
+          // still told, because an unanswered call is the one outcome that
+          // leaves the user listening to nothing.
+          this.toolCallStarts.delete(call.callId);
+          this.log.error('tool.dispatchFailed', { callId: call.callId, name: call.name, err: error });
+          this.geminiSession?.sendToolResponse(call.callId, {
+            error: error?.message || 'The tool failed unexpectedly.',
+          });
+        });
     });
 
     this.geminiSession.on('connected', () => {
@@ -688,6 +715,16 @@ export class ChamberVoiceServer {
             }
 
             if (action === 'session_snapshot') {
+              // A panel knows which project the user actually has open, which
+              // is better than the configured default. Adopting it keeps a
+              // desktop-driven call pointed at the right project.
+              if (typeof payload?.directory === 'string' && payload.directory.trim()) {
+                const next = payload.directory.trim();
+                if (next !== this.activeDirectory) {
+                  this.log.info('directory.changed', { from: this.activeDirectory, to: next, source: 'panel' });
+                  this.activeDirectory = next;
+                }
+              }
               if (Array.isArray(payload?.sessions)) {
                 // The roster only ever arrives from an attached panel. Logging
                 // the source makes the mobile gap explicit: with no panel there

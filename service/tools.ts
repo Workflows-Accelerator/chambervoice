@@ -103,6 +103,55 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
       required: ['session_id'],
     },
   },
+  {
+    // The live roster is capped so it stays cheap on every turn. Search is what
+    // makes that cap safe: everything outside the window is still reachable,
+    // so the limit costs recall rather than capability.
+    name: 'search_sessions',
+    description:
+      'Searches every session in the project, including ones outside the live roster. Use when the user mentions a session that is not in your current view, or asks for all sessions in a particular state.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Text to match against session titles, e.g. "auth" or "mobile"',
+        },
+        state: {
+          type: 'string',
+          description: 'Filter by state: working, blocked (needs the user), idle, or all',
+          enum: ['all', 'working', 'blocked', 'idle'],
+        },
+        worktree: {
+          type: 'string',
+          description: 'Only sessions in this worktree name',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum results to return, default 25',
+        },
+      },
+    },
+  },
+  {
+    name: 'read_session_messages',
+    description:
+      'Reads the recent conversation in a session so you can summarise what an agent has been doing or what it last said. Prefer a small limit: the result is spoken aloud.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'The session to read',
+        },
+        limit: {
+          type: 'number',
+          description: 'How many recent messages to read, 1 to 20. Defaults to 6.',
+        },
+      },
+      required: ['session_id'],
+    },
+  },
 ];
 
 export interface PendingToolExecution {

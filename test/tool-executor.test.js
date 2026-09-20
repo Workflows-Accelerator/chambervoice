@@ -1,0 +1,294 @@
+import { test, describe, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { ToolExecutor, HostClient, ChamberVoiceLogger, setLogger } from '../service/main.js';
+
+const DIR = '/workspace/opencode-config';
+const NOW = 1_800_000_000_000;
+
+/**
+ * A stub host, so these tests pin the executor's decisions rather than the
+ * shape of someone else's HTTP API. The real routes are verified separately
+ * against the running host.
+ */
+const makeHost = (overrides = {}) => {
+  const calls = [];
+  const host = new HostClient({ password: 'test-password', fetchImpl: async () => {
+    throw new Error('no test should reach the network');
+  } });
+
+  host.listSessions = async (directory) => {
+    calls.push({ method: 'listSessions', directory });
+    return overrides.sessions ?? [];
+  };
+  host.getSessionActivity = async () => {
+    calls.push({ method: 'getSessionActivity' });
+    if (overrides.activityThrows) throw new Error('activity unavailable');
+    return overrides.activity ?? {};
+  };
+  host.readSessionMessages = async (sessionId, directory, limit) => {
+    calls.push({ method: 'readSessionMessages', sessionId, limit });
+    return overrides.messages ?? [];
+  };
+  host.sendSessionMessage = async (sessionId, text, directory, model) => {
+    calls.push({ method: 'sendSessionMessage', sessionId, text, model });
+    if (overrides.sendThrows) throw new Error('agent refused the message');
+    return { ok: true };
+  };
+  host.getSessionModel = async () => overrides.model ?? { providerID: '9router', modelID: 'engineer' };
+
+  host.calls = calls;
+  return host;
+};
+
+const session = (id, overrides = {}) => ({
+  id,
+  title: overrides.title ?? `session ${id}`,
+  directory: overrides.directory ?? DIR,
+  projectId: 'proj',
+  parentId: null,
+  createdAt: overrides.createdAt ?? NOW - 3_600_000,
+  updatedAt: overrides.updatedAt ?? Date.now() - 60_000,
+  agent: 'solo',
+});
+
+describe('Tool executor', () => {
+  let logDir;
+
+  beforeEach(() => {
+    logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chambervoice-exec-'));
+    setLogger(new ChamberVoiceLogger({ dir: logDir, level: 'debug' }));
+  });
+
+  afterEach(() => {
+    setLogger(null);
+    fs.rmSync(logDir, { recursive: true, force: true });
+  });
+
+  const ctx = (overrides = {}) => ({
+    directory: DIR,
+    panelAttached: false,
+    ...overrides,
+  });
+
+  /**
+   * The mobile hang: a tool used to be queued for a panel iframe that does not
+   * exist on a phone, so nothing ever answered and the model waited forever.
+   * Every tool must now return a result with no panel attached.
+   */
+  test('answers list_active_sessions with no panel attached', async () => {
+    const host = makeHost({ sessions: [session('a'), session('b')], activity: { a: 'busy' } });
+    const executor = new ToolExecutor(host);
+
+    const outcome = await executor.execute('list_active_sessions', {}, ctx(), 'c1');
+
+    assert.equal(outcome.delegated, false);
+    assert.equal(outcome.result.sessionCount, 2);
+    assert.equal(outcome.result.sessions.length, 2);
+    assert.equal(outcome.result.sessions[0].working, true);
+  });
+
+  test('reports how many sessions were left out of the view', async () => {
+    const sessions = [];
+    for (let i = 0; i < 26; i++) sessions.push(session(`s-${i}`, { updatedAt: Date.now() - i * 1000 }));
+    const executor = new ToolExecutor(makeHost({ sessions }));
+
+    const outcome = await executor.execute('list_active_sessions', {}, ctx(), 'c1');
+
+    assert.equal(outcome.result.shown, 20);
+    assert.equal(outcome.result.more, 6);
+  });
+
+  test('search finds a session outside the live roster', async () => {
+    const sessions = [];
+    for (let i = 0; i < 40; i++) sessions.push(session(`s-${i}`, { updatedAt: Date.now() - i * 60_000 }));
+    sessions.push(session('old', { title: 'Forgotten auth work', updatedAt: Date.now() - 99_000_000 }));
+    const executor = new ToolExecutor(makeHost({ sessions }));
+
+    const outcome = await executor.execute('search_sessions', { query: 'forgotten' }, ctx(), 'c1');
+
+    assert.equal(outcome.result.matchCount, 1);
+    assert.equal(outcome.result.sessions[0].title, 'Forgotten auth work');
+    assert.equal(outcome.result.searchedCount, 41);
+  });
+
+  test('search filters by state', async () => {
+    const host = makeHost({
+      sessions: [session('a'), session('b')],
+      activity: { a: 'waiting-permission', b: 'idle' },
+    });
+    const executor = new ToolExecutor(host);
+
+    const outcome = await executor.execute('search_sessions', { state: 'blocked' }, ctx(), 'c1');
+
+    assert.equal(outcome.result.matchCount, 1);
+    assert.equal(outcome.result.sessions[0].needsYou, true);
+  });
+
+  test('get_session_details returns state and the last message', async () => {
+    const host = makeHost({
+      sessions: [session('a', { title: 'Fix auth' })],
+      activity: { a: 'busy' },
+      messages: [
+        { role: 'user', text: 'do the thing', createdAt: null },
+        { role: 'assistant', text: 'done', createdAt: null },
+      ],
+    });
+    const executor = new ToolExecutor(host);
+
+    const outcome = await executor.execute('get_session_details', { session_id: 'a' }, ctx(), 'c1');
+
+    assert.equal(outcome.result.title, 'Fix auth');
+    assert.equal(outcome.result.lastMessage.text, 'done');
+    assert.equal(outcome.result.lastActive, 'active now');
+  });
+
+  test('get_session_details reports an unknown session as an error, not silence', async () => {
+    const executor = new ToolExecutor(makeHost({ sessions: [] }));
+
+    const outcome = await executor.execute('get_session_details', { session_id: 'nope' }, ctx(), 'c1');
+
+    assert.match(outcome.result.error, /No session with id nope/);
+  });
+
+  test('read_session_messages caps the number it reads', async () => {
+    const host = makeHost({ sessions: [session('a')], messages: [{ role: 'user', text: 'hi' }] });
+    const executor = new ToolExecutor(host);
+
+    await executor.execute('read_session_messages', { session_id: 'a', limit: 500 }, ctx(), 'c1');
+
+    const read = host.calls.find((call) => call.method === 'readSessionMessages');
+    assert.equal(read.limit, 20, 'a spoken answer must not read an unbounded transcript');
+  });
+
+  test('send_session_message keeps the session on its own model', async () => {
+    const host = makeHost({ sessions: [session('a')], model: { providerID: '9router', modelID: 'genius' } });
+    const executor = new ToolExecutor(host);
+
+    const outcome = await executor.execute(
+      'send_session_message',
+      { session_id: 'a', text: 'please continue' },
+      ctx(),
+      'c1',
+    );
+
+    assert.equal(outcome.result.status, 'sent');
+    const sent = host.calls.find((call) => call.method === 'sendSessionMessage');
+    assert.equal(sent.text, 'please continue');
+    assert.deepEqual(sent.model, { providerID: '9router', modelID: 'genius' });
+  });
+
+  test('a failing send is reported to the model rather than thrown away', async () => {
+    const executor = new ToolExecutor(makeHost({ sessions: [session('a')], sendThrows: true }));
+
+    const outcome = await executor.execute(
+      'send_session_message',
+      { session_id: 'a', text: 'go' },
+      ctx(),
+      'c1',
+    );
+
+    assert.equal(outcome.delegated, false);
+    assert.match(outcome.result.error, /agent refused the message/);
+  });
+
+  describe('desktop-only actions', () => {
+    /**
+     * Teleport and approve genuinely need a screen. With a panel present the
+     * work is delegated to it; without one the supervisor must say what it
+     * could not do rather than implying the desktop moved.
+     */
+    test('delegates to the panel when one is attached', async () => {
+      const delegated = [];
+      const executor = new ToolExecutor(makeHost({ sessions: [session('a')] }));
+
+      const outcome = await executor.execute(
+        'teleport_to_session',
+        { session_id: 'a' },
+        ctx({ panelAttached: true, delegateToPanel: (id, name) => delegated.push({ id, name }) }),
+        'c1',
+      );
+
+      assert.equal(outcome.delegated, true);
+      assert.equal(outcome.result, null);
+      assert.deepEqual(delegated, [{ id: 'c1', name: 'teleport_to_session' }]);
+    });
+
+    test('without a panel it reports honestly and still identifies the session', async () => {
+      const host = makeHost({ sessions: [session('a', { title: 'Deploy' })], activity: { a: 'busy' } });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('teleport_to_session', { session_id: 'a' }, ctx(), 'c1');
+
+      assert.equal(outcome.delegated, false);
+      assert.equal(outcome.result.status, 'cannot-navigate');
+      assert.equal(outcome.result.session.title, 'Deploy');
+      assert.match(outcome.result.message, /could not switch your desktop view/);
+      // It must offer what it genuinely can still do.
+      assert.match(outcome.result.message, /read it out or send it a message/);
+    });
+
+    test('approve_permission without a panel explains why it could not approve', async () => {
+      const host = makeHost({
+        sessions: [session('a', { title: 'Deploy' })],
+        activity: { a: 'waiting-permission' },
+      });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('approve_permission', { session_id: 'a' }, ctx(), 'c1');
+
+      assert.equal(outcome.result.status, 'cannot-approve');
+      assert.match(outcome.result.message, /needs the OpenChamber interface on screen/);
+      assert.equal(outcome.result.session.needsYou, true);
+    });
+  });
+
+  describe('guard rails', () => {
+    test('an unknown tool name returns an error result', async () => {
+      const executor = new ToolExecutor(makeHost());
+      const outcome = await executor.execute('fly_to_the_moon', {}, ctx(), 'c1');
+      assert.match(outcome.result.error, /do not have a tool called fly_to_the_moon/);
+    });
+
+    test('missing host credentials produce a spoken explanation', async () => {
+      const host = new HostClient({ password: null, fetchImpl: async () => { throw new Error('unused'); } });
+      const executor = new ToolExecutor(host);
+
+      const outcome = await executor.execute('list_active_sessions', {}, ctx(), 'c1');
+
+      assert.match(outcome.result.error, /no host password is configured/);
+    });
+
+    test('a missing project directory is reported, not crashed on', async () => {
+      const executor = new ToolExecutor(makeHost());
+      const outcome = await executor.execute('list_active_sessions', {}, ctx({ directory: null }), 'c1');
+      assert.match(outcome.result.error, /No project directory is active/);
+    });
+
+    test('a missing session id is reported for every tool that needs one', async () => {
+      const executor = new ToolExecutor(makeHost({ sessions: [session('a')] }));
+
+      for (const name of ['get_session_details', 'read_session_messages', 'teleport_to_session']) {
+        const outcome = await executor.execute(name, {}, ctx(), 'c1');
+        assert.match(outcome.result.error, /session id is required/, `${name} must require an id`);
+      }
+    });
+
+    /**
+     * Live activity is a separate call from the session list. If it fails the
+     * roster must still come back, because knowing a session exists is far
+     * better than knowing nothing.
+     */
+    test('a failing activity lookup still yields a roster', async () => {
+      const executor = new ToolExecutor(makeHost({ sessions: [session('a')], activityThrows: true }));
+
+      const outcome = await executor.execute('list_active_sessions', {}, ctx(), 'c1');
+
+      assert.equal(outcome.result.sessionCount, 1);
+      assert.equal(outcome.result.sessions[0].activity, 'unknown');
+    });
+  });
+});

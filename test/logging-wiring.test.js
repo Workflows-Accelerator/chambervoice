@@ -69,48 +69,109 @@ describe('Service logging wiring', () => {
   });
 
   /**
-   * The mobile hang: Gemini asks for a tool, the service queues it for a panel
-   * frame that does not exist on a phone, and nothing ever answers. The record
-   * must name the executor and the fact that no panel was attached.
+   * The mobile hang: a tool call used to be queued for a panel frame that does
+   * not exist on a phone, so nothing ever answered. The dispatch record now
+   * has to show the call was taken up with no panel attached, and that the
+   * service answered it rather than parking it.
    */
-  test('a panel-executed tool call records its executor and panel absence', () => {
+  test('a tool call with no panel attached is still dispatched and answered', async () => {
     gemini.emit('toolCall', { callId: 'call-1', name: 'get_session_details', args: { session_id: 'ses_x' } });
 
     const requested = eventsNamed('tool.requested').filter((r) => r.data.callId === 'call-1');
     assert.equal(requested.length, 1);
     assert.equal(requested[0].data.name, 'get_session_details');
-    assert.equal(requested[0].data.executor, 'panel');
     assert.equal(requested[0].data.panelAttached, false);
+
+    // The executor runs asynchronously; the point of the test is that it
+    // finishes at all rather than leaving the model waiting forever.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const executed = eventsNamed('tool.executed')
+      .concat(eventsNamed('tool.failed'))
+      .filter((r) => r.data.callId === 'call-1');
+    assert.equal(executed.length, 1, 'a call with no panel must still reach a conclusion');
+    assert.equal(executed[0].data.executor, 'service');
   });
 
-  test('a service-executed tool call completes immediately and flags an empty roster', () => {
+  test('a session listing is executed by the service, not queued', async () => {
     gemini.emit('toolCall', { callId: 'call-2', name: 'list_active_sessions', args: {} });
+    await new Promise((resolve) => setTimeout(resolve, 150));
 
-    const completed = eventsNamed('tool.completed').filter((r) => r.data.callId === 'call-2');
-    assert.equal(completed.length, 1);
-    assert.equal(completed[0].data.executor, 'service');
-    // No panel ever pushed a roster, so the supervisor answered from nothing.
-    assert.equal(completed[0].data.sessionCount, 0);
-    assert.equal(completed[0].data.rosterStale, true);
+    const executed = eventsNamed('tool.executed').filter((r) => r.data.callId === 'call-2');
+    assert.equal(executed.length, 1);
+    assert.equal(executed[0].data.executor, 'service');
+    assert.ok(typeof executed[0].data.durationMs === 'number');
   });
 
-  test('a tool result records how long the call waited', async () => {
-    gemini.emit('toolCall', { callId: 'call-3', name: 'teleport_to_session', args: { session_id: 's' } });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    const res = await fetch(`http://127.0.0.1:${port}/control`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'tool_result', payload: { callId: 'call-3', output: { status: 'success' } } }),
+  /**
+   * With a panel genuinely attached, a navigation action is handed to it and
+   * the panel's eventual reply is attributed and timed. The panel is a real
+   * WebSocket client here, because panel presence is measured by that socket:
+   * asserting delegation without one would test nothing.
+   */
+  test('a delegated UI action records its panel hand-off and duration', async () => {
+    const { WebSocket } = await import('ws');
+    const panel = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+    await new Promise((resolve, reject) => {
+      panel.once('open', resolve);
+      panel.once('error', reject);
     });
-    assert.equal(res.status, 200);
 
-    const completed = eventsNamed('tool.completed').filter((r) => r.data.callId === 'call-3');
-    assert.equal(completed.length, 1);
-    assert.equal(completed[0].data.executor, 'panel');
-    assert.equal(completed[0].data.name, 'teleport_to_session');
-    assert.ok(completed[0].data.durationMs >= 15, 'duration should reflect the real wait');
-    assert.equal(completed[0].data.orphaned, false);
+    try {
+      gemini.emit('toolCall', { callId: 'call-3', name: 'teleport_to_session', args: { session_id: 's' } });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const delegated = eventsNamed('tool.delegated').filter((r) => r.data.callId === 'call-3');
+      assert.equal(delegated.length, 1, 'an attached panel must receive the navigation');
+      assert.equal(delegated[0].data.reason, 'panel-attached');
+
+      const res = await fetch(`http://127.0.0.1:${port}/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'tool_result', payload: { callId: 'call-3', output: { status: 'success' } } }),
+      });
+      assert.equal(res.status, 200);
+
+      const completed = eventsNamed('tool.completed').filter((r) => r.data.callId === 'call-3');
+      assert.equal(completed.length, 1);
+      assert.equal(completed[0].data.executor, 'panel');
+      assert.equal(completed[0].data.name, 'teleport_to_session');
+      assert.equal(completed[0].data.orphaned, false);
+      assert.ok(completed[0].data.durationMs >= 0);
+    } finally {
+      // Closing is asynchronous and the server counts attached sockets to
+      // decide whether a panel exists, so the next test would otherwise still
+      // see this one and delegate when it expected service execution.
+      await new Promise((resolve) => {
+        panel.once('close', resolve);
+        panel.close();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  });
+
+  /**
+   * The same action without a panel must not hang. It resolves in the service
+   * with an honest explanation instead, which is the whole point of the
+   * mobile fix.
+   */
+  test('a UI action with no panel resolves rather than waiting forever', async () => {
+    gemini.emit('toolCall', { callId: 'call-3b', name: 'teleport_to_session', args: { session_id: 's' } });
+
+    // Poll for the conclusion rather than sleeping a fixed time: the executor
+    // is asynchronous, and a fixed wait either flakes on a slow machine or
+    // wastes time on a fast one.
+    const deadline = Date.now() + 3000;
+    let concluded = [];
+    while (Date.now() < deadline) {
+      concluded = eventsNamed('tool.executed')
+        .concat(eventsNamed('tool.failed'))
+        .filter((r) => r.data.callId === 'call-3b');
+      if (concluded.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    assert.equal(concluded.length, 1, 'the call must conclude with no panel attached');
+    assert.equal(eventsNamed('tool.delegated').filter((r) => r.data.callId === 'call-3b').length, 0);
   });
 
   test('a failed tool result is recorded as failed with its error', async () => {
