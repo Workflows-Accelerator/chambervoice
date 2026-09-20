@@ -64,4 +64,16 @@ describe('Web Audio PCM Pipeline & Resampling', () => {
 
     assert.deepEqual(Array.from(restored), Array.from(original));
   });
+
+  test('AudioWorklet source includes 350ms pre-roll circular buffer and hangover VAD', async () => {
+    const { renderCaptureWorkletSource, renderAudioScript } = await import('../service/main.js');
+    const worklet = renderCaptureWorkletSource();
+    assert.match(worklet, /_preRollCapacity\s*=\s*Math\.round\(rate\s*\*\s*0\.35\)/, 'Must have 350ms pre-roll buffer');
+    assert.match(worklet, /_ringBuffer\s*=\s*new Float32Array/, 'Must maintain Float32 ring buffer');
+    assert.match(worklet, /_hangoverSamples\s*=\s*Math\.round\(rate\s*\*\s*0\.60\)/, 'Must maintain 600ms hangover');
+    assert.match(worklet, /_noiseFloor/, 'Must track adaptive noise floor');
+
+    const script = renderAudioScript();
+    assert.match(script, /hangoverSamples\s*=\s*Math\.round\(captureCtx\.sampleRate\s*\*\s*0\.60\)/, 'ScriptProcessor fallback must have hangover');
+  });
 });

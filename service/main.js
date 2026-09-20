@@ -1901,9 +1901,26 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
   constructor() {
     super();
     this._muted = false;
+    // 350ms pre-roll circular buffer to prevent dropping consonants/word starts.
+    const rate = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
+    this._preRollCapacity = Math.round(rate * 0.35);
+    this._ringBuffer = new Float32Array(this._preRollCapacity);
+    this._ringWritePos = 0;
+    this._ringCount = 0;
+    this._isVoicing = false;
+    this._hangoverSamples = Math.round(rate * 0.60);
+    this._hangoverRemaining = 0;
+    this._noiseFloor = 0.01;
+
     this.port.onmessage = (event) => {
       if (event.data && typeof event.data.muted === 'boolean') {
         this._muted = event.data.muted;
+        if (this._muted) {
+          this._isVoicing = false;
+          this._ringCount = 0;
+          this._ringWritePos = 0;
+          this._hangoverRemaining = 0;
+        }
       }
     };
   }
@@ -1926,9 +1943,63 @@ class ChamberVoiceCapture extends AudioWorkletProcessor {
       return true;
     }
 
-    // A copy is required: the render quantum buffer is reused by the engine
-    // and would be overwritten before the main thread reads it.
-    this.port.postMessage({ rms, muted: false, samples: channel.slice() }, []);
+    // Adaptive noise floor tracking: slowly adapt to ambient quiet noise
+    if (rms < this._noiseFloor) {
+      this._noiseFloor = this._noiseFloor * 0.95 + rms * 0.05;
+    } else {
+      this._noiseFloor = Math.min(0.04, this._noiseFloor * 0.999 + rms * 0.001);
+    }
+
+    // Dynamic threshold: at least 0.016, or slightly above adaptive floor
+    const vadThreshold = Math.max(0.016, this._noiseFloor * 1.8 + 0.006);
+    const speechDetected = rms >= vadThreshold;
+
+    if (speechDetected) {
+      this._hangoverRemaining = this._hangoverSamples;
+      if (!this._isVoicing) {
+        // Speech just started! Flush 350ms pre-roll first so word-starts are never lost
+        this._isVoicing = true;
+        if (this._ringCount > 0) {
+          const preRoll = new Float32Array(this._ringCount);
+          const start = (this._ringWritePos - this._ringCount + this._preRollCapacity) % this._preRollCapacity;
+          for (let i = 0; i < this._ringCount; i++) {
+            preRoll[i] = this._ringBuffer[(start + i) % this._preRollCapacity];
+          }
+          this.port.postMessage({ rms, muted: false, samples: preRoll, isVoicing: true });
+          this._ringCount = 0;
+        }
+      }
+      this.port.postMessage({ rms, muted: false, samples: channel.slice(), isVoicing: true }, []);
+      return true;
+    }
+
+    // Not speech right now: check hangover
+    if (this._isVoicing) {
+      this._hangoverRemaining -= channel.length;
+      if (this._hangoverRemaining > 0) {
+        // In hangover period (short pause between words)
+        this.port.postMessage({ rms, muted: false, samples: channel.slice(), isVoicing: true }, []);
+        return true;
+      }
+      // Hangover expired: return to silence
+      this._isVoicing = false;
+      this._ringCount = 0;
+      this._ringWritePos = 0;
+      this.port.postMessage({ rms, muted: false, isVoicing: false });
+      return true;
+    }
+
+    // Pure silence / below threshold: store into circular ring buffer
+    for (let i = 0; i < channel.length; i++) {
+      this._ringBuffer[this._ringWritePos] = channel[i];
+      this._ringWritePos = (this._ringWritePos + 1) % this._preRollCapacity;
+      if (this._ringCount < this._preRollCapacity) {
+        this._ringCount++;
+      }
+    }
+
+    // Emit only volume level for visual orb animation, zero PCM samples over the wire
+    this.port.postMessage({ rms, muted: false, isVoicing: false });
     return true;
   }
 }
@@ -2201,6 +2272,10 @@ function renderAudioScript() {
      */
     function attachScriptProcessor() {
       scriptNode = captureCtx.createScriptProcessor(4096, 1, 1);
+      var hangoverSamples = Math.round(captureCtx.sampleRate * 0.60);
+      var hangoverRemaining = 0;
+      var isVoicing = false;
+
       scriptNode.onaudioprocess = function (event) {
         var out = event.outputBuffer.getChannelData(0);
         out.fill(0);
@@ -2208,7 +2283,30 @@ function renderAudioScript() {
         var input = event.inputBuffer.getChannelData(0);
         var sum = 0;
         for (var i = 0; i < input.length; i++) sum += input[i] * input[i];
-        handleSamples(input, Math.sqrt(sum / input.length));
+        var rms = Math.sqrt(sum / input.length);
+
+        if (muted) {
+          onLevel(rms);
+          return;
+        }
+
+        if (rms >= 0.016) {
+          hangoverRemaining = hangoverSamples;
+          isVoicing = true;
+          handleSamples(input, rms);
+          return;
+        }
+
+        if (isVoicing) {
+          hangoverRemaining -= input.length;
+          if (hangoverRemaining > 0) {
+            handleSamples(input, rms);
+            return;
+          }
+          isVoicing = false;
+        }
+
+        onLevel(rms);
       };
       sourceNode.connect(scriptNode);
       scriptNode.connect(silentGain);
