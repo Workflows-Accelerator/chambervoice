@@ -104,6 +104,10 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
           type: 'string',
           description: 'Optional base git branch to branch off, defaults to main/master',
         },
+        skip_enrichment: {
+          type: 'boolean',
+          description: 'Optional flag to skip small model prompt enrichment and clarity validation',
+        },
       },
       required: ['branch_name', 'prompt'],
     },
@@ -129,6 +133,10 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         project_id: {
           type: 'string',
           description: 'Optional project ID; defaults to the current active project',
+        },
+        skip_enrichment: {
+          type: 'boolean',
+          description: 'Optional flag to skip small model prompt enrichment and clarity validation',
         },
       },
       required: ['prompt'],

@@ -44,6 +44,21 @@ const makeHost = (overrides = {}) => {
     return { ok: true, itemId: 'queued-test-1' };
   };
   host.getSessionModel = async () => overrides.model ?? { providerID: '9router', modelID: 'engineer' };
+  host.generateSmallModelText = async (opts) => {
+    calls.push({ method: 'generateSmallModelText', opts });
+    if (overrides.smallModelThrows) throw new Error('small model failed');
+    return overrides.smallModelResult ?? {
+      text: JSON.stringify({
+        valid: true,
+        model: '9router/engineer',
+        skills: ['test-driven-development'],
+        snippets: [],
+        synthesizedPrompt: opts.prompt,
+      }),
+      providerID: '9router',
+      modelID: 'intern',
+    };
+  };
   host.listProjects = async () => {
     calls.push({ method: 'listProjects' });
     return overrides.projects ?? [{ id: 'p1', label: 'project-1', path: DIR }];

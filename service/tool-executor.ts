@@ -8,6 +8,7 @@ import {
 import { getLogger } from './logger.js';
 import { sanitizeBranchName } from '../shared/session-request.js';
 import { TaskboardManager, TaskboardReader } from './taskboard.js';
+import { synthesizeSessionPrompt } from './session-synthesizer.js';
 
 /**
  * Server-side execution of the voice supervisor's tools.
@@ -162,10 +163,31 @@ export class ToolExecutor {
           };
         }
 
+        let finalPrompt = prompt;
+        let selectedModel: string | undefined = undefined;
+
+        if (args.skip_enrichment !== true) {
+          const synthesis = await synthesizeSessionPrompt(this.host, {
+            prompt,
+            directory: directory ?? undefined,
+          });
+
+          if (synthesis.valid === false) {
+            return {
+              result: { error: `I need a bit more detail before starting this session: ${synthesis.error}` },
+              delegated: false,
+            };
+          }
+
+          finalPrompt = synthesis.synthesizedPrompt;
+          selectedModel = synthesis.model;
+        }
+
         const cleanBranch = sanitizeBranchName(branchName);
         const res = await this.host.createSession({
           directory: directory!,
-          prompt,
+          prompt: finalPrompt,
+          model: selectedModel,
           title: `Voice: ${cleanBranch}`,
           worktree: {
             name: cleanBranch,
@@ -190,12 +212,33 @@ export class ToolExecutor {
           return { result: { error: 'A prompt is required to create a session.' }, delegated: false };
         }
 
+        let finalPrompt = prompt;
+        let selectedModel: string | undefined = undefined;
+
+        if (args.skip_enrichment !== true) {
+          const synthesis = await synthesizeSessionPrompt(this.host, {
+            prompt,
+            directory: directory ?? undefined,
+          });
+
+          if (synthesis.valid === false) {
+            return {
+              result: { error: `I need a bit more detail before starting this session: ${synthesis.error}` },
+              delegated: false,
+            };
+          }
+
+          finalPrompt = synthesis.synthesizedPrompt;
+          selectedModel = synthesis.model;
+        }
+
         const branchName = args.branch_name ? sanitizeBranchName(args.branch_name) : null;
         const res = await this.host.createSession({
           directory: directory!,
           projectId: args.project_id || undefined,
-          prompt,
-          title: branchName ? `Voice: ${branchName}` : `Voice: ${prompt.slice(0, 40)}`,
+          prompt: finalPrompt,
+          model: selectedModel,
+          title: branchName ? `Voice: ${branchName}` : `Voice: ${finalPrompt.slice(0, 40)}`,
           worktree: branchName ? { name: branchName, startRef: args.base_branch || undefined } : null,
         });
 

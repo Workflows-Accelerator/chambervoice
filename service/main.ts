@@ -165,6 +165,11 @@ export { TranscriptLog, TranscriptEntry, TranscriptFragment, TranscriptRole } fr
 export { TaskboardManager, TaskboardReader, isTaskboardInstalled, buildLiveSystemPrompt, TASKBOARD_TOOL_DECLARATION, getToolDeclarations } from './taskboard.js';
 export { TOOL_DECLARATIONS } from './tools.js';
 export { ConversationCompactor, CompactionOptions, CompactionResult } from './compaction.js';
+export {
+  synthesizeSessionPrompt,
+  SessionSynthesisResult,
+  SynthesizeSessionPromptOptions,
+} from './session-synthesizer.js';
 export * from './cost.js';
 
 // If executed directly, run the server
