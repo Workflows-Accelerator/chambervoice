@@ -7,6 +7,7 @@ import {
 } from './roster.js';
 import { getLogger } from './logger.js';
 import { sanitizeBranchName } from '../shared/session-request.js';
+import { TaskboardReader } from './taskboard.js';
 
 /**
  * Server-side execution of the voice supervisor's tools.
@@ -42,10 +43,12 @@ export interface ToolOutcome {
 
 export class ToolExecutor {
   private host: HostClient;
+  private taskboardReader: TaskboardReader;
   private log = getLogger();
 
-  constructor(host: HostClient) {
+  constructor(host: HostClient, taskboardReader?: TaskboardReader | null) {
     this.host = host;
+    this.taskboardReader = taskboardReader ?? new TaskboardReader();
   }
 
   /**
@@ -307,7 +310,9 @@ export class ToolExecutor {
               };
             }
 
-            const targetDir = params.directory || directory!;
+            const roster = await this.loadRoster(directory!);
+            const entry = roster.find((candidate) => candidate.id === sessionId);
+            const targetDir = params.directory || entry?.directory || directory!;
             const model = await this.host.getSessionModel(sessionId, targetDir);
 
             if (delivery === 'pending') {
@@ -473,6 +478,28 @@ export class ToolExecutor {
             };
           }
 
+          case 'tasks.list':
+          case 'taskboard.list': {
+            const res = await this.taskboardReader.getTasks(params?.status);
+            return {
+              result: {
+                action,
+                ok: res.enabled,
+                status: res.enabled ? 'ok' : 'disabled',
+                repo: res.repo || null,
+                tasksCount: res.tasks?.length ?? 0,
+                tasks: (res.tasks ?? []).map((t) => ({
+                  number: t.number,
+                  title: t.title,
+                  state: t.state,
+                  labels: t.labels,
+                })),
+                message: res.message,
+              },
+              delegated: false,
+            };
+          }
+
           default:
             return { result: { error: `Unsupported openchamber action: ${action}` }, delegated: false };
         }
@@ -587,12 +614,16 @@ export class ToolExecutor {
           };
         }
 
+        const roster = await this.loadRoster(directory!);
+        const entry = roster.find((candidate) => candidate.id === sessionId);
+        const targetDir = entry?.directory || directory!;
+
         // Keep the session on its own model, so a spoken follow-up never
         // silently downgrades an agent that is mid-task.
-        const model = await this.host.getSessionModel(sessionId, directory!);
+        const model = await this.host.getSessionModel(sessionId, targetDir);
 
         if (delivery === 'pending') {
-          const res = await this.host.queueSessionMessage(sessionId, text, directory!, model);
+          const res = await this.host.queueSessionMessage(sessionId, text, targetDir, model);
           return {
             result: {
               status: 'queued',
@@ -605,7 +636,7 @@ export class ToolExecutor {
           };
         }
 
-        await this.host.sendSessionMessage(sessionId, text, directory!, model);
+        await this.host.sendSessionMessage(sessionId, text, targetDir, model);
 
         return {
           result: {
@@ -772,6 +803,26 @@ export class ToolExecutor {
             sessionId,
             autoAccept,
             message: `Auto-accept permissions is currently ${autoAccept ? 'enabled' : 'disabled'} for session "${entry?.title || sessionId}".`,
+          },
+          delegated: false,
+        };
+      }
+
+      case 'list_task_board_tasks': {
+        const status = args?.status;
+        const res = await this.taskboardReader.getTasks(status);
+        return {
+          result: {
+            status: res.enabled ? 'ok' : 'disabled',
+            repo: res.repo || null,
+            tasksCount: res.tasks?.length ?? 0,
+            tasks: (res.tasks ?? []).map((t) => ({
+              number: t.number,
+              title: t.title,
+              state: t.state,
+              labels: t.labels,
+            })),
+            message: res.message,
           },
           delegated: false,
         };

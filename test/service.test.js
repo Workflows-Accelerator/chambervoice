@@ -220,11 +220,11 @@ describe('ChamberVoice Companion Service', () => {
         }),
       });
 
-      // Initially zero alerts: 1500ms quiet settling window is running
+      // Initially zero alerts: quiet settling window is running
       assert.equal(alerts.length, 0, 'Must not alert immediately on idle to debounce turn fluctuations');
 
-      // Wait for settling window (1500ms + buffer)
-      await new Promise((r) => setTimeout(r, 1600));
+      // Wait for settling window (3000ms + buffer)
+      await new Promise((r) => setTimeout(r, 3200));
 
       assert.equal(alerts.length, 1);
       assert.match(alerts[0], /finished working and is now idle/);
@@ -268,8 +268,8 @@ describe('ChamberVoice Companion Service', () => {
         }),
       });
 
-      // Wait past the 1500ms idle timer to prove finished alert was cancelled
-      await new Promise((r) => setTimeout(r, 1300));
+      // Wait past the idle timer to prove finished alert was cancelled
+      await new Promise((r) => setTimeout(r, 3000));
       assert.equal(alerts.length, 1, 'Only waiting-question alert should fire; false finished alert was cancelled');
       assert.match(alerts[0], /waiting-question/);
     } finally {
@@ -374,7 +374,7 @@ describe('ChamberVoice Companion Service', () => {
         }),
       });
 
-      await waitFor(() => alerts.length >= 1, 3000);
+      await waitFor(() => alerts.length >= 1, 4000);
       assert.equal(alerts.length, 1);
       assert.match(alerts[0], /stopped with an error or failure/);
       assert.match(alerts[0], /Failing Job/);
@@ -438,5 +438,141 @@ describe('ChamberVoice Companion Service', () => {
     const body = await res.json();
     assert.equal(body.reason, 'mic-unsupported-in-app');
     assert.match(body.error, /In-app microphone is not supported in the OpenChamber desktop app/);
+  });
+
+  test('pollSessionActivity suppresses background poll overwrite when panel is attached', async () => {
+    // 1. Panel pushes authoritative session snapshot
+    await fetch(`http://127.0.0.1:${testPort}/control`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'session_snapshot',
+        payload: {
+          directory: '/workspace/project-alpha',
+          sessions: [{ id: 'panel_ses_1', title: 'Panel Task', activity: 'busy', worktree: 'feat-panel' }],
+        },
+      }),
+    });
+
+    assert.equal(server.isPanelAttached(), true);
+
+    // Mock hostClient to return completely different sessions from background poll
+    const origListSessions = server.hostClient.listSessions;
+    server.hostClient.listSessions = async () => [
+      { id: 'bg_old_ses', title: 'Old Background Task', directory: '/workspace/project-alpha', updatedAt: 1000 },
+    ];
+
+    try {
+      await server.pollSessionActivity();
+      // Panel session must NOT be clobbered by background poll
+      assert.equal(server.latestSessions.length, 1);
+      assert.equal(server.latestSessions[0].id, 'panel_ses_1', 'Must retain panel session, not background poll');
+    } finally {
+      server.hostClient.listSessions = origListSessions;
+    }
+  });
+
+  test('pollSessionActivity filters out unrelated global sessions and sorts blocked first', async () => {
+    // Reset panel contact time so poll runs
+    server.lastPanelContactAt = 0;
+    assert.equal(server.isPanelAttached(), false);
+
+    const origListSessions = server.hostClient.listSessions;
+    const origListGlobal = server.hostClient.listGlobalSessions;
+    const origGetActivity = server.hostClient.getSessionActivity;
+
+    server.hostClient.listSessions = async () => [
+      { id: 'ses_idle_recent', title: 'Recent Idle', directory: '/workspace/project-alpha', updatedAt: 50000 },
+    ];
+    server.hostClient.listGlobalSessions = async () => [
+      { id: 'ses_unrelated', title: 'Unrelated Chat', directory: '/workspace/.config/openchamber/chat', updatedAt: 99999 },
+      { id: 'ses_worktree_blocked', title: 'Worktree Blocked', directory: '/workspace/project-alpha/.worktrees/feat-x', updatedAt: 40000 },
+      { id: 'ses_archived', title: 'Old Archived', directory: '/workspace/project-alpha', updatedAt: 1000, archived: true },
+    ];
+    server.hostClient.getSessionActivity = async () => ({
+      ses_idle_recent: 'idle',
+      ses_worktree_blocked: 'waiting-question',
+    });
+
+    try {
+      await server.pollSessionActivity({ force: true });
+      const ids = server.latestSessions.map((s) => s.id);
+      assert.ok(!ids.includes('ses_unrelated'), 'Unrelated session must be excluded');
+      assert.ok(!ids.includes('ses_archived'), 'Archived session must be excluded');
+      assert.ok(ids.includes('ses_idle_recent'), 'Active project session must be included');
+      assert.ok(ids.includes('ses_worktree_blocked'), 'Project worktree session must be included');
+
+      // Blocked session must be sorted first
+      assert.equal(server.latestSessions[0].id, 'ses_worktree_blocked', 'Blocked session must be ordered first');
+      assert.equal(server.latestSessions[1].id, 'ses_idle_recent', 'Recent idle must follow blocked');
+    } finally {
+      server.hostClient.listSessions = origListSessions;
+      server.hostClient.listGlobalSessions = origListGlobal;
+      server.hostClient.getSessionActivity = origGetActivity;
+    }
+  });
+
+  test('alert cooldown prevents repeated alerts within cooldown window for the same session and activity', async () => {
+    const alerts = [];
+    const origSendProactivePrompt = server.geminiSession.sendProactivePrompt;
+    const origConnected = server.geminiSession.getConnected;
+    server.geminiSession.getConnected = () => true;
+    server.geminiSession.sendProactivePrompt = (text) => {
+      alerts.push(text);
+      return true;
+    };
+
+    try {
+      server.checkSessionTransitions([{ id: 'ses_cool_test', title: 'Cooldown Task', activity: 'busy' }]);
+      server.checkSessionTransitions([{ id: 'ses_cool_test', title: 'Cooldown Task', activity: 'waiting-question' }]);
+
+      assert.equal(alerts.length, 1, 'First waiting-question alert must fire');
+
+      // Immediately send another snapshot with waiting-question
+      server.checkSessionTransitions([{ id: 'ses_cool_test', title: 'Cooldown Task', activity: 'waiting-question' }]);
+      assert.equal(alerts.length, 1, 'Duplicate alert must be suppressed');
+
+      // Simulate transient status fluctuation: returns busy briefly then returns waiting-question
+      server.checkSessionTransitions([{ id: 'ses_cool_test', title: 'Cooldown Task', activity: 'busy' }]);
+      server.checkSessionTransitions([{ id: 'ses_cool_test', title: 'Cooldown Task', activity: 'waiting-question' }]);
+      assert.equal(alerts.length, 1, 'Fluctuation within cooldown window must not re-alert');
+    } finally {
+      server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
+      server.geminiSession.getConnected = origConnected;
+    }
+  });
+
+  test('session idle double-check verifies with host probe and cancels false finished alert if session resumed work', async () => {
+    const alerts = [];
+    const origSendProactivePrompt = server.geminiSession.sendProactivePrompt;
+    const origConnected = server.geminiSession.getConnected;
+    const origGetActivity = server.hostClient.getSessionActivity;
+    server.geminiSession.getConnected = () => true;
+    server.geminiSession.sendProactivePrompt = (text) => {
+      alerts.push(text);
+      return true;
+    };
+
+    // Host reports session as busy when probed, simulating an agent that temporarily touched idle between tool calls
+    server.hostClient.getSessionActivity = async () => ({
+      ses_probe_test: 'busy',
+    });
+
+    try {
+      // 1. Session is busy
+      server.checkSessionTransitions([{ id: 'ses_probe_test', title: 'Probed Task', activity: 'busy' }]);
+      // 2. Touches idle (e.g. between tool calls or during turn transition)
+      server.checkSessionTransitions([{ id: 'ses_probe_test', title: 'Probed Task', activity: 'idle' }]);
+
+      // Wait for settling timer (3000ms + buffer)
+      await new Promise((r) => setTimeout(r, 3200));
+
+      // Because host probe detected the session is live and busy, false finished alert must be cancelled!
+      assert.equal(alerts.length, 0, 'Must cancel finished alert when live host probe reveals session is busy');
+    } finally {
+      server.geminiSession.sendProactivePrompt = origSendProactivePrompt;
+      server.geminiSession.getConnected = origConnected;
+      server.hostClient.getSessionActivity = origGetActivity;
+    }
   });
 });

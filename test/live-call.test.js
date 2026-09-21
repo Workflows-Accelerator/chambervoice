@@ -395,4 +395,10 @@ describe('Voice window session display', () => {
     assert.equal(manifest.orientation, 'portrait');
     assert.ok(Array.isArray(manifest.icons) && manifest.icons.length > 0);
   });
+
+  test('renderSessions guards against blinking by updating existing elements in place when structure is unchanged', () => {
+    assert.match(script, /lastSessionListSignature/);
+    assert.match(script, /structureSig === lastSessionListSignature/);
+    assert.match(script, /existingItems\.length === list\.length/);
+  });
 });

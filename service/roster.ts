@@ -59,10 +59,11 @@ export interface BuildRosterOptions {
 export function worktreeLabel(directory: string | null, projectDirectory?: string | null): string | null {
   if (!directory) return null;
   if (projectDirectory && directory === projectDirectory) return null;
-  if (!directory.includes('/worktree/')) {
+  const norm = directory.replace(/\\/g, '/');
+  if (!norm.includes('/worktree/') && !norm.includes('/.worktrees/')) {
     return projectDirectory && directory.startsWith(projectDirectory) ? null : null;
   }
-  const leaf = directory.split('/').filter(Boolean).pop();
+  const leaf = norm.split('/').filter(Boolean).pop();
   return leaf ?? null;
 }
 

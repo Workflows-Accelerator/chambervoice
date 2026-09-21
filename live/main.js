@@ -1162,8 +1162,8 @@ function formatDuration(ms) {
   if (h < 24) return h + "h";
   return Math.floor(h / 24) + "d";
 }
+var lastSessionListSignature = "";
 function renderSessions(list) {
-  sessionList.innerHTML = "";
   sessionCount.textContent = String(list.length);
   const tabCount1 = findOptional("tabSessionCount");
   if (tabCount1) tabCount1.textContent = String(list.length);
@@ -1176,12 +1176,32 @@ function renderSessions(list) {
   }
   sessionCount.className = needing > 0 ? "count alert" : "count";
   if (!list.length) {
-    var empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No sessions yet.";
-    sessionList.appendChild(empty);
+    if (lastSessionListSignature !== "__empty__") {
+      sessionList.innerHTML = '<div class="empty">No sessions yet.</div>';
+      lastSessionListSignature = "__empty__";
+    }
     return;
   }
+  const structureSig = list.map(function(s2) {
+    return String(s2.id) + ":" + String(s2.activity || "") + ":" + String(s2.title || "") + ":" + String(s2.worktree || "");
+  }).join("|");
+  const existingItems = sessionList.querySelectorAll(".session");
+  if (structureSig === lastSessionListSignature && existingItems.length === list.length) {
+    for (var j = 0; j < list.length; j++) {
+      var itemS = list[j];
+      var itemEl = existingItems[j];
+      var whenEl = itemEl.querySelector(".session-when");
+      if (whenEl) {
+        var isBusy = itemS.activity === "busy" || itemS.activity === "running";
+        var isWait = itemS.activity === "waiting-permission" || itemS.activity === "waiting-question";
+        whenEl.className = "session-when" + (isBusy ? " busy" : isWait ? " waiting" : "");
+        whenEl.textContent = isBusy ? "working" : isWait ? "needs you" : formatDuration(itemS.idleMs);
+      }
+    }
+    return;
+  }
+  lastSessionListSignature = structureSig;
+  sessionList.innerHTML = "";
   for (var i = 0; i < list.length; i++) {
     var s = list[i];
     var activity = s.activity || "unknown";

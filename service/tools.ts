@@ -115,7 +115,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
             },
             delivery: {
               type: 'string',
-              description: 'Delivery mode for session.send: "immediate" (deliver now) or "pending" (queue until agent is idle). Defaults to "immediate".',
+              description: 'Delivery mode for session.send: "pending" (default: queues message until agent is idle) or "immediate" (interrupts active turn now).',
               enum: ['immediate', 'pending'],
             },
           },
@@ -208,7 +208,7 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
         },
         delivery: {
           type: 'string',
-          description: 'Delivery mode: "immediate" sends into the turn right now (steering or replying); "pending" queues the message to be sent automatically the moment the agent finishes its current work and becomes idle. Defaults to "immediate".',
+          description: 'Delivery mode: "pending" (default: queues the message until agent finishes its current work and becomes idle) or "immediate" (interrupts active turn now).',
           enum: ['immediate', 'pending'],
         },
       },

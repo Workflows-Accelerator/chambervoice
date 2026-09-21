@@ -423,6 +423,13 @@ export class HostClient {
   }
 
   /**
+   * Raw global sessions across the host without directory filter.
+   */
+  public async listGlobalSessions(): Promise<any[]> {
+    return this.request<any[]>('GET', '/api/session').catch(() => []);
+  }
+
+  /**
    * Configured projects known to OpenChamber.
    * Fetched via host API settings, falling back to local settings.json if needed.
    */

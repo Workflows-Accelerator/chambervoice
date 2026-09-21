@@ -197,8 +197,8 @@ describe('Server standby holds spoken alerts until wake', () => {
     server.checkSessionTransitions([{ id: 'sb_perm', title: 'Perm Task', activity: 'waiting-permission' }]);
     server.checkSessionTransitions([{ id: 'sb_perm', title: 'Perm Task', activity: 'idle' }]);
 
-    // Wait for the 1500ms settling timer
-    await new Promise((r) => setTimeout(r, 1600));
+    // Wait for the settling timer (3000ms + buffer)
+    await new Promise((r) => setTimeout(r, 3200));
 
     assert.ok(sent.some((text) => text.includes('Perm Task') && text.includes('has finished working')), 'Must alert when session finishes after waiting-permission');
   });

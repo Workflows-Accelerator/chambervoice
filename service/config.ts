@@ -22,6 +22,8 @@ export interface ServiceConfig {
   thinkingEnabled?: boolean;
   /** Token budget for extended thinking (default 1024). */
   thinkingBudget?: number;
+  /** Duration in ms to wait for an idle session to settle before checking completion (default 3000ms). */
+  idleSettlingMs?: number;
   /**
    * Project directory the supervisor watches when no panel is attached.
    *

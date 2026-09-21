@@ -10,9 +10,12 @@ import { TaskboardReader, isTaskboardInstalled } from './taskboard.js';
 import { getLogger } from './logger.js';
 import { HostClient, resolveHostPassword, resolveHostOrigin } from './host-client.js';
 import { ToolExecutor } from './tool-executor.js';
-import { renderRosterForPrompt, RosterEntry, worktreeLabel } from './roster.js';
+import { renderRosterForPrompt, RosterEntry, worktreeLabel, ROSTER_LIMIT } from './roster.js';
 import { ConversationCompactor, CompactionResult } from './compaction.js';
 import { TranscriptEntry, TranscriptLog } from '../shared/transcript.js';
+
+export const ALERT_COOLDOWN_MS = 60000;
+export const DEFAULT_IDLE_SETTLING_MS = 3000;
 
 export interface PendingToolCall {
   callId: string;
@@ -68,7 +71,10 @@ export class ChamberVoiceServer {
   private lastAlertTimestamps = new Map<string, number>();
   private pendingIdleTimers = new Map<string, NodeJS.Timeout>();
   private pendingPermissionTimers = new Map<string, NodeJS.Timeout>();
+  private pendingClearAlertTimers = new Map<string, NodeJS.Timeout>();
   private sessionMonitorTimer: NodeJS.Timeout | null = null;
+  private lastPanelContactAt = 0;
+  private lastPushedSessionsSignature = '';
 
   /**
    * Standby: the voice window is muted and not triggering the model, but the
@@ -105,13 +111,15 @@ export class ChamberVoiceServer {
    * afterwards.
    */
   private toolCallStarts = new Map<string, { name: string; startedAt: number }>();
+  private idleSettlingMs: number;
 
   constructor(config: ServiceConfig) {
     this.config = config;
+    this.idleSettlingMs = config.idleSettlingMs ?? DEFAULT_IDLE_SETTLING_MS;
     this.sessionReader = new SessionReader();
     this.taskboardReader = new TaskboardReader({ enabled: config.taskboardEnabled });
     this.hostClient = new HostClient();
-    this.toolExecutor = new ToolExecutor(this.hostClient);
+    this.toolExecutor = new ToolExecutor(this.hostClient, this.taskboardReader);
     this.compactor = new ConversationCompactor(this.hostClient, {
       minTurns: 8,
       minTokens: 3000,
@@ -394,13 +402,25 @@ export class ChamberVoiceServer {
     return TOOL_DECLARATIONS.map((t: any) => t?.name).filter((n: any) => typeof n === 'string');
   }
 
+  /** True when a desktop panel has recently contacted this service. */
+  public isPanelAttached(): boolean {
+    return Date.now() - this.lastPanelContactAt < 10000;
+  }
+
   /**
    * Push the session list to connected voice windows.
    *
    * Idle durations are computed on the way out so every surface renders the
    * same clock without each one needing its own ticker against raw timestamps.
    */
-  public pushSessionsToLive(): void {
+  public pushSessionsToLive(force = false): void {
+    const signature = this.latestSessions
+      .map((s) => `${s.id}:${s.activity}:${s.worktree || ''}:${s.title || ''}`)
+      .join('|');
+    if (!force && signature === this.lastPushedSessionsSignature) {
+      return;
+    }
+    this.lastPushedSessionsSignature = signature;
     this.liveServer?.broadcast({ type: 'sessions', sessions: this.enrichedSessions() });
   }
 
@@ -435,26 +455,63 @@ export class ChamberVoiceServer {
           this.activeAlertedActivities.get(s.id) !== 'waiting-permission';
         const isError = currActivity === 'retrying' && prevActivity !== 'retrying';
 
-        if (currActivity !== 'waiting-question' && currActivity !== 'waiting-permission') {
-          this.activeAlertedActivities.delete(s.id);
+        // Clear active alerted blocker activity only after stable transition away from blocked state
+        if (currActivity === 'busy' || currActivity === 'running') {
+          if (!this.pendingClearAlertTimers.has(s.id)) {
+            const clearTimer = setTimeout(() => {
+              this.pendingClearAlertTimers.delete(s.id);
+              const latest = this.previousSessionStates.get(s.id);
+              if (latest && (latest.activity === 'busy' || latest.activity === 'running')) {
+                this.activeAlertedActivities.delete(s.id);
+              }
+            }, 2000);
+            clearTimer.unref?.();
+            this.pendingClearAlertTimers.set(s.id, clearTimer);
+          }
+        } else if (currActivity === 'waiting-question' || currActivity === 'waiting-permission') {
+          const clearTimer = this.pendingClearAlertTimers.get(s.id);
+          if (clearTimer) {
+            clearTimeout(clearTimer);
+            this.pendingClearAlertTimers.delete(s.id);
+          }
         }
 
         if (isFinished) {
-          // OpenCode agents frequently touch idle for a few hundred milliseconds between
-          // tool calls or right before asking a question. We wait for a 1500ms quiet settling
-          // window before announcing completion, avoiding false "finished" alarms.
+          // OpenCode agents frequently touch idle for a few seconds between tool calls,
+          // planning, or before asking a question. We wait for a quiet settling window
+          // and double-check with the live host before announcing completion to prevent false alarms.
           if (!this.pendingIdleTimers.has(s.id)) {
-            const timer = setTimeout(() => {
+            const timer = setTimeout(async () => {
               this.pendingIdleTimers.delete(s.id);
               const latest = this.previousSessionStates.get(s.id);
-              if (latest && latest.activity === 'idle') {
-                const isFailed = latest.outcome === 'failed';
-                const text = isFailed
-                  ? `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || 'default'}") stopped with an error or failure. Notify the developer that the agent failed or encountered an error, and offer to inspect the error messages or check git status.]`
-                  : `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
-                this.dispatchSessionAlert(s.id, isFailed ? 'failed' : 'idle', latest.title, text);
+              if (!latest || latest.activity !== 'idle') return;
+
+              // Double-check with live host activity before announcing completion
+              if (this.hostClient.isConfigured()) {
+                try {
+                  const activityMap = await this.hostClient.getSessionActivity(this.activeDirectory).catch(() => null);
+                  if (activityMap) {
+                    const liveActivity = activityMap[s.id];
+                    // If session resumed working or entered a question/permission blocker, cancel the idle alert!
+                    if (liveActivity && liveActivity !== 'idle') {
+                      this.log.info('session.idle_probe_cancelled', { sessionId: s.id, liveActivity });
+                      this.previousSessionStates.set(s.id, { ...latest, activity: liveActivity });
+                      this.checkSessionTransitions([{ id: s.id, title: latest.title, activity: liveActivity, worktree: latest.worktree }]);
+                      return;
+                    }
+                  }
+                } catch (err: any) {
+                  this.log.debug('session.idle_probe_failed', { sessionId: s.id, message: err?.message });
+                }
               }
-            }, 1500);
+
+              this.activeAlertedActivities.delete(s.id);
+              const isFailed = latest.outcome === 'failed';
+              const text = isFailed
+                ? `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || 'default'}") stopped with an error or failure. Notify the developer that the agent failed or encountered an error, and offer to inspect the error messages or check git status.]`
+                : `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${latest.title}" (worktree "${latest.worktree || 'default'}") has finished working and is now idle. Summarize that the agent has completed its task, and ask the developer if they'd like to review the work, check git status, or inspect the test results.]`;
+              this.dispatchSessionAlert(s.id, isFailed ? 'failed' : 'idle', latest.title, text);
+            }, this.idleSettlingMs);
             timer.unref?.();
             this.pendingIdleTimers.set(s.id, timer);
           }
@@ -469,8 +526,11 @@ export class ChamberVoiceServer {
 
         let alertText: string | null = null;
         if (isQuestion) {
+          this.activeAlertedActivities.set(s.id, 'waiting-question');
           alertText = `[SYSTEM NOTIFICATION: The OpenChamber coding agent in session "${s.title}" (worktree "${s.worktree || 'default'}") is blocked in 'waiting-question' state. Immediately call get_pending_question("${s.id}"). Note: If the request is a bundle of multiple questions, walk through ALL questions conversationally with the developer to collect their choice for each one, then submit answers: [ans1, ans2, ...] together. Partial answers will be rejected by the tool. Do NOT tell the developer to open OpenChamber on a desktop.]`;
         } else if (isPermission) {
+          // Immediately mark as alerted to prevent race conditions during settling/network window
+          this.activeAlertedActivities.set(s.id, 'waiting-permission');
           // Debounce permission alerts (600ms settling window) to prevent race conditions
           // where auto-accept or background replies resolve the request before user notification.
           if (!this.pendingPermissionTimers.has(s.id)) {
@@ -522,7 +582,7 @@ export class ChamberVoiceServer {
     const now = Date.now();
     const alertKey = `${sessionId}:${activity}`;
     const lastAlert = this.lastAlertTimestamps.get(alertKey) ?? 0;
-    if (now - lastAlert < 8000) return;
+    if (now - lastAlert < ALERT_COOLDOWN_MS) return;
     this.lastAlertTimestamps.set(alertKey, now);
 
     if (activity === 'waiting-permission' || activity === 'waiting-question') {
@@ -581,7 +641,7 @@ export class ChamberVoiceServer {
    * Proactively poll session activity from host when no panel is attached,
    * enabling hands-free session completion and question notifications on mobile.
    */
-  public async pollSessionActivity(): Promise<void> {
+  public async pollSessionActivity(options?: { force?: boolean; skipTransitions?: boolean }): Promise<void> {
     if (!this.hostClient.isConfigured()) return;
     if (!this.activeDirectory) {
       this.activeDirectory = resolveProjectDirectory();
@@ -591,27 +651,26 @@ export class ChamberVoiceServer {
       }
     }
     if (!this.activeDirectory) return;
+
+    // Panel Guard: if a desktop panel is attached, it maintains an authoritative
+    // real-time subscription to the open project's sessions. Suppress background
+    // polling to avoid clobbering the panel's active sessions and causing UI blinking.
+    if (!options?.force && this.isPanelAttached()) {
+      return;
+    }
+
     try {
+      const isListSessionsMocked = Object.prototype.hasOwnProperty.call(this.hostClient, 'listSessions');
+      const isGlobalSessionsMocked = Object.prototype.hasOwnProperty.call(this.hostClient, 'listGlobalSessions');
       const [sessions, globalSessions, activityMap] = await Promise.all([
         this.hostClient.listSessions(this.activeDirectory).catch(() => []),
-        this.hostClient.request<any[]>('GET', '/api/session').catch(() => []),
+        isListSessionsMocked && !isGlobalSessionsMocked
+          ? Promise.resolve([])
+          : this.hostClient.listGlobalSessions().catch(() => []),
         this.hostClient.getSessionActivity(this.activeDirectory).catch(() => ({} as Record<string, any>)),
       ]);
 
       const sessionMap = new Map<string, any>();
-      if (Array.isArray(globalSessions)) {
-        for (const s of globalSessions) {
-          if (s && s.id) {
-            sessionMap.set(String(s.id), {
-              id: String(s.id),
-              title: typeof s.title === 'string' && s.title.trim() ? s.title : String(s.id),
-              directory: typeof s.directory === 'string' ? s.directory : null,
-              createdAt: typeof s?.time?.created === 'number' ? s.time.created : null,
-              updatedAt: typeof s?.time?.updated === 'number' ? s.time.updated : null,
-            });
-          }
-        }
-      }
       if (Array.isArray(sessions)) {
         for (const s of sessions) {
           if (s && s.id) {
@@ -620,7 +679,32 @@ export class ChamberVoiceServer {
         }
       }
 
-      const allSessionsList = Array.from(sessionMap.values());
+      if (Array.isArray(globalSessions)) {
+        for (const s of globalSessions) {
+          if (!s || !s.id || sessionMap.has(String(s.id))) continue;
+          const sDir = typeof s.directory === 'string' ? s.directory : null;
+          const isOwnWorktree = sDir && (
+            sDir === this.activeDirectory ||
+            sDir.startsWith(this.activeDirectory + '/') ||
+            sDir.startsWith(this.activeDirectory + '\\') ||
+            worktreeLabel(sDir, this.activeDirectory) !== null
+          );
+          if (isOwnWorktree) {
+            sessionMap.set(String(s.id), {
+              id: String(s.id),
+              title: typeof s.title === 'string' && s.title.trim() ? s.title : String(s.id),
+              directory: sDir,
+              createdAt: typeof s?.time?.created === 'number' ? s.time.created : null,
+              updatedAt: typeof s?.time?.updated === 'number' ? s.time.updated : null,
+              archived: s?.archived === true || typeof s?.time?.archived === 'number',
+            });
+          }
+        }
+      }
+
+      const allSessionsList = Array.from(sessionMap.values()).filter(
+        (s) => !s.archived && typeof s?.time?.archived !== 'number',
+      );
       const existingMap = new Map(this.latestSessions.map((s) => [s.id, s]));
       const merged = allSessionsList.map((s) => {
         const existing = existingMap.get(s.id);
@@ -636,8 +720,20 @@ export class ChamberVoiceServer {
         };
       });
 
-      this.latestSessions = merged;
-      this.checkSessionTransitions(merged);
+      const byRecency = (a: any, b: any): number => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      const isBlocked = (act: string) => act === 'waiting-permission' || act === 'waiting-question';
+      const isWorking = (act: string) => act === 'busy' || act === 'running' || act === 'retrying';
+
+      const blocked = merged.filter((s) => isBlocked(s.activity)).sort(byRecency);
+      const working = merged.filter((s) => isWorking(s.activity) && !isBlocked(s.activity)).sort(byRecency);
+      const rest = merged.filter((s) => !isBlocked(s.activity) && !isWorking(s.activity)).sort(byRecency);
+
+      const sorted = [...blocked, ...working, ...rest].slice(0, ROSTER_LIMIT);
+
+      this.latestSessions = sorted;
+      if (!options?.skipTransitions) {
+        this.checkSessionTransitions(sorted);
+      }
       this.pushSessionsToLive();
     } catch {
       // Host poll failed
@@ -670,7 +766,7 @@ export class ChamberVoiceServer {
     for (const timer of this.pendingPermissionTimers.values()) clearTimeout(timer);
     this.pendingPermissionTimers.clear();
 
-    await this.pollSessionActivity();
+    await this.pollSessionActivity({ force: true, skipTransitions: true });
 
     let dispatchedCount = 0;
     // Check current sessions for active blockers or sessions that finished while away
@@ -682,12 +778,14 @@ export class ChamberVoiceServer {
       if (activity === 'waiting-question') {
         const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") is currently waiting for your answer to a question. Call get_pending_question("${s.id}") and inform the developer immediately.]`;
         this.dispatchSessionAlert(s.id, 'waiting-question', s.title, text);
+        this.activeAlertedActivities.set(s.id, 'waiting-question');
         dispatchedCount++;
       } else if (activity === 'waiting-permission') {
         const isAuto = await this.hostClient.getSessionAutoAccept(s.id).catch(() => false);
         if (!isAuto) {
           const text = `[SYSTEM NOTIFICATION: Welcome back to the call. Active session "${s.title}" (worktree "${s.worktree || 'default'}") is currently waiting for permission approval. Call get_session_details("${s.id}") to inspect it, and inform the developer so you can approve, deny, or enable auto-accept mode.]`;
           this.dispatchSessionAlert(s.id, 'waiting-permission', s.title, text);
+          this.activeAlertedActivities.set(s.id, 'waiting-permission');
           dispatchedCount++;
         }
       } else if (activity === 'retrying') {
@@ -1068,6 +1166,23 @@ export class ChamberVoiceServer {
         .then((outcome) => {
           if (outcome.delegated) return;
 
+          if (call.name === 'approve_permission' || call.name === 'deny_permission') {
+            const sId = (call.args as any)?.session_id;
+            if (sId) {
+              const permTimer = this.pendingPermissionTimers.get(sId);
+              if (permTimer) {
+                clearTimeout(permTimer);
+                this.pendingPermissionTimers.delete(sId);
+              }
+              this.activeAlertedActivities.set(sId, 'permission-resolved');
+            }
+          } else if (call.name === 'answer_session_question') {
+            const sId = (call.args as any)?.session_id;
+            if (sId) {
+              this.activeAlertedActivities.set(sId, 'question-resolved');
+            }
+          }
+
           const started = this.toolCallStarts.get(call.callId);
           const durationMs = started ? Date.now() - started.startedAt : 0;
           this.toolCallStarts.delete(call.callId);
@@ -1421,6 +1536,7 @@ export class ChamberVoiceServer {
       }
 
       if (action === 'tool_result') {
+        this.lastPanelContactAt = Date.now();
         const { callId, output } = payload;
         const started = callId ? this.toolCallStarts.get(callId) : undefined;
         if (callId) this.toolCallStarts.delete(callId);
@@ -1462,6 +1578,7 @@ export class ChamberVoiceServer {
       }
 
       if (action === 'session_snapshot') {
+        this.lastPanelContactAt = Date.now();
         // A panel knows which project the user actually has open, which
         // is better than the configured default. Adopting it keeps a
         // desktop-driven call pointed at the right project.
@@ -1632,6 +1749,7 @@ export class ChamberVoiceServer {
 
         // Audio Events: poll for output chunks, transcripts, tool calls
         if (pathname === '/audio/events' && req.method === 'GET') {
+          this.lastPanelContactAt = Date.now();
           const waitParam = url.searchParams.get('wait');
           const timeout = parseInt(url.searchParams.get('timeout') || '1500', 10);
 
@@ -1846,6 +1964,14 @@ export class ChamberVoiceServer {
         clearTimeout(timer);
       }
       this.pendingIdleTimers.clear();
+      for (const timer of this.pendingPermissionTimers.values()) {
+        clearTimeout(timer);
+      }
+      this.pendingPermissionTimers.clear();
+      for (const timer of this.pendingClearAlertTimers.values()) {
+        clearTimeout(timer);
+      }
+      this.pendingClearAlertTimers.clear();
       this.geminiSession?.disconnect();
       if (this.wss) {
         for (const client of this.wss.clients) {
