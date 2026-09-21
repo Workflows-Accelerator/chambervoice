@@ -81,7 +81,9 @@ export class ChamberVoiceServer {
    * call stays connected. Spoken alerts are held here until the window wakes,
    * so the wake chime is always heard before the agent starts talking.
    */
-  private clientStandby = false;
+  public clientStandby = false;
+  public standbyTimer: NodeJS.Timeout | null = null;
+  public standbyDeadline: number | null = null;
   private pendingStandbyAlerts: string[] = [];
   private compactor: ConversationCompactor;
   private serverTranscriptLog = new TranscriptLog({ limit: 500 });
@@ -606,33 +608,50 @@ export class ChamberVoiceServer {
     this.broadcastWs({ type: 'transcript', data: { role: 'tool', text: transcriptText, timestamp: now } });
 
     // 2. Dispatch to Gemini Live (queued if currently speaking). While the
-    // window is in standby the alert is held instead: the broadcast above has
-    // already told the window to wake, and it sends 'wake' once its chime has
-    // played, at which point setClientStandby flushes what is queued here.
-    // If no voice call is active, we must NEVER auto-start a Gemini session:
-    // the in-app panel lacks microphone access, so auto-connecting without an
-    // active voice window starts unwanted one-way speech against user quota.
+    // window is in standby:
+    // If timed standby is active (wait_seconds > 0): incoming session alerts
+    // are queued into pendingStandbyAlerts to respect the developer's request for quiet.
+    // When the timer expires, handleStandbyTimeout will wake and flush alerts.
+    // If untimed standby (wait_seconds not provided or <= 0):
+    // Immediately execute server-directed wake: set clientStandby = false,
+    // broadcast wake control to client, reconnect Gemini Live, and dispatch the alert prompt so the assistant speaks immediately.
     if (this.clientStandby) {
-      this.pendingStandbyAlerts.push(alertText);
-      // A long standby must not grow without bound; the oldest alerts are the
-      // least useful by the time the user wakes.
-      if (this.pendingStandbyAlerts.length > 10) this.pendingStandbyAlerts.shift();
+      if (this.standbyTimer !== null) {
+        this.pendingStandbyAlerts.push(alertText);
+        // A long standby must not grow without bound; the oldest alerts are the
+        // least useful by the time the user wakes.
+        if (this.pendingStandbyAlerts.length > 10) this.pendingStandbyAlerts.shift();
 
-      // Pre-connect Gemini in background while chime plays on client
-      if (this.geminiSession && !this.geminiSession.getConnected()) {
-        const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
-        if (apiKey) {
-          this.config.geminiApiKey = apiKey;
-          this.geminiSession.updateOptions({ apiKey });
+        // Pre-connect Gemini in background
+        if (this.geminiSession && !this.geminiSession.getConnected()) {
+          const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+          if (apiKey) {
+            this.config.geminiApiKey = apiKey;
+            this.geminiSession.updateOptions({ apiKey });
+          }
+          this.geminiSession.connect();
         }
-        this.geminiSession.connect();
+      } else {
+        this.setClientStandby(false);
+        this.liveServer?.broadcast({ type: 'control', action: 'wake', payload: { source: 'alert' } });
+        if (this.geminiSession && !this.geminiSession.getConnected()) {
+          const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+          if (apiKey) {
+            this.config.geminiApiKey = apiKey;
+            this.geminiSession.updateOptions({ apiKey });
+          }
+          this.geminiSession.connect();
+        }
+        this.geminiSession?.sendProactivePrompt(alertText);
       }
     } else if (this.geminiSession && this.geminiSession.getConnected()) {
       this.geminiSession.sendProactivePrompt(alertText);
     }
 
     // 3. Broadcast session alert event
-    this.liveServer?.broadcast({ type: 'sessionAlert', sessionId, activity, alertText });
+    if (this.standbyTimer === null) {
+      this.liveServer?.broadcast({ type: 'sessionAlert', sessionId, activity, alertText });
+    }
     this.broadcastWs({ type: 'sessionAlert', sessionId, activity, alertText });
     this.notifyPollers();
   }
@@ -853,6 +872,11 @@ export class ChamberVoiceServer {
     }
 
     if (action === 'disconnect') {
+      if (this.standbyTimer) {
+        clearTimeout(this.standbyTimer);
+        this.standbyTimer = null;
+      }
+      this.standbyDeadline = null;
       this.clientStandby = false;
       this.pendingStandbyAlerts = [];
       this.geminiSession?.disconnect();
@@ -871,12 +895,16 @@ export class ChamberVoiceServer {
     }
 
     if (action === 'standby') {
-      this.setClientStandby(true);
+      const waitSeconds = typeof payload?.wait_seconds === 'number'
+        ? payload.wait_seconds
+        : (typeof payload?.waitSeconds === 'number' ? payload.waitSeconds : 0);
+      const reason = typeof payload?.reason === 'string' ? payload.reason : '';
+      this.enterStandby(waitSeconds, reason);
       return;
     }
 
     if (action === 'wake') {
-      this.setClientStandby(false);
+      this.resumeStandby();
       void this.reconcileSessionsOnConnect({ isFreshConnect: false });
       return;
     }
@@ -928,6 +956,80 @@ export class ChamberVoiceServer {
     }
   }
 
+  public enterStandby(
+    waitSecondsOrOptions?: number | { wait_seconds?: number; waitSeconds?: number; reason?: string },
+    maybeReason?: string
+  ): void {
+    if (this.standbyTimer) {
+      clearTimeout(this.standbyTimer);
+      this.standbyTimer = null;
+    }
+    this.standbyDeadline = null;
+
+    let waitSeconds = 0;
+    let reason = '';
+
+    if (typeof waitSecondsOrOptions === 'number') {
+      waitSeconds = waitSecondsOrOptions;
+      if (typeof maybeReason === 'string') reason = maybeReason;
+    } else if (waitSecondsOrOptions && typeof waitSecondsOrOptions === 'object') {
+      waitSeconds = Number(waitSecondsOrOptions.wait_seconds ?? waitSecondsOrOptions.waitSeconds ?? 0);
+      reason = waitSecondsOrOptions.reason ?? (typeof maybeReason === 'string' ? maybeReason : '');
+    } else if (typeof maybeReason === 'string') {
+      reason = maybeReason;
+    }
+
+    if (waitSeconds > 0) {
+      const ms = waitSeconds * 1000;
+      this.standbyDeadline = Date.now() + ms;
+      this.standbyTimer = setTimeout(() => {
+        this.handleStandbyTimeout();
+      }, ms);
+      this.standbyTimer.unref?.();
+    }
+
+    this.setClientStandby(true);
+  }
+
+  private handleStandbyTimeout(): void {
+    if (this.standbyTimer) {
+      clearTimeout(this.standbyTimer);
+      this.standbyTimer = null;
+    }
+    this.standbyDeadline = null;
+    this.setClientStandby(false);
+    this.liveServer?.broadcast({ type: 'control', action: 'wake', payload: { source: 'timer' } });
+    if (this.geminiSession && !this.geminiSession.getConnected()) {
+      const apiKey = this.config.geminiApiKey || resolveGeminiApiKey();
+      if (apiKey) {
+        this.config.geminiApiKey = apiKey;
+        this.geminiSession.updateOptions({ apiKey });
+      }
+      this.geminiSession.connect();
+    }
+    if (this.pendingStandbyAlerts.length > 0) {
+      const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
+      for (const text of pending) {
+        this.geminiSession?.sendProactivePrompt(text);
+      }
+    }
+  }
+
+  public resumeStandby(): void {
+    if (this.standbyTimer) {
+      clearTimeout(this.standbyTimer);
+      this.standbyTimer = null;
+    }
+    this.standbyDeadline = null;
+    this.setClientStandby(false);
+    if (this.pendingStandbyAlerts.length > 0) {
+      const pending = this.pendingStandbyAlerts.splice(0, this.pendingStandbyAlerts.length);
+      for (const text of pending) {
+        this.geminiSession?.sendProactivePrompt(text);
+      }
+    }
+  }
+
   /**
    * One place flips the standby state. Entering records a notice so the
    * transcript explains the silence; leaving flushes any alerts that arrived
@@ -943,7 +1045,12 @@ export class ChamberVoiceServer {
         : '[Notice] Listening again.',
       timestamp: Date.now(),
     });
-    this.broadcastWs({ type: 'standby', active: on });
+    this.broadcastWs({
+      type: 'standby',
+      active: on,
+      wait_seconds: this.standbyDeadline ? Math.max(0, Math.round((this.standbyDeadline - Date.now()) / 1000)) : undefined,
+      deadline: this.standbyDeadline,
+    });
     this.notifyPollers();
 
     if (on) {
@@ -1016,6 +1123,11 @@ export class ChamberVoiceServer {
       // A window that went away can never send 'wake', so standby ends with
       // it. Dropping held alerts beats holding them forever for a microphone
       // that is no longer there; the next window starts active.
+      if (this.standbyTimer) {
+        clearTimeout(this.standbyTimer);
+        this.standbyTimer = null;
+      }
+      this.standbyDeadline = null;
       this.clientStandby = false;
       this.pendingStandbyAlerts = [];
     }
@@ -1118,11 +1230,21 @@ export class ChamberVoiceServer {
           return;
         }
         const entering = call.name === 'enter_standby';
-        this.setClientStandby(entering);
+        const waitSeconds = entering && typeof call.args?.wait_seconds === 'number' ? Number(call.args.wait_seconds) : 0;
+        if (entering) {
+          this.enterStandby(waitSeconds, call.args?.reason || '');
+        } else {
+          this.resumeStandby();
+        }
         this.liveServer?.broadcast({
           type: 'control',
           action: entering ? 'standby' : 'wake',
-          payload: { reason: call.args?.reason || '', source: 'agent' },
+          payload: {
+            reason: call.args?.reason || '',
+            wait_seconds: waitSeconds > 0 ? waitSeconds : undefined,
+            deadline: this.standbyDeadline,
+            source: 'agent',
+          },
         });
         const started = this.toolCallStarts.get(call.callId);
         const durationMs = started ? Date.now() - started.startedAt : 0;
@@ -1135,7 +1257,12 @@ export class ChamberVoiceServer {
         this.liveServer?.broadcast({ type: 'toolCallEnd', callId: call.callId, name: call.name });
 
         this.geminiSession?.sendToolResponse(call.callId, entering
-          ? { status: 'standby', note: 'Microphone is idle. You will be woken when a session needs attention.' }
+          ? {
+              status: 'standby',
+              note: waitSeconds > 0
+                ? `Microphone is idle for ${waitSeconds} seconds. You will wake automatically when the timer expires.`
+                : 'Microphone is idle. You will be woken when a session needs attention.',
+            }
           : { status: 'active', note: 'Listening again.' });
         return;
       }
@@ -1951,6 +2078,11 @@ export class ChamberVoiceServer {
   public stop(): Promise<void> {
     return new Promise((resolve) => {
       this.stopSessionMonitor();
+      if (this.standbyTimer) {
+        clearTimeout(this.standbyTimer);
+        this.standbyTimer = null;
+      }
+      this.standbyDeadline = null;
       if (this.inactivityTimer) {
         clearTimeout(this.inactivityTimer);
         this.inactivityTimer = null;

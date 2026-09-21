@@ -362,10 +362,8 @@ export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
     parameters: {
       type: 'object',
       properties: {
-        reason: {
-          type: 'string',
-          description: 'Short note on why the call is going idle, shown to the developer.',
-        },
+        reason: { type: 'string', description: 'Short note on why the call is going idle' },
+        wait_seconds: { type: 'number', description: 'Optional duration in seconds to wait in standby before automatically waking up and resuming listening' },
       },
     },
   },

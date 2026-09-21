@@ -164,7 +164,16 @@ function setMuteVisual(isMuted: boolean): void {
  * until wakeFromStandby reports the chime has played, so the agent never
  * talks over the cue.
  */
-function enterStandby(reason: string): void {
+var standbyCountdownTimer: any = null;
+
+function clearStandbyCountdown(): void {
+  if (standbyCountdownTimer) {
+    clearInterval(standbyCountdownTimer);
+    standbyCountdownTimer = null;
+  }
+}
+
+function enterStandby(reason?: string, waitSeconds?: number, deadline?: number): void {
   if (standby || stopped) return;
   standby = true;
   muted = true;
@@ -172,12 +181,40 @@ function enterStandby(reason: string): void {
   setMuteVisual(true);
   orb.setStatus('paused');
   setStatus('standby', 'Standby');
-  setStage('Standby', reason || 'Waiting for a session to finish or need attention');
+  clearStandbyCountdown();
+
+  var effectiveDeadline = typeof deadline === 'number' && deadline > Date.now()
+    ? deadline
+    : (typeof waitSeconds === 'number' && waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : null);
+
+  if (effectiveDeadline && effectiveDeadline > Date.now()) {
+    const targetDeadline = effectiveDeadline;
+    var updateCountdown = function () {
+      if (!standby) {
+        clearStandbyCountdown();
+        return;
+      }
+      var remainingSec = Math.max(0, Math.ceil((targetDeadline - Date.now()) / 1000));
+      var timerNote = 'Waking in ' + remainingSec + 's' + (reason ? ' (' + reason + ')' : '');
+      setStage('Standby', timerNote);
+      if (remainingSec <= 0) {
+        clearStandbyCountdown();
+      }
+    };
+    updateCountdown();
+    standbyCountdownTimer = setInterval(updateCountdown, 1000);
+  } else if (typeof waitSeconds === 'number' && waitSeconds > 0) {
+    setStage('Standby', 'Waking in ' + Math.round(waitSeconds) + 's' + (reason ? ' (' + reason + ')' : ''));
+  } else {
+    setStage('Standby', reason || 'Waiting for a session to finish or need attention');
+  }
+
   setCallControls('standby');
-  send({ type: 'control', action: 'standby' });
+  send({ type: 'control', action: 'standby', payload: { reason: reason || '', wait_seconds: waitSeconds } });
 }
 
 function wakeFromStandby(source: string): void {
+  clearStandbyCountdown();
   if (!standby) return;
   standby = false;
   setStage('Waking up...', '');
@@ -1021,15 +1058,21 @@ function openSocket() {
       if (msg.cost || msg.usage || msg.compaction) updateCost(msg.cost, msg.usage, msg.compaction);
       setCallControls('active');
       if (msg.standby === true) {
-        enterStandby('Standby active');
+        enterStandby('Standby active', msg.wait_seconds, msg.standbyDeadline);
       } else {
-        standby = false;
-        setMuteVisual(muted);
+        if (standby) {
+          wakeFromStandby('ready');
+        } else {
+          standby = false;
+          setMuteVisual(muted);
+        }
       }
       if (msg.connected) {
         orb.setStatus(standby ? 'paused' : 'connected');
         setStatus(standby ? 'standby' : 'live', standby ? 'Standby' : 'Listening');
-        setStage(standby ? 'Standby' : 'Listening', standby ? 'Waiting for a session to finish or need attention' : 'Say what you need');
+        if (!standby) {
+          setStage('Listening', 'Say what you need');
+        }
       } else {
         orb.setStatus('connecting');
         setStatus('connecting', 'Connecting...');
@@ -1062,33 +1105,51 @@ function openSocket() {
     if (msg.type === 'sessionAlert') {
       // A session finished or needs attention: wake first, so the chime
       // plays and the mic comes back before the agent starts talking.
-      if (standby) wakeFromStandby('alert');
+      // During timed standby, wait for timer or manual wake.
+      if (standby && !standbyCountdownTimer) wakeFromStandby('alert');
       return;
     }
     if (msg.type === 'control') {
-      if (msg.action === 'standby') enterStandby((msg.payload && msg.payload.reason) || '');
-      else if (msg.action === 'wake') wakeFromStandby('agent');
-      // A mute issued from the panel: the panel holds no microphone, so it
-      // can only take effect here. Applied without echoing a control back,
-      // which would loop.
-      else if (msg.action === 'mute') applyMute(!!(msg.payload && msg.payload.muted));
+      if (msg.action === 'standby') {
+        var payload = msg.payload || {};
+        enterStandby(payload.reason || '', payload.wait_seconds || payload.waitSeconds, payload.deadline || payload.standbyDeadline);
+      } else if (msg.action === 'wake') {
+        wakeFromStandby('agent');
+      } else if (msg.action === 'mute') {
+        applyMute(!!(msg.payload && msg.payload.muted));
+      }
       return;
     }
     if (msg.type === 'status') {
       if (msg.connected === true) {
+        if (standby || msg.standby === false) {
+          wakeFromStandby('server');
+        }
         orb.setStatus('connected');
         setStatus('live', 'Listening');
         setStage('Listening', 'Say what you need');
         hideError();
       } else if (msg.connecting === true) {
+        if (msg.standby === false && standby) {
+          wakeFromStandby('server');
+        }
         orb.setStatus('connecting');
         setStatus('connecting', 'Connecting...');
         setStage('Connecting to Gemini...', 'Holding call while Gemini connects');
       } else {
-        if (standby || msg.standby === true) {
+        if (msg.standby === false && standby) {
+          wakeFromStandby('server');
+        } else if (standby || msg.standby === true) {
           orb.setStatus('paused');
           setStatus('standby', 'Standby');
-          setStage('Standby', 'Waiting for a session to finish or need attention');
+          if (msg.standbyDeadline || msg.wait_seconds) {
+            var dl = msg.standbyDeadline || (msg.wait_seconds ? Date.now() + msg.wait_seconds * 1000 : null);
+            if (dl && !standbyCountdownTimer) {
+              enterStandby(msg.reason !== 'standby' ? (msg.reason || '') : '', msg.wait_seconds, dl);
+            }
+          } else if (!standbyCountdownTimer) {
+            setStage('Standby', 'Waiting for a session to finish or need attention');
+          }
           hideError();
           return;
         }
@@ -1140,6 +1201,7 @@ function openSocket() {
 function teardown() {
   stopped = true;
   stopHeartbeat();
+  clearStandbyCountdown();
   orb.setSpeaker('none');
   orb.setStatus('paused');
   audio.teardown();

@@ -23,6 +23,14 @@ describe('Voice standby surface', () => {
     assert.ok(names.includes('resume_standby'), 'agent needs a resume_standby tool');
   });
 
+  test('enter_standby tool declaration includes wait_seconds', () => {
+    const tool = TOOL_DECLARATIONS.find((t) => t.name === 'enter_standby');
+    assert.ok(tool, 'enter_standby tool must exist');
+    assert.ok(tool.parameters?.properties?.wait_seconds, 'enter_standby must declare wait_seconds parameter');
+    assert.equal(tool.parameters.properties.wait_seconds.type, 'number');
+    assert.match(tool.parameters.properties.wait_seconds.description, /standby/i);
+  });
+
   test('live page exposes standby and wake controls with wiring', () => {
     // Client wiring and constants live in the bundle/source, not the markup.
     const html = liveSurface();
@@ -34,6 +42,8 @@ describe('Voice standby surface', () => {
     assert.match(client, /msg\.type\s*===\s*['"]sessionAlert['"]/, 'page must react to session alerts');
     assert.match(client, /msg\.action\s*===\s*['"]standby['"]/, 'page must react to a standby control');
     assert.match(client, /msg\.action\s*===\s*['"]wake['"]/, 'page must react to a wake control');
+    assert.ok(client.includes('standbyCountdownTimer'), 'page must manage countdown timer for timed standby');
+    assert.match(client, /Waking in /, 'page must display countdown or timer note in status stage');
   });
 
   test('live page sets up 90-second inactivity auto-standby and heartbeat keepalive', () => {
@@ -92,14 +102,49 @@ describe('Server standby holds spoken alerts until wake', () => {
     if (server) await server.stop();
   });
 
-  test('holds an alert while standby and flushes it on wake', () => {
+  test('timed standby queues alerts during countdown and flushes upon timeout', async () => {
     sent.length = 0;
-    server.checkSessionTransitions([{ id: 'sb1', title: 'Alpha', activity: 'busy' }]);
+    server.checkSessionTransitions([{ id: 'tb1', title: 'TimedTask', activity: 'busy' }]);
+    server.handleLiveControl('standby', { wait_seconds: 0.1 });
+    assert.ok(server.clientStandby, 'server should be in standby');
+    assert.ok(server.standbyTimer, 'standby timer should be active');
+
+    server.checkSessionTransitions([{ id: 'tb1', title: 'TimedTask', activity: 'waiting-question' }]);
+    assert.equal(sent.length, 0, 'alerts must be queued during timed standby countdown');
+    assert.equal(server.clientStandby, true, 'server should still be in standby during countdown');
+
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(server.clientStandby, false, 'server should wake automatically when timer expires');
+    assert.equal(sent.length, 1, 'queued alerts must flush when timer expires');
+    assert.match(sent[0], /waiting-question/);
+  });
+
+  test('untimed standby wakes immediately when an alert arrives', () => {
+    sent.length = 0;
+    server.checkSessionTransitions([{ id: 'ut1', title: 'UntimedTask', activity: 'busy' }]);
     server.handleLiveControl('standby', {});
-    server.checkSessionTransitions([{ id: 'sb1', title: 'Alpha', activity: 'waiting-question' }]);
-    assert.equal(sent.length, 0, 'alert must be held while the call is in standby');
+    assert.ok(server.clientStandby, 'server should be in standby');
+    assert.equal(server.standbyTimer, null, 'untimed standby should have no timer');
+
+    server.checkSessionTransitions([{ id: 'ut1', title: 'UntimedTask', activity: 'waiting-question' }]);
+    assert.equal(server.clientStandby, false, 'untimed standby must wake immediately on alert');
+    assert.equal(sent.length, 1, 'alert must be dispatched immediately');
+    assert.match(sent[0], /waiting-question/);
+  });
+
+  test('manual wake cancels the timer and flushes alerts', () => {
+    sent.length = 0;
+    server.checkSessionTransitions([{ id: 'mw1', title: 'ManualTask', activity: 'busy' }]);
+    server.handleLiveControl('standby', { wait_seconds: 10 });
+    assert.ok(server.standbyTimer, 'standby timer should be active');
+
+    server.checkSessionTransitions([{ id: 'mw1', title: 'ManualTask', activity: 'waiting-question' }]);
+    assert.equal(sent.length, 0, 'alert must be queued during timed standby');
+
     server.handleLiveControl('wake', {});
-    assert.equal(sent.length, 1, 'held alert must flush once the call wakes');
+    assert.equal(server.standbyTimer, null, 'manual wake must cancel active timer');
+    assert.equal(server.clientStandby, false, 'clientStandby must be false');
+    assert.equal(sent.length, 1, 'queued alerts must flush immediately upon manual wake');
     assert.match(sent[0], /waiting-question/);
   });
 
