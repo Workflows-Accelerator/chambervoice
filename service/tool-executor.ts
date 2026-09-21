@@ -7,7 +7,7 @@ import {
 } from './roster.js';
 import { getLogger } from './logger.js';
 import { sanitizeBranchName } from '../shared/session-request.js';
-import { TaskboardReader } from './taskboard.js';
+import { TaskboardManager, TaskboardReader } from './taskboard.js';
 
 /**
  * Server-side execution of the voice supervisor's tools.
@@ -43,12 +43,16 @@ export interface ToolOutcome {
 
 export class ToolExecutor {
   private host: HostClient;
-  private taskboardReader: TaskboardReader;
+  private taskboard: TaskboardManager;
   private log = getLogger();
 
-  constructor(host: HostClient, taskboardReader?: TaskboardReader | null) {
+  constructor(host: HostClient, taskboard?: TaskboardManager | null) {
     this.host = host;
-    this.taskboardReader = taskboardReader ?? new TaskboardReader();
+    this.taskboard = taskboard ?? new TaskboardManager();
+  }
+
+  get taskboardReader(): TaskboardManager {
+    return this.taskboard;
   }
 
   /**
@@ -140,7 +144,7 @@ export class ToolExecutor {
       };
     }
 
-    if (!directory && name !== 'list_task_board_tasks' && (name !== 'openchamber' || args?.action !== 'projects.list')) {
+    if (!directory && name !== 'list_task_board_tasks' && name !== 'taskboard' && (name !== 'openchamber' || args?.action !== 'projects.list')) {
       return {
         result: { error: 'No project directory is active, so I cannot look at sessions right now.' },
         delegated: false,
@@ -480,12 +484,12 @@ export class ToolExecutor {
 
           case 'tasks.list':
           case 'taskboard.list': {
-            const res = await this.taskboardReader.getTasks(params?.status);
+            const res = await this.taskboard.getTasks(params?.status, params?.label);
             return {
               result: {
                 action,
-                ok: res.enabled,
-                status: res.enabled ? 'ok' : 'disabled',
+                ok: res.ok ?? res.enabled,
+                status: (res.ok ?? res.enabled) ? 'ok' : 'disabled',
                 repo: res.repo || null,
                 tasksCount: res.tasks?.length ?? 0,
                 tasks: (res.tasks ?? []).map((t) => ({
@@ -808,9 +812,149 @@ export class ToolExecutor {
         };
       }
 
+      case 'taskboard': {
+        const action = args.action;
+        const rawParams = (args.parameters && typeof args.parameters === 'object') ? args.parameters : {};
+        const params = { ...args, ...rawParams };
+        if (!action) {
+          return { result: { error: 'An action is required for taskboard tool.' }, delegated: false };
+        }
+
+        switch (action) {
+          case 'tasks.list': {
+            const res = await this.taskboard.getTasks(params.status, params.label);
+            return {
+              result: {
+                action,
+                ok: res.ok ?? res.enabled,
+                repo: res.repo || null,
+                tasksCount: res.tasks?.length ?? 0,
+                tasks: (res.tasks ?? []).map((t) => ({
+                  number: t.number,
+                  title: t.title,
+                  body: t.body,
+                  state: t.state,
+                  labels: t.labels,
+                  url: t.url,
+                })),
+                message: res.message,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'tasks.get': {
+            const number = Number(params.number);
+            const res = await this.taskboard.getTask(number);
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'tasks.create': {
+            const labels = Array.isArray(params.labels)
+              ? params.labels
+              : (params.label ? [params.label] : undefined);
+            const res = await this.taskboard.createTask({
+              title: params.title,
+              body: params.body,
+              labels,
+            });
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'tasks.update': {
+            const number = Number(params.number);
+            const labels = Array.isArray(params.labels)
+              ? params.labels
+              : (params.label ? [params.label] : undefined);
+            const res = await this.taskboard.updateTask({
+              number,
+              title: params.title,
+              body: params.body,
+              state: params.state,
+              labels,
+            });
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'tasks.close': {
+            const number = Number(params.number);
+            const res = await this.taskboard.closeTask({
+              number,
+              reason: params.reason,
+            });
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'scratchpad.read': {
+            const res = await this.taskboard.readScratchpad();
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'scratchpad.append': {
+            const res = await this.taskboard.appendToScratchpad({
+              idea: params.idea,
+              theme: params.theme,
+            });
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          case 'scratchpad.replace': {
+            const res = await this.taskboard.replaceScratchpad({
+              content: params.content,
+            });
+            return {
+              result: {
+                action,
+                ...res,
+              },
+              delegated: false,
+            };
+          }
+
+          default:
+            return { result: { error: `Unsupported taskboard action: ${action}` }, delegated: false };
+        }
+      }
+
       case 'list_task_board_tasks': {
         const status = args?.status;
-        const res = await this.taskboardReader.getTasks(status);
+        const res = await this.taskboard.getTasks(status);
         return {
           result: {
             status: res.enabled ? 'ok' : 'disabled',

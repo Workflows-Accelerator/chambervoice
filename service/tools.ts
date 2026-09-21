@@ -16,6 +16,75 @@ export interface ToolFunctionDeclaration {
   };
 }
 
+export const TASKBOARD_TOOL_DECLARATION: ToolFunctionDeclaration = {
+  name: 'taskboard',
+  description: 'Inspect and manage tasks, issues, and raw ideas on the GitHub Task Board',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        description: 'The taskboard action to perform',
+        enum: [
+          'tasks.list',
+          'tasks.get',
+          'tasks.create',
+          'tasks.update',
+          'tasks.close',
+          'scratchpad.read',
+          'scratchpad.append',
+          'scratchpad.replace',
+        ],
+      },
+      parameters: {
+        type: 'object',
+        description: 'Inputs for the taskboard action',
+        properties: {
+          status: {
+            type: 'string',
+            description: 'Filter tasks by status: todo, in-progress, done, or all',
+            enum: ['todo', 'in-progress', 'done', 'all'],
+          },
+          label: {
+            type: 'string',
+            description: 'Filter tasks by label name',
+          },
+          number: {
+            type: 'number',
+            description: 'GitHub issue number',
+          },
+          title: {
+            type: 'string',
+            description: 'Task or issue title',
+          },
+          body: {
+            type: 'string',
+            description: 'Task or issue body description',
+          },
+          state: {
+            type: 'string',
+            description: 'Issue state (open, closed)',
+            enum: ['open', 'closed'],
+          },
+          idea: {
+            type: 'string',
+            description: 'Raw idea or thought to capture',
+          },
+          theme: {
+            type: 'string',
+            description: 'Theme or topic grouping for the idea',
+          },
+          content: {
+            type: 'string',
+            description: 'Full markdown content for replacing the scratchpad',
+          },
+        },
+      },
+    },
+    required: ['action'],
+  },
+};
+
 export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   {
     name: 'start_task_worktree',

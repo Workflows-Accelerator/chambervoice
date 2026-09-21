@@ -210,6 +210,74 @@ import fs2 from "node:fs";
 import path2 from "node:path";
 
 // service/tools.ts
+var TASKBOARD_TOOL_DECLARATION = {
+  name: "taskboard",
+  description: "Inspect and manage tasks, issues, and raw ideas on the GitHub Task Board",
+  parameters: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        description: "The taskboard action to perform",
+        enum: [
+          "tasks.list",
+          "tasks.get",
+          "tasks.create",
+          "tasks.update",
+          "tasks.close",
+          "scratchpad.read",
+          "scratchpad.append",
+          "scratchpad.replace"
+        ]
+      },
+      parameters: {
+        type: "object",
+        description: "Inputs for the taskboard action",
+        properties: {
+          status: {
+            type: "string",
+            description: "Filter tasks by status: todo, in-progress, done, or all",
+            enum: ["todo", "in-progress", "done", "all"]
+          },
+          label: {
+            type: "string",
+            description: "Filter tasks by label name"
+          },
+          number: {
+            type: "number",
+            description: "GitHub issue number"
+          },
+          title: {
+            type: "string",
+            description: "Task or issue title"
+          },
+          body: {
+            type: "string",
+            description: "Task or issue body description"
+          },
+          state: {
+            type: "string",
+            description: "Issue state (open, closed)",
+            enum: ["open", "closed"]
+          },
+          idea: {
+            type: "string",
+            description: "Raw idea or thought to capture"
+          },
+          theme: {
+            type: "string",
+            description: "Theme or topic grouping for the idea"
+          },
+          content: {
+            type: "string",
+            description: "Full markdown content for replacing the scratchpad"
+          }
+        }
+      }
+    },
+    required: ["action"]
+  }
+};
 var TOOL_DECLARATIONS = [
   {
     name: "start_task_worktree",
@@ -579,20 +647,6 @@ function modelDisplayName(model) {
 }
 
 // service/taskboard.ts
-var TASKBOARD_TOOL_DECLARATION = {
-  name: "list_task_board_tasks",
-  description: "Lists active tasks, issues, and backlog items from the user GitHub Task Board",
-  parameters: {
-    type: "object",
-    properties: {
-      status: {
-        type: "string",
-        description: "Optional filter for task status: todo, in-progress, done, or all",
-        enum: ["todo", "in-progress", "done", "all"]
-      }
-    }
-  }
-};
 function getToolDeclarations(options) {
   if (options?.taskboardEnabled) {
     return [...TOOL_DECLARATIONS, TASKBOARD_TOOL_DECLARATION];
@@ -627,12 +681,22 @@ function buildLiveSystemPrompt(options) {
 - send_session_message(session_id, text, delivery): Sends guidance, answers, or follow-up instructions to an agent. Pass delivery: 'pending' (default) to queue the instruction until the agent finishes its current work and goes idle. Only pass delivery: 'immediate' if the developer explicitly asks to interrupt or steer active execution right now.
 - teleport_to_session(session_id): Navigates the user's desktop interface directly to that session (desktop only).`;
   const taskboardToolLine = options?.taskboardEnabled ? `
-- list_task_board_tasks(status): Inspects open GitHub issues, milestones, and to-dos on the project's task board. Use status: 'todo', 'in-progress', 'done', or 'all'.` : "";
+- taskboard(action, parameters): Inspect and manage tasks, issues, and raw ideas on the GitHub Task Board.
+  * action: 'tasks.list' (status, label) \u2014 Query GitHub issues. Filter by status ('todo', 'in-progress', 'done', 'all') or label.
+  * action: 'tasks.get' (number) \u2014 Fetch single issue details.
+  * action: 'tasks.create' (title, body, labels) \u2014 Create a formal GitHub issue.
+  * action: 'tasks.update' (number, title, body, state, labels) \u2014 Update issue title, description, state, or labels.
+  * action: 'tasks.close' (number, reason) \u2014 Close an issue.
+  * action: 'scratchpad.read' \u2014 Read the raw scratchpad notes for the current repo.
+  * action: 'scratchpad.append' (idea, theme) \u2014 Quick-capture raw thoughts, brainstorm items, or developer musings under a theme heading ('## [Theme: <theme>]') without interrupting conversational flow.
+  * action: 'scratchpad.replace' (content) \u2014 Overwrite scratchpad markdown content.` : "";
   const taskboardGuidance = options?.taskboardEnabled ? `
-When planning work or reviewing progress:
-- Check the task board with list_task_board_tasks() to identify active issues and open tickets.
-- Relate what coding agents are working on to specific tasks on the board.
-- When the developer wants to tackle a task from the board, propose launching a worktree session tied to that task's issue.` : "";
+GitHub Task Board & Scratchpad Workflow:
+- Capturing Raw Thoughts vs Formal Issues:
+  * During voice calls, prioritize conversational flow: use 'scratchpad.append' to quickly capture fleeting ideas, raw thoughts, architectural musings, and brainstorm items without stopping the conversation to gather issue metadata.
+  * Group thoughts logically into themes (e.g. 'Auth', 'UI', 'Performance', 'Refactor') so the scratchpad stays organized with '## [Theme: <theme>]' sections.
+  * Use 'tasks.create' and other formal 'tasks.*' actions ONLY when an idea has solidified into an actionable work item with clear scope and acceptance criteria, or when the developer explicitly requests creating, updating, or closing a GitHub issue.
+  * Inspect existing issues with 'tasks.list' and 'tasks.get' when reviewing the task board or planning agent sessions. Propose launching isolated worktree sessions tied to specific tasks.` : "";
   const defaultSystemPrompt = `You are ChamberVoice Live, an ambient, real-time voice engineering partner and supervisor for OpenChamber powered by ${modelDisplayName(options?.model)}.
 You sit beside the developer, collaborating over voice to brainstorm, design solutions, and coordinate autonomous coding agents running across isolated git worktrees and project workspaces.
 
@@ -738,12 +802,20 @@ function isTaskboardInstalled(options) {
   }
   return false;
 }
-var TaskboardReader = class {
+var TaskboardManager = class {
   enabled;
   dataDir;
+  customRepo;
+  customToken;
+  fetchImpl;
+  gitCredentialsPath;
   constructor(options) {
     this.enabled = options?.enabled ?? false;
     this.dataDir = options?.dataDir || resolveDataDir();
+    this.customRepo = options?.repo;
+    this.customToken = options?.token;
+    this.fetchImpl = options?.fetchImpl;
+    this.gitCredentialsPath = options?.gitCredentialsPath;
   }
   setEnabled(enabled) {
     this.enabled = enabled;
@@ -751,58 +823,92 @@ var TaskboardReader = class {
   getEnabled() {
     return this.enabled;
   }
-  async getTasks(statusFilter) {
-    if (!this.enabled) {
-      return {
-        enabled: false,
-        tasks: [],
-        message: "Task board integration is disabled."
-      };
+  getRepo() {
+    if (this.customRepo) {
+      return this.customRepo;
     }
-    let repo = null;
     try {
       const tbStoragePath = path2.join(this.dataDir, "guest-storage", "github-task-board.json");
       if (fs2.existsSync(tbStoragePath)) {
         const parsed = JSON.parse(fs2.readFileSync(tbStoragePath, "utf8"));
-        repo = parsed.selected_repo || null;
+        return parsed.selected_repo || null;
       }
     } catch (err) {
       getLogger().warn("taskboard.config_unreadable", { message: err?.message });
     }
-    if (!repo) {
-      return {
-        enabled: true,
-        repo: null,
-        tasks: [],
-        message: "No repository linked in Task Board."
-      };
+    return null;
+  }
+  getToken() {
+    if (this.customToken) {
+      return this.customToken;
     }
-    let token = null;
     try {
-      const credsPath = "/workspace/.git-credentials";
+      const credsPath = this.gitCredentialsPath || "/workspace/.git-credentials";
       if (fs2.existsSync(credsPath)) {
         const creds = fs2.readFileSync(credsPath, "utf8");
         const match = creds.match(/https:\/\/(?:([^:]+):)?([^@]+)@github\.com/);
         if (match && match[2]) {
-          token = match[2].trim();
+          return match[2].trim();
         }
       }
     } catch (err) {
       getLogger().debug("taskboard.gitcreds_unreadable", { message: err?.message });
     }
-    try {
-      const url = `https://api.github.com/repos/${repo}/issues?state=open&per_page=30`;
-      const headers = {
-        "Accept": "application/vnd.github.v3+json",
-        "User-Agent": "OpenChamber-ChamberVoice/1.0"
+    if (process.env.GITHUB_TOKEN && process.env.GITHUB_TOKEN.trim()) {
+      return process.env.GITHUB_TOKEN.trim();
+    }
+    return null;
+  }
+  getHeaders(token) {
+    const resolvedToken = token !== void 0 ? token : this.getToken();
+    const headers = {
+      "Accept": "application/vnd.github.v3+json",
+      "User-Agent": "OpenChamber-ChamberVoice/1.0"
+    };
+    if (resolvedToken) {
+      headers["Authorization"] = `Bearer ${resolvedToken}`;
+    }
+    return headers;
+  }
+  async getTasks(status, label) {
+    if (!this.enabled) {
+      return {
+        enabled: false,
+        ok: false,
+        tasks: [],
+        message: "Task board integration is disabled."
       };
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return {
+        enabled: true,
+        ok: false,
+        repo: null,
+        tasks: [],
+        message: "No repository linked in Task Board."
+      };
+    }
+    try {
+      let stateParam = "all";
+      if (status === "todo" || status === "in-progress" || status === "open") {
+        stateParam = "open";
+      } else if (status === "done" || status === "closed") {
+        stateParam = "closed";
       }
-      const res = await fetch(url, { headers, signal: AbortSignal.timeout(5e3) });
+      const queryParts = [`state=${stateParam}`, "per_page=50"];
+      if (label && label.trim()) {
+        queryParts.push(`labels=${encodeURIComponent(label.trim())}`);
+      }
+      const url = `https://api.github.com/repos/${repo}/issues?${queryParts.join("&")}`;
+      const res = await (this.fetchImpl || fetch)(url, {
+        headers: this.getHeaders(),
+        signal: AbortSignal.timeout(5e3)
+      });
       if (!res.ok) {
         return {
           enabled: true,
+          ok: false,
           repo,
           tasks: [],
           message: `GitHub API returned HTTP ${res.status}`
@@ -812,33 +918,353 @@ var TaskboardReader = class {
       const tasks = (Array.isArray(raw) ? raw : []).filter((item) => !item.pull_request).map((item) => ({
         number: item.number,
         title: item.title,
+        body: item.body || "",
         state: item.state,
         labels: Array.isArray(item.labels) ? item.labels.map((l) => l.name || l) : [],
         url: item.html_url
       }));
       let filtered = tasks;
-      if (statusFilter && statusFilter !== "all") {
-        const filterLower = statusFilter.toLowerCase();
-        filtered = tasks.filter((t) => {
+      if (status && status !== "all") {
+        const filterLower = status.toLowerCase();
+        filtered = filtered.filter((t) => {
           const hasLabel = t.labels.some((l) => l.toLowerCase().includes(filterLower));
-          return hasLabel || t.state.toLowerCase() === filterLower;
+          return hasLabel || t.state.toLowerCase() === filterLower || filterLower === "done" && t.state.toLowerCase() === "closed" || filterLower === "todo" && t.state.toLowerCase() === "open";
         });
+      }
+      if (label && label.trim()) {
+        const labelLower = label.trim().toLowerCase();
+        filtered = filtered.filter(
+          (t) => t.labels.some((l) => l.toLowerCase().includes(labelLower))
+        );
       }
       return {
         enabled: true,
+        ok: true,
         repo,
         tasks: filtered
       };
     } catch (err) {
       return {
         enabled: true,
+        ok: false,
         repo,
         tasks: [],
         message: `Unable to fetch issues: ${err?.message || "Network error"}`
       };
     }
   }
+  async getTask(number) {
+    if (!this.enabled) {
+      return { ok: false, message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, message: "No repository linked in Task Board." };
+    }
+    if (!number || isNaN(number)) {
+      return { ok: false, repo, message: "A valid task number is required." };
+    }
+    try {
+      const url = `https://api.github.com/repos/${repo}/issues/${number}`;
+      const res = await (this.fetchImpl || fetch)(url, {
+        headers: this.getHeaders(),
+        signal: AbortSignal.timeout(5e3)
+      });
+      if (!res.ok) {
+        return { ok: false, repo, message: `GitHub API returned HTTP ${res.status}` };
+      }
+      const item = await res.json();
+      return {
+        ok: true,
+        repo,
+        task: {
+          number: item.number,
+          title: item.title,
+          body: item.body || "",
+          state: item.state,
+          labels: Array.isArray(item.labels) ? item.labels.map((l) => l.name || l) : [],
+          url: item.html_url
+        }
+      };
+    } catch (err) {
+      return { ok: false, repo, message: `Unable to fetch task: ${err?.message || "Network error"}` };
+    }
+  }
+  async createTask(params) {
+    if (!this.enabled) {
+      return { ok: false, message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, message: "No repository linked in Task Board." };
+    }
+    if (!params?.title || !params.title.trim()) {
+      return { ok: false, repo, message: "Task title is required." };
+    }
+    const token = this.getToken();
+    if (!token) {
+      return { ok: false, repo, message: "GitHub credentials not configured." };
+    }
+    try {
+      const url = `https://api.github.com/repos/${repo}/issues`;
+      const payload = {
+        title: params.title.trim()
+      };
+      if (params.body !== void 0) payload.body = params.body;
+      if (Array.isArray(params.labels)) payload.labels = params.labels;
+      const res = await (this.fetchImpl || fetch)(url, {
+        method: "POST",
+        headers: {
+          ...this.getHeaders(token),
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(5e3)
+      });
+      if (!res.ok) {
+        return { ok: false, repo, message: `GitHub API returned HTTP ${res.status}` };
+      }
+      const item = await res.json();
+      return {
+        ok: true,
+        repo,
+        task: {
+          number: item.number,
+          title: item.title,
+          body: item.body || "",
+          state: item.state,
+          labels: Array.isArray(item.labels) ? item.labels.map((l) => l.name || l) : [],
+          url: item.html_url
+        },
+        message: `Created issue #${item.number}: ${item.title}`
+      };
+    } catch (err) {
+      return { ok: false, repo, message: `Unable to create task: ${err?.message || "Network error"}` };
+    }
+  }
+  async updateTask(params) {
+    if (!this.enabled) {
+      return { ok: false, message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, message: "No repository linked in Task Board." };
+    }
+    if (!params?.number || isNaN(params.number)) {
+      return { ok: false, repo, message: "A valid task number is required." };
+    }
+    const token = this.getToken();
+    if (!token) {
+      return { ok: false, repo, message: "GitHub credentials not configured." };
+    }
+    try {
+      const url = `https://api.github.com/repos/${repo}/issues/${params.number}`;
+      const payload = {};
+      if (params.title !== void 0) payload.title = params.title;
+      if (params.body !== void 0) payload.body = params.body;
+      if (params.state !== void 0) payload.state = params.state;
+      if (Array.isArray(params.labels)) payload.labels = params.labels;
+      const res = await (this.fetchImpl || fetch)(url, {
+        method: "PATCH",
+        headers: {
+          ...this.getHeaders(token),
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(5e3)
+      });
+      if (!res.ok) {
+        return { ok: false, repo, message: `GitHub API returned HTTP ${res.status}` };
+      }
+      const item = await res.json();
+      return {
+        ok: true,
+        repo,
+        task: {
+          number: item.number,
+          title: item.title,
+          body: item.body || "",
+          state: item.state,
+          labels: Array.isArray(item.labels) ? item.labels.map((l) => l.name || l) : [],
+          url: item.html_url
+        },
+        message: `Updated issue #${item.number}.`
+      };
+    } catch (err) {
+      return { ok: false, repo, message: `Unable to update task: ${err?.message || "Network error"}` };
+    }
+  }
+  async closeTask(params) {
+    if (!this.enabled) {
+      return { ok: false, message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, message: "No repository linked in Task Board." };
+    }
+    if (!params?.number || isNaN(params.number)) {
+      return { ok: false, repo, message: "A valid task number is required." };
+    }
+    const token = this.getToken();
+    if (!token) {
+      return { ok: false, repo, message: "GitHub credentials not configured." };
+    }
+    try {
+      const url = `https://api.github.com/repos/${repo}/issues/${params.number}`;
+      const payload = {
+        state: "closed"
+      };
+      if (params.reason) {
+        payload.state_reason = params.reason;
+      }
+      const res = await (this.fetchImpl || fetch)(url, {
+        method: "PATCH",
+        headers: {
+          ...this.getHeaders(token),
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(5e3)
+      });
+      if (!res.ok) {
+        return { ok: false, repo, message: `GitHub API returned HTTP ${res.status}` };
+      }
+      const item = await res.json();
+      return {
+        ok: true,
+        repo,
+        task: {
+          number: item.number,
+          title: item.title,
+          body: item.body || "",
+          state: item.state,
+          labels: Array.isArray(item.labels) ? item.labels.map((l) => l.name || l) : [],
+          url: item.html_url
+        },
+        message: `Closed issue #${item.number}.`
+      };
+    } catch (err) {
+      return { ok: false, repo, message: `Unable to close task: ${err?.message || "Network error"}` };
+    }
+  }
+  async readScratchpad() {
+    if (!this.enabled) {
+      return { ok: false, repo: null, content: "", message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, content: "", message: "No repository linked in Task Board." };
+    }
+    const storagePath = path2.join(this.dataDir, "guest-storage", "github-task-board.json");
+    let content = "";
+    if (fs2.existsSync(storagePath)) {
+      try {
+        const data = JSON.parse(fs2.readFileSync(storagePath, "utf8"));
+        content = data[`scratchpad_${repo}`] || "";
+      } catch (err) {
+        getLogger().warn("taskboard.scratchpad_read_failed", { message: err?.message });
+      }
+    }
+    return { ok: true, repo, content };
+  }
+  async replaceScratchpad(params) {
+    if (!this.enabled) {
+      return { ok: false, repo: null, content: "", message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, content: "", message: "No repository linked in Task Board." };
+    }
+    const content = typeof params?.content === "string" ? params.content : "";
+    const storagePath = path2.join(this.dataDir, "guest-storage", "github-task-board.json");
+    try {
+      const dir = path2.dirname(storagePath);
+      if (!fs2.existsSync(dir)) {
+        fs2.mkdirSync(dir, { recursive: true });
+      }
+      let data = {};
+      if (fs2.existsSync(storagePath)) {
+        try {
+          data = JSON.parse(fs2.readFileSync(storagePath, "utf8"));
+        } catch {
+          data = {};
+        }
+      }
+      data[`scratchpad_${repo}`] = content;
+      fs2.writeFileSync(storagePath, JSON.stringify(data, null, 2), "utf8");
+      return { ok: true, repo, content, message: "Scratchpad updated successfully." };
+    } catch (err) {
+      return { ok: false, repo, content: "", message: `Unable to write scratchpad: ${err?.message || "Storage error"}` };
+    }
+  }
+  async appendToScratchpad(params) {
+    if (!this.enabled) {
+      return { ok: false, repo: null, theme: "", idea: "", content: "", message: "Task board integration is disabled." };
+    }
+    const repo = this.getRepo();
+    if (!repo) {
+      return { ok: false, repo: null, theme: "", idea: "", content: "", message: "No repository linked in Task Board." };
+    }
+    let idea = params?.idea ? String(params.idea).trim() : "";
+    if (!idea) {
+      return { ok: false, repo, theme: "", idea: "", content: "", message: "An idea is required to append to scratchpad." };
+    }
+    idea = idea.replace(/^[-*•]\s+/, "").trim();
+    const theme = params?.theme && String(params.theme).trim() ? String(params.theme).trim() : "General";
+    const readRes = await this.readScratchpad();
+    const currentContent = readRes.content || "";
+    const escapedTheme = theme.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const headerRegex = new RegExp(`^(##\\s*\\[Theme:\\s*${escapedTheme}\\s*\\][^
+]*)`, "im");
+    const headerMatch = headerRegex.exec(currentContent);
+    let newContent;
+    if (headerMatch) {
+      const matchIndex = headerMatch.index;
+      const afterHeaderIndex = matchIndex + headerMatch[0].length;
+      const afterHeader = currentContent.slice(afterHeaderIndex);
+      const nextHeaderMatch = afterHeader.match(/\r?\n##\s+/);
+      if (nextHeaderMatch && nextHeaderMatch.index !== void 0) {
+        const nextHeaderOffset = afterHeaderIndex + nextHeaderMatch.index;
+        const beforeNext = currentContent.slice(0, nextHeaderOffset).trimEnd();
+        const remainder = currentContent.slice(nextHeaderOffset).trimStart();
+        newContent = `${beforeNext}
+- ${idea}
+
+${remainder}`;
+      } else {
+        const beforeNext = currentContent.trimEnd();
+        newContent = `${beforeNext}
+- ${idea}
+`;
+      }
+    } else {
+      if (!currentContent.trim()) {
+        newContent = `## [Theme: ${theme}]
+- ${idea}
+`;
+      } else {
+        newContent = `${currentContent.trimEnd()}
+
+## [Theme: ${theme}]
+- ${idea}
+`;
+      }
+    }
+    const writeRes = await this.replaceScratchpad({ content: newContent });
+    if (!writeRes.ok) {
+      return { ok: false, repo, theme, idea, content: currentContent, message: writeRes.message };
+    }
+    return {
+      ok: true,
+      repo,
+      theme,
+      idea,
+      content: newContent,
+      message: `Appended idea to scratchpad under [Theme: ${theme}].`
+    };
+  }
 };
+var TaskboardReader = TaskboardManager;
 
 // service/config.ts
 function resolveProjectDirectory() {
@@ -2818,11 +3244,14 @@ function buildStartSessionRequest(args, options) {
 var UI_ACTIONS = /* @__PURE__ */ new Set(["teleport_to_session"]);
 var ToolExecutor = class {
   host;
-  taskboardReader;
+  taskboard;
   log = getLogger();
-  constructor(host, taskboardReader) {
+  constructor(host, taskboard) {
     this.host = host;
-    this.taskboardReader = taskboardReader ?? new TaskboardReader();
+    this.taskboard = taskboard ?? new TaskboardManager();
+  }
+  get taskboardReader() {
+    return this.taskboard;
   }
   /**
    * Current roster, read live from the host.
@@ -2883,7 +3312,7 @@ var ToolExecutor = class {
         delegated: false
       };
     }
-    if (!directory && name !== "list_task_board_tasks" && (name !== "openchamber" || args?.action !== "projects.list")) {
+    if (!directory && name !== "list_task_board_tasks" && name !== "taskboard" && (name !== "openchamber" || args?.action !== "projects.list")) {
       return {
         result: { error: "No project directory is active, so I cannot look at sessions right now." },
         delegated: false
@@ -3198,12 +3627,12 @@ var ToolExecutor = class {
           }
           case "tasks.list":
           case "taskboard.list": {
-            const res = await this.taskboardReader.getTasks(params?.status);
+            const res = await this.taskboard.getTasks(params?.status, params?.label);
             return {
               result: {
                 action,
-                ok: res.enabled,
-                status: res.enabled ? "ok" : "disabled",
+                ok: res.ok ?? res.enabled,
+                status: res.ok ?? res.enabled ? "ok" : "disabled",
                 repo: res.repo || null,
                 tasksCount: res.tasks?.length ?? 0,
                 tasks: (res.tasks ?? []).map((t) => ({
@@ -3470,9 +3899,135 @@ var ToolExecutor = class {
           delegated: false
         };
       }
+      case "taskboard": {
+        const action = args.action;
+        const rawParams = args.parameters && typeof args.parameters === "object" ? args.parameters : {};
+        const params = { ...args, ...rawParams };
+        if (!action) {
+          return { result: { error: "An action is required for taskboard tool." }, delegated: false };
+        }
+        switch (action) {
+          case "tasks.list": {
+            const res = await this.taskboard.getTasks(params.status, params.label);
+            return {
+              result: {
+                action,
+                ok: res.ok ?? res.enabled,
+                repo: res.repo || null,
+                tasksCount: res.tasks?.length ?? 0,
+                tasks: (res.tasks ?? []).map((t) => ({
+                  number: t.number,
+                  title: t.title,
+                  body: t.body,
+                  state: t.state,
+                  labels: t.labels,
+                  url: t.url
+                })),
+                message: res.message
+              },
+              delegated: false
+            };
+          }
+          case "tasks.get": {
+            const number = Number(params.number);
+            const res = await this.taskboard.getTask(number);
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          case "tasks.create": {
+            const labels = Array.isArray(params.labels) ? params.labels : params.label ? [params.label] : void 0;
+            const res = await this.taskboard.createTask({
+              title: params.title,
+              body: params.body,
+              labels
+            });
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          case "tasks.update": {
+            const number = Number(params.number);
+            const labels = Array.isArray(params.labels) ? params.labels : params.label ? [params.label] : void 0;
+            const res = await this.taskboard.updateTask({
+              number,
+              title: params.title,
+              body: params.body,
+              state: params.state,
+              labels
+            });
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          case "tasks.close": {
+            const number = Number(params.number);
+            const res = await this.taskboard.closeTask({
+              number,
+              reason: params.reason
+            });
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          case "scratchpad.read": {
+            const res = await this.taskboard.readScratchpad();
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          case "scratchpad.append": {
+            const res = await this.taskboard.appendToScratchpad({
+              idea: params.idea,
+              theme: params.theme
+            });
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          case "scratchpad.replace": {
+            const res = await this.taskboard.replaceScratchpad({
+              content: params.content
+            });
+            return {
+              result: {
+                action,
+                ...res
+              },
+              delegated: false
+            };
+          }
+          default:
+            return { result: { error: `Unsupported taskboard action: ${action}` }, delegated: false };
+        }
+      }
       case "list_task_board_tasks": {
         const status = args?.status;
-        const res = await this.taskboardReader.getTasks(status);
+        const res = await this.taskboard.getTasks(status);
         return {
           result: {
             status: res.enabled ? "ok" : "disabled",
@@ -6461,6 +7016,7 @@ export {
   SessionReader,
   TASKBOARD_TOOL_DECLARATION,
   TOOL_DECLARATIONS,
+  TaskboardManager,
   TaskboardReader,
   ToolExecutor,
   TranscriptLog,

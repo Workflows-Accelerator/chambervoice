@@ -162,7 +162,7 @@ export {
 export { buildStartSessionRequest, sanitizeBranchName } from '../shared/session-request.js';
 export { formatTranscriptForClipboard } from '../shared/transcript-export.js';
 export { TranscriptLog, TranscriptEntry, TranscriptFragment, TranscriptRole } from '../shared/transcript.js';
-export { TaskboardReader, isTaskboardInstalled, buildLiveSystemPrompt, TASKBOARD_TOOL_DECLARATION, getToolDeclarations } from './taskboard.js';
+export { TaskboardManager, TaskboardReader, isTaskboardInstalled, buildLiveSystemPrompt, TASKBOARD_TOOL_DECLARATION, getToolDeclarations } from './taskboard.js';
 export { TOOL_DECLARATIONS } from './tools.js';
 export { ConversationCompactor, CompactionOptions, CompactionResult } from './compaction.js';
 export * from './cost.js';
