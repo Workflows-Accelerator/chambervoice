@@ -193,6 +193,51 @@ function stopNamed(service, turnId, callId) {
 }
 
 describe('composed during its playback tail (B1)', () => {
+  for (const action of ['named Stop', 'tail expiry']) {
+    for (const phase of ['before B opens', 'B open but silent', 'B supplying audio']) {
+      test(`first-audio boundary: ${action}, ${phase}`, async () => {
+        const { service, state } = await bootComposed(true);
+        try {
+          await playOutTurn(service, state);
+          const a = assistantSeals(service).at(-1).event.turnId;
+          const final = (utteranceId, text, turnKind) => state.stt.options.onEvent({
+            type: 'transcript', final: true, timestamp: Date.now(), utteranceId, text, turnKind,
+          });
+          if (phase !== 'before B opens') {
+            final(2, 'Start B.', 'user');
+            // The model normally flushes and stops its synthesis session before
+            // Fish delivers the audio. Take our baseline after that flush.
+            assert.ok(await waitFor(() => state.tts.turns.length === 2 && state.tts.stops === 2));
+          }
+          const audible = phase === 'B supplying audio';
+          if (audible) {
+            state.tts.options.onEvent({ type: 'audio', pcmBase64: pcm(48_000),
+              sampleRate: OUTPUT_SAMPLE_RATE, generation: state.tts.generation });
+          }
+          const audio = service.server.events.map(entry => entry.event).filter(e => e.type === 'audio');
+          assert.equal(audio.filter(e => e.turnId === a).length, 1);
+          const bChunks = audio.filter(e => e.turnId !== a).length;
+          const stops = state.tts.stops;
+          assert.equal(state.stt.agentSpeaking.at(-1), true);
+          if (action === 'named Stop') {
+            const reply = await stopNamed(service, a, service.server.call.callId);
+            assert.equal(reply.status, 200);
+            assert.equal(reply.body.adapterNotified, false);
+          } else {
+            await sleep(1050); // A supplied one second of audio; B remains open.
+          }
+          const speaking = state.stt.agentSpeaking.at(-1);
+          assert.equal(state.tts.stops, stops, 'neither action stops synthesis');
+          const before = state.tts.turns.length;
+          final(3, 'Go on.', 'backchannel');
+          await tick(8);
+          assert.deepEqual({ bChunks, speaking, answers: state.tts.turns.length - before },
+            { bChunks: audible ? 1 : 0, speaking: audible, answers: audible ? 0 : 1 });
+        } finally { await service.server.stop(); }
+      });
+    }
+  }
+
   for (const stopA of [false, true]) {
     test(`confirmed composed tail: ${stopA ? 'Stop A admits next answer' : 'late A preserves successor'}`, async () => {
       const { service, state } = await bootComposed(true);

@@ -200,7 +200,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
   let agentSpeaking = false;
   /** The recognizer's own state; `sendAudio` depends on this, not on `state`. */
   let sttState: SttState = 'closed';
-  /** The turn whose audio outlives its `turnComplete`, so `interrupted` can name it. */
+  /** Owner of the recognizer's playback estimate, from first audio through the tail. */
   let speakingTurnId: string | null = null;
 
   const history: LlmMessage[] = [];
@@ -390,6 +390,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
   function noteAudio(candidate: AssistantTurn, pcmBase64: string): void {
     if (candidate.firstAudioAt === null) candidate.firstAudioAt = Date.now();
     candidate.audioBytes += Math.floor((pcmBase64.length * 3) / 4);
+    speakingTurnId = candidate.id;
     markAgentSpeaking(true);
   }
 
@@ -404,6 +405,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
    * would make it exact; until then it is the closest available truth.
    */
   function schedulePlayoutEnd(candidate: AssistantTurn): void {
+    if (speakingTurnId !== candidate.id) return; // A silent turn owns no playback.
     if (candidate.playoutTimer) {
       clearTimeout(candidate.playoutTimer);
       candidate.playoutTimer = null;
@@ -422,9 +424,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     const timer = setTimeout(() => {
       if (candidate.playoutTimer !== timer) return;
       candidate.playoutTimer = null;
-      // A newer turn owns the channel now; it clears speaking when its own
-      // audio has played.
-      if ((turn !== null && turn !== candidate) || speakingTurnId !== candidate.id) return;
+      if (speakingTurnId !== candidate.id) return;
       markAgentSpeaking(false);
     }, remaining);
     timer.unref?.();
@@ -1285,9 +1285,6 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     sealHistory(candidate);
     candidate.awaitingTool = false;
     rememberAnswered(candidate.utteranceId);
-    // The turn is over, but its audio may still be playing: keep the id so a
-    // barge-in during the tail names the bubble it interrupts instead of null.
-    speakingTurnId = candidate.id;
     // `agent_speaking` clears when the queued audio has played, not now.
     schedulePlayoutEnd(candidate);
     emit('turnComplete', { role: 'assistant', turnId: candidate.id });
@@ -1656,7 +1653,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     },
 
     noteStoppedPlayback(turnId: string): void {
-      if (turn === null && speakingTurnId === turnId) markAgentSpeaking(false);
+      if (turn?.id !== turnId && speakingTurnId === turnId) markAgentSpeaking(false);
     },
 
     ownsTurn(turnId: string): boolean {

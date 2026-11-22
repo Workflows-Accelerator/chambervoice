@@ -5055,9 +5055,11 @@ function createComposedProvider(config, deps = {}) {
   function noteAudio(candidate, pcmBase64) {
     if (candidate.firstAudioAt === null) candidate.firstAudioAt = Date.now();
     candidate.audioBytes += Math.floor(pcmBase64.length * 3 / 4);
+    speakingTurnId = candidate.id;
     markAgentSpeaking(true);
   }
   function schedulePlayoutEnd(candidate) {
+    if (speakingTurnId !== candidate.id) return;
     if (candidate.playoutTimer) {
       clearTimeout(candidate.playoutTimer);
       candidate.playoutTimer = null;
@@ -5076,7 +5078,7 @@ function createComposedProvider(config, deps = {}) {
     const timer = setTimeout(() => {
       if (candidate.playoutTimer !== timer) return;
       candidate.playoutTimer = null;
-      if (turn !== null && turn !== candidate || speakingTurnId !== candidate.id) return;
+      if (speakingTurnId !== candidate.id) return;
       markAgentSpeaking(false);
     }, remaining);
     timer.unref?.();
@@ -5692,7 +5694,6 @@ ${text}` : text;
     sealHistory(candidate);
     candidate.awaitingTool = false;
     rememberAnswered(candidate.utteranceId);
-    speakingTurnId = candidate.id;
     schedulePlayoutEnd(candidate);
     emit("turnComplete", { role: "assistant", turnId: candidate.id });
     emitUsage();
@@ -5962,7 +5963,7 @@ ${text}` : text;
       interruptTurn(false);
     },
     noteStoppedPlayback(turnId) {
-      if (turn === null && speakingTurnId === turnId) markAgentSpeaking(false);
+      if (turn?.id !== turnId && speakingTurnId === turnId) markAgentSpeaking(false);
     },
     ownsTurn(turnId) {
       const owner = turn?.id ?? speakingTurnId;
