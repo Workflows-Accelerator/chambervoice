@@ -427,8 +427,8 @@ export class CallSession {
   private lastStop: { callId: string | null; seen: ReadonlySet<string> } | null = null;
 
   private disposed = false;
-  // Each named press owns its own retry. Clearing the map invalidates even an
-  // in-flight continuation; an old call cannot consume a replacement's work.
+  // At most one outstanding Stop per call, including a held connect or POST.
+  // Further presses still cut locally; they never append work or retarget it.
   private stops = new Map<StopIntent, ReturnType<typeof setTimeout> | null>();
 
   private usage: CallUsage | null = null;
@@ -1829,6 +1829,10 @@ export class CallSession {
       if (role === 'assistant' && turnId) openAssistant.add(turnId);
     }
 
+    const unidentified = this.player.holdsUnidentifiedAudio;
+    // Snapshot first, then silence every held byte, even for a repeat press.
+    // Never infer an unidentified source's owner from an open transcript.
+    this.player.stopAndDiscard();
     // A Stop is an instruction about the state the user saw when pressing it.
     // A second press before any reply has appeared or become audible must not
     // re-aim at a newer reply the panel does not hold: the service would cancel
@@ -1850,6 +1854,7 @@ export class CallSession {
       // Same observation as the last Stop: it already cut what it could see and
       // named it to the service. Deriving a target again here would pick a reply
       // that Stop never named.
+      if (unidentified) this.reportLocalStop();
       return;
     }
     this.lastStop = { callId, seen: known };
@@ -1861,9 +1866,8 @@ export class CallSession {
     // and a blind provider cancel could silence one the Stop did not choose.
     if (held.size > 0) {
       for (const turnId of held) this.stoppedTurns.add(turnId);
-      this.player.stopTurns(held);
       for (const turnId of held) this.closeTurn(turnId, 'assistant');
-      if (held.size === 1) {
+      if (held.size === 1 && !unidentified) {
         const [target] = held;
         this.requestStop(callId, target);
       } else {
@@ -1876,7 +1880,7 @@ export class CallSession {
     // panel has; name it and let the service validate ownership. Several such
     // replies are genuinely ambiguous: close and fence each locally, but send
     // no untargeted cancel.
-    if (openAssistant.size > 0) {
+    if (!unidentified && openAssistant.size > 0) {
       for (const turnId of openAssistant) {
         this.stoppedTurns.add(turnId);
         this.closeTurn(turnId, 'assistant');
@@ -1890,9 +1894,7 @@ export class CallSession {
       return;
     }
 
-    // Silence any id-less local sources and queued chunks, but never raise a
-    // blind floor: an undelivered first word could already belong to B.
-    this.player.stopAndDiscard();
+    // Never raise a blind floor: an undelivered first word could belong to B.
     this.reportLocalStop();
   }
 
@@ -1901,7 +1903,7 @@ export class CallSession {
   }
 
   private requestStop(callId: string | null, turnId: string): void {
-    if (!callId) {
+    if (!callId || this.stops.size !== 0) {
       this.reportLocalStop();
       return;
     }
@@ -1914,7 +1916,7 @@ export class CallSession {
     return this.stops.has(press) && this.connected && !this.closing && !this.stopped && this.call?.callId === press.callId;
   }
 
-  private async echoInterrupt(press: StopIntent): Promise<void> {
+  private async echoInterrupt(press: StopIntent, attempt = 1): Promise<void> {
     if (!this.ownsStop(press)) return;
     try {
       const reply = await this.api.control({ v: 2, action: 'interrupt', payload: { reason: 'operator', ...press } });
@@ -1939,8 +1941,13 @@ export class CallSession {
         return;
       }
     }
+    if (attempt >= 3) {
+      this.stops.delete(press);
+      this.reportLocalStop();
+      return;
+    }
     const delay = this.deps.interruptRetryMs ?? INTERRUPT_RETRY_MS;
-    this.stops.set(press, setTimeout(() => void this.echoInterrupt(press), delay));
+    this.stops.set(press, setTimeout(() => void this.echoInterrupt(press, attempt + 1), delay));
   }
 
   private clearInterruptRetry(): void {

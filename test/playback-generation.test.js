@@ -175,7 +175,7 @@ function scriptedApi({ call = callState(), interruptGeneration = () => 2 } = {})
         scopeConfirmation: 'scope-confirmation.v1',
         toolSettlement: 'tool-settlement.v1',
         positionRepair: 'position-repair.v2',
-        safeSpeechStop: 'safe-speech-stop.v2',
+        safeSpeechStop: 'safe-speech-stop.v3',
       };
     },
     async control(request) {
@@ -2310,6 +2310,142 @@ describe('operator Stop retry isolation', () => {
     }
   }
 
+  for (const stop of [false, true]) {
+    test(`finished reply, real Gemini with ${stop ? 'delayed Stop' : 'no Stop control'}`, async () => {
+      const { WebSocketServer } = await import('ws');
+      const { once } = await import('node:events');
+      const { loadSource } = await import('./helpers/load.js');
+      const { createProvider } = await loadSource('service/providers/registry.ts');
+      const socketServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(socketServer, 'listening');
+      const oldHost = process.env.CHAMBERVOICE_GEMINI_API_HOST;
+      process.env.CHAMBERVOICE_GEMINI_API_HOST = `127.0.0.1:${socketServer.address().port}`;
+      let socket, release, calls = 0;
+      const frames = [], posts = [];
+      socketServer.on('connection', peer => {
+        socket = peer;
+        peer.on('message', data => frames.push(JSON.parse(data)));
+        peer.send(JSON.stringify({ setupComplete: {} }));
+      });
+      const service = await bootService({ createProvider(...args) {
+        const adapter = createProvider(...args);
+        const interrupt = adapter.interrupt.bind(adapter);
+        adapter.interrupt = reason => { calls++; interrupt(reason); };
+        return adapter;
+      } });
+      const wire = service.transport();
+      const api = new PanelApi(async request => {
+        const body = request.path === '/control' && JSON.parse(request.body);
+        if (body.action === 'interrupt') {
+          posts.push(body.payload);
+          if (posts.length === 1) throw Error('request lost');
+          await new Promise(resolve => { release = resolve; });
+        }
+        return wire(request);
+      });
+      const panel = makeSession(api, null);
+      const send = serverContent => socket.send(JSON.stringify({ serverContent }));
+      const audio = n => send({ modelTurn: { parts: [{ inlineData: { data: pcm(n), mimeType: 'audio/pcm;rate=24000' } }] } });
+      const users = () => service.server.events.map(e => e.event).filter(e => e.type === 'transcript' && e.role === 'user');
+      const prompts = () => frames.filter(f => f.clientContent?.turns?.some(t => t.parts.some(p => p.text === 'next question')));
+      try {
+        await panel.session.start(null);
+        await panel.session.connect();
+        audio(64);
+        assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
+        assert.ok((await api.control({ v: 2, action: 'text', payload: { text: 'next question' } })).ok);
+        assert.equal(prompts().length, 0);
+        if (stop) {
+          panel.session.bargeIn('operator');
+          assert.ok(await waitFor(() => release));
+          assert.ok(panel.playback.state.sources[0].stopped);
+        }
+        send({ turnComplete: true });
+        send({ inputTranscription: { text: 'first' } });
+        assert.ok(await waitFor(() => users().some(e => !e.final)));
+        if (stop) {
+          release();
+          assert.ok(await waitFor(() => service.requests.some(r => r.body?.action === 'interrupt' && r.status === 200)));
+          assert.deepEqual(posts[1], posts[0]);
+        }
+        send({ inputTranscription: { text: 'last' } });
+        panel.capture.frame(new Float32Array(9_600).fill(0.01));
+        assert.ok(await waitFor(() => frames.some(f => f.realtimeInput?.audio)));
+        assert.ok(await waitFor(() => users().filter(e => !e.final).length === 2));
+        await waitFor(() => prompts().length > 0, 800);
+        assert.deepEqual({ prompts: prompts().length, userTurns: new Set(users().map(e => e.turnId)).size,
+          prematureFinals: users().filter(e => e.final).length, interrupts: calls },
+          { prompts: 1, userTurns: 1, prematureFinals: 0, interrupts: 0 });
+        if (stop) {
+          assert.equal(service.requests.find(r => r.body?.action === 'interrupt').responseBody.adapterNotified, false);
+          assert.ok(panel.view.notices.some(n => /provider may still be speaking/i.test(n.text)));
+        }
+        audio(120); audio(88);
+        assert.ok(await waitFor(() => panel.playback.state.sources.length === 3));
+        assert.deepEqual(panel.playback.state.buffers.slice(-2).map(b => b.length), [120, 88]);
+        assert.deepEqual(panel.playback.state.sources.slice(-2).map(s => s.stopped), [false, false]);
+        assert.equal(frames.filter(f => f.realtimeInput?.audio).length, 1);
+        assert.equal(prompts().length, 1);
+      } finally {
+        release?.(); panel.session.dispose(); await service.server.stop();
+        if (oldHost === undefined) delete process.env.CHAMBERVOICE_GEMINI_API_HOST;
+        else process.env.CHAMBERVOICE_GEMINI_API_HOST = oldHost;
+        for (const peer of socketServer.clients) peer.terminate();
+        await new Promise(resolve => socketServer.close(resolve));
+      }
+    });
+  }
+
+  test('finished reply review: four presses during 503 share one bounded retry budget', async () => {
+    const provider = fakeProvider(), service = await bootService({ provider }), wire = service.transport();
+    const posts = [];
+    const panel = makeSession(new PanelApi(async request => {
+      const b = request.path === '/control' && JSON.parse(request.body);
+      if (b.action !== 'interrupt') return wire(request);
+      posts.push(b.payload.turnId);
+      return { status: 503, body: JSON.stringify({ ok: false, code: 'SERVICE_UNAVAILABLE', message: 'temporary', retryable: true }) };
+    }), null, { interruptRetryMs: 50 });
+    try {
+      await panel.session.start(null); await panel.session.connect();
+      for (const [i, turnId] of ['A','B','C','D'].entries()) {
+        provider.emit('audio', { turnId, pcmBase64: pcm(64), sampleRate: 24_000 });
+        assert.ok(await waitFor(() => panel.playback.state.sources.length === i + 1));
+        panel.session.bargeIn('operator');
+        assert.ok(panel.playback.state.sources[i].stopped);
+        assert.equal(panel.session.stops.size, 1);
+      }
+      await new Promise(resolve => setTimeout(resolve, 220));
+      assert.deepEqual(posts, ['A','A','A']);
+      assert.equal(panel.session.stops.size, 0);
+      assert.equal(provider.interrupts.length, 0);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      assert.equal(posts.length, 3, 'no further work without a new press');
+      assert.ok(panel.view.notices.some(n => /provider may still be speaking/i.test(n.text)));
+    } finally { panel.session.dispose(); await service.server.stop(); }
+  });
+
+  test('finished reply review: repeated press silences an unidentified scheduled source without guessing', async () => {
+    const provider = fakeProvider(), service = await bootService({ provider });
+    const panel = makeSession(new PanelApi(service.transport()), null);
+    try {
+      await panel.session.start(null); await panel.session.connect();
+      panel.session.bargeIn('operator');
+      provider.emit('audio', { turnId: '', pcmBase64: pcm(64), sampleRate: 24_000 });
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
+      panel.session.bargeIn('operator');
+      assert.ok(panel.playback.state.sources[0].stopped);
+      // Even an open transcript cannot identify an unnamed sounding source.
+      provider.emit('transcript', { role: 'assistant', text: 'next', final: false, turnId: 'B' });
+      provider.emit('audio', { turnId: '', pcmBase64: pcm(88), sampleRate: 24_000 });
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 2));
+      panel.session.bargeIn('operator');
+      assert.ok(panel.playback.state.sources[1].stopped);
+      await tick(4);
+      assert.deepEqual(provider.interrupts, []);
+      assert.equal(service.requests.filter(r => r.body?.action === 'interrupt').length, 0);
+    } finally { panel.session.dispose(); await service.server.stop(); }
+  });
+
   test('lost acknowledgement while A still owns the adapter never dispatches twice', async () => {
     const provider = fakeProvider();
     const service = await bootService({ provider });
@@ -2334,14 +2470,14 @@ describe('operator Stop retry isolation', () => {
     } finally { panel.session.dispose(); await service.server.stop(); }
   });
 
-  test('v1 and v2 Stop peers refuse each other before microphone or dial', async () => {
+  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
     const provider = fakeProvider();
     const service = await bootService({ provider });
     const wire = service.transport();
     const panel = makeSession(new PanelApi(async request => {
       const reply = await wire(request);
       if (request.path !== '/health') return reply;
-      return { ...reply, body: JSON.stringify({ ...JSON.parse(reply.body), safeSpeechStop: 'safe-speech-stop.v1' }) };
+      return { ...reply, body: JSON.stringify({ ...JSON.parse(reply.body), safeSpeechStop: older }) };
     }), null);
     try {
       await panel.session.start(null);
@@ -2351,7 +2487,7 @@ describe('operator Stop retry isolation', () => {
       assert.equal(service.requests.some(r => ['attach-confirmed', 'connect-confirmed'].includes(r.body?.action)), false);
       const payload = { panelId: 'old-window', directory: null, scope: { mode: 'session', directory: null, sessionId: null },
         scopeConfirmation: 'scope-confirmation.v1', toolSettlement: 'tool-settlement.v1',
-        positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v1' };
+        positionRepair: 'position-repair.v2', safeSpeechStop: older };
       for (const action of ['attach-confirmed', 'connect-confirmed']) {
         const reply = await service.request({ method: 'POST', path: '/control', body: { v: 2, action, payload } });
         assert.equal(reply.status, 400);

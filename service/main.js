@@ -360,7 +360,7 @@ var PROVIDER_LABELS = {
 var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
 var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
 var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v2";
+var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v3";
 function defaultSessionScope(directory = null) {
   return { mode: "session", sessionId: null, directory };
 }
@@ -1178,7 +1178,7 @@ var GeminiLiveProvider = class {
   }
   /** Interrupting for `turnId` cannot cancel a different reply. */
   ownsTurn(turnId) {
-    return this.modelTurnId === null || this.modelTurnId === turnId;
+    return this.isModelResponding && this.modelTurnId === turnId;
   }
   getState() {
     return this.state;
@@ -2299,7 +2299,7 @@ var OpenAIRealtimeProvider = class {
   }
   /** Interrupting for `turnId` cannot cancel a different reply. */
   ownsTurn(turnId) {
-    return this.current === null || this.current.id === turnId;
+    return this.current?.id === turnId;
   }
   /**
    * R2 §6.3. The panel reports how much audio it actually played; until it
@@ -5969,7 +5969,7 @@ ${text}` : text;
     },
     ownsTurn(turnId) {
       const owner = turn?.id ?? speakingTurnId;
-      return owner === null || owner === turnId;
+      return owner === turnId;
     },
     getState() {
       return state;
@@ -8369,7 +8369,7 @@ var ChamberVoiceServiceServer = class {
         });
         return;
       }
-      const owns = typeof ctx.provider.ownsTurn === "function" ? ctx.provider.ownsTurn(requestedTurnId) : ctx.activeAssistantTurnId === requestedTurnId || receipts === null && ctx.activeAssistantTurnId === null;
+      const owns = receipts !== null ? ctx.activeAssistantTurnId === requestedTurnId && ctx.provider.ownsTurn?.(requestedTurnId) === true : ctx.provider.ownsTurn?.(requestedTurnId) ?? (ctx.activeAssistantTurnId === null || ctx.activeAssistantTurnId === requestedTurnId);
       receipts?.set(requestedTurnId, false);
       if (owns) {
         ctx.provider.interrupt(reason);

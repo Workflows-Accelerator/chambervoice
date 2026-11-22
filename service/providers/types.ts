@@ -182,12 +182,9 @@ export interface CallProvider {
   /** Barge-in or operator stop: drop playback, cancel the in-flight turn. */
   interrupt(reason: 'user-speech' | 'operator'): void;
   /**
-   * Whether interrupting for this reply is safe: true when the adapter is
-   * generating it, and also when it is generating nothing (an interrupt then
-   * cancels no reply at all). False only when a *different* reply is in flight,
-   * because cancelling that one would silence speech this Stop never named.
-   * Optional: an adapter that cannot answer is treated the same way, by the
-   * service's own record of the active reply.
+   * Positive ownership of the identified reply (including an owned playback
+   * tail), never an idle adapter. Confirmed Stop additionally requires the
+   * service to still have the same unfinished reply; unknown is local-only.
    */
   ownsTurn?(turnId: string): boolean;
   /**

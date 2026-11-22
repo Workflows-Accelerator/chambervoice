@@ -2994,7 +2994,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
   var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
   var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v2";
+  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v3";
   var SCOPE_MODES = ["session", "project", "workspace"];
   function defaultSessionScope(directory = null) {
     return { mode: "session", sessionId: null, directory };
@@ -3507,6 +3507,10 @@ ${GUEST_UI_LOOK_CSS}`;
       }
       for (const turnId of this.sourceTurns.values()) turns.add(turnId);
       return turns;
+    }
+    /** An unidentified held chunk makes an upstream Stop ambiguous. */
+    get holdsUnidentifiedAudio() {
+      return this.activeSources.some((source) => !this.sourceTurns.has(source)) || this.queue.some((item) => !item.turnId);
     }
     /** Schedule whatever fits inside the lookahead horizon. */
     pump(resume = false) {
@@ -4596,8 +4600,8 @@ ${GUEST_UI_LOOK_CSS}`;
      */
     lastStop = null;
     disposed = false;
-    // Each named press owns its own retry. Clearing the map invalidates even an
-    // in-flight continuation; an old call cannot consume a replacement's work.
+    // At most one outstanding Stop per call, including a held connect or POST.
+    // Further presses still cut locally; they never append work or retarget it.
     stops = /* @__PURE__ */ new Map();
     usage = null;
     usageAt = 0;
@@ -5593,20 +5597,22 @@ ${GUEST_UI_LOOK_CSS}`;
       for (const [turnId, role] of this.openTurns) {
         if (role === "assistant" && turnId) openAssistant.add(turnId);
       }
+      const unidentified = this.player.holdsUnidentifiedAudio;
+      this.player.stopAndDiscard();
       const known = new Set(this.seenAssistantTurns);
       for (const turnId of held) known.add(turnId);
       for (const turnId of openAssistant) known.add(turnId);
       const callId = this.call?.callId ?? null;
       const priorStop = this.lastStop;
       if (priorStop !== null && priorStop.callId === callId && held.size === 0 && [...known].every((turnId) => priorStop.seen.has(turnId))) {
+        if (unidentified) this.reportLocalStop();
         return;
       }
       this.lastStop = { callId, seen: known };
       if (held.size > 0) {
         for (const turnId of held) this.stoppedTurns.add(turnId);
-        this.player.stopTurns(held);
         for (const turnId of held) this.closeTurn(turnId, "assistant");
-        if (held.size === 1) {
+        if (held.size === 1 && !unidentified) {
           const [target] = held;
           this.requestStop(callId, target);
         } else {
@@ -5614,7 +5620,7 @@ ${GUEST_UI_LOOK_CSS}`;
         }
         return;
       }
-      if (openAssistant.size > 0) {
+      if (!unidentified && openAssistant.size > 0) {
         for (const turnId of openAssistant) {
           this.stoppedTurns.add(turnId);
           this.closeTurn(turnId, "assistant");
@@ -5627,14 +5633,13 @@ ${GUEST_UI_LOOK_CSS}`;
         }
         return;
       }
-      this.player.stopAndDiscard();
       this.reportLocalStop();
     }
     reportLocalStop() {
       this.notify("Playback stopped here. The provider may still be speaking.", "info");
     }
     requestStop(callId, turnId) {
-      if (!callId) {
+      if (!callId || this.stops.size !== 0) {
         this.reportLocalStop();
         return;
       }
@@ -5645,7 +5650,7 @@ ${GUEST_UI_LOOK_CSS}`;
     ownsStop(press) {
       return this.stops.has(press) && this.connected && !this.closing && !this.stopped && this.call?.callId === press.callId;
     }
-    async echoInterrupt(press) {
+    async echoInterrupt(press, attempt = 1) {
       if (!this.ownsStop(press)) return;
       try {
         const reply = await this.api.control({ v: 2, action: "interrupt", payload: { reason: "operator", ...press } });
@@ -5670,8 +5675,13 @@ ${GUEST_UI_LOOK_CSS}`;
           return;
         }
       }
+      if (attempt >= 3) {
+        this.stops.delete(press);
+        this.reportLocalStop();
+        return;
+      }
       const delay = this.deps.interruptRetryMs ?? INTERRUPT_RETRY_MS;
-      this.stops.set(press, setTimeout(() => void this.echoInterrupt(press), delay));
+      this.stops.set(press, setTimeout(() => void this.echoInterrupt(press, attempt + 1), delay));
     }
     clearInterruptRetry() {
       for (const timer of this.stops.values()) if (timer !== null) clearTimeout(timer);

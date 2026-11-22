@@ -357,6 +357,7 @@ export async function bootHistoricalService(commit = 'f03cfa3', options = {}) {
 /** The fake adapter: the whole `CallEvents` surface, scripted by the test. */
 export function fakeProvider({ id = 'gemini-live', capabilities = CAPABILITIES, usage = null } = {}) {
   const listeners = new Map();
+  let activeTurn = null;
   const provider = {
     id,
     capabilities,
@@ -393,6 +394,7 @@ export function fakeProvider({ id = 'gemini-live', capabilities = CAPABILITIES, 
     // one Stop one bump), so the fake does too. The real-adapter proof lives in
     // `test/interrupt-echo.test.js`; a fake that emitted would be testing a
     // shape no adapter produces.
+    ownsTurn: turnId => activeTurn === turnId,
     interrupt: (reason) => provider.interrupts.push(reason),
     getState: () => provider.state,
     getUsage: () => provider.usage,
@@ -402,6 +404,9 @@ export function fakeProvider({ id = 'gemini-live', capabilities = CAPABILITIES, 
       return () => {};
     },
     emit: (event, payload) => {
+      if (event === 'audio') activeTurn = payload.turnId;
+      if (event === 'transcript' && payload.role === 'assistant') activeTurn = payload.final && !payload.text ? null : payload.turnId;
+      if ((event === 'turnComplete' && payload.role === 'assistant') || event === 'interrupted') activeTurn = null;
       for (const fn of listeners.get(event) ?? []) fn(payload);
     },
   };

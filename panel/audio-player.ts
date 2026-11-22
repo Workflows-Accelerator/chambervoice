@@ -177,6 +177,11 @@ export class AudioPlayer {
     return turns;
   }
 
+  /** An unidentified held chunk makes an upstream Stop ambiguous. */
+  get holdsUnidentifiedAudio(): boolean {
+    return this.activeSources.some(source => !this.sourceTurns.has(source)) || this.queue.some(item => !item.turnId);
+  }
+
   /** Schedule whatever fits inside the lookahead horizon. */
   private pump(resume = false): void {
     if (this.queue.length === 0) return;

@@ -716,7 +716,7 @@ export class OpenAIRealtimeProvider implements CallProvider {
 
   /** Interrupting for `turnId` cannot cancel a different reply. */
   ownsTurn(turnId: string): boolean {
-    return this.current === null || this.current.id === turnId;
+    return this.current?.id === turnId;
   }
 
   /**

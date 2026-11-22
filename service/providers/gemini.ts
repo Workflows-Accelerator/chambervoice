@@ -785,7 +785,7 @@ class GeminiLiveProvider implements CallProvider {
 
   /** Interrupting for `turnId` cannot cancel a different reply. */
   ownsTurn(turnId: string): boolean {
-    return this.modelTurnId === null || this.modelTurnId === turnId;
+    return this.isModelResponding && this.modelTurnId === turnId;
   }
 
   getState(): 'closed' | 'connecting' | 'ready' | 'degraded' {

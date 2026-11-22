@@ -2291,10 +2291,8 @@ export class ChamberVoiceServiceServer {
     // A named Stop says exactly which reply the panel cut. The provider may
     // already have moved on: the panel holds A, the adapter is generating B,
     // and a blind `interrupt()` would cancel B — speech this Stop never named.
-    // Ask the adapter to stop only when that cannot cancel a different reply:
-    // it is generating the named one, or generating nothing. When a newer reply
-    // is in flight, skip the cancel. The panel already stopped A locally, and
-    // the interrupted record below fences A's late tail by id.
+    // A confirmed Stop requires both an unfinished service turn and positive
+    // adapter ownership now. An idle adapter may still have queued user input.
     if (requestedTurnId !== null) {
       if (receipts?.has(requestedTurnId)) {
         this.sendJson(res, 200, {
@@ -2303,10 +2301,9 @@ export class ChamberVoiceServiceServer {
         });
         return;
       }
-      const owns =
-        typeof ctx.provider.ownsTurn === 'function'
-          ? ctx.provider.ownsTurn(requestedTurnId)
-          : ctx.activeAssistantTurnId === requestedTurnId || (receipts === null && ctx.activeAssistantTurnId === null);
+      const owns = receipts !== null
+        ? ctx.activeAssistantTurnId === requestedTurnId && ctx.provider.ownsTurn?.(requestedTurnId) === true
+        : (ctx.provider.ownsTurn?.(requestedTurnId) ?? (ctx.activeAssistantTurnId === null || ctx.activeAssistantTurnId === requestedTurnId));
       // Reserve before dispatch: an adapter can throw after sending. Never
       // dispatch again merely because completion could not be confirmed.
       receipts?.set(requestedTurnId, false);

@@ -1662,7 +1662,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
       // null turn alone is not proof that interrupting is harmless: it would
       // silence the tail of a reply the Stop never named.
       const owner = turn?.id ?? speakingTurnId;
-      return owner === null || owner === turnId;
+      return owner === turnId;
     },
 
     getState(): 'closed' | 'connecting' | 'ready' | 'degraded' {
