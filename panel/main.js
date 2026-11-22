@@ -2994,7 +2994,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
   var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
   var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v3";
+  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v4";
   var SCOPE_MODES = ["session", "project", "workspace"];
   function defaultSessionScope(directory = null) {
     return { mode: "session", sessionId: null, directory };

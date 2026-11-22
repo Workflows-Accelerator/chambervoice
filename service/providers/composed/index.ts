@@ -424,7 +424,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
       candidate.playoutTimer = null;
       // A newer turn owns the channel now; it clears speaking when its own
       // audio has played.
-      if (turn !== null && turn !== candidate) return;
+      if ((turn !== null && turn !== candidate) || speakingTurnId !== candidate.id) return;
       markAgentSpeaking(false);
     }, remaining);
     timer.unref?.();
@@ -1653,6 +1653,10 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     interrupt(_reason: 'user-speech' | 'operator'): void {
       // A control-initiated stop: the service owns the `interrupted` echo.
       interruptTurn(false);
+    },
+
+    noteStoppedPlayback(turnId: string): void {
+      if (turn === null && speakingTurnId === turnId) markAgentSpeaking(false);
     },
 
     ownsTurn(turnId: string): boolean {

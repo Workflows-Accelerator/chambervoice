@@ -2307,10 +2307,9 @@ export class ChamberVoiceServiceServer {
       // Reserve before dispatch: an adapter can throw after sending. Never
       // dispatch again merely because completion could not be confirmed.
       receipts?.set(requestedTurnId, false);
-      if (owns) {
-        ctx.provider.interrupt(reason);
-        receipts?.set(requestedTurnId, true);
-      }
+      const adapterNotified = owns && ctx.provider.interrupt(reason) !== false;
+      if (adapterNotified) receipts?.set(requestedTurnId, true);
+      if (!owns && receipts) ctx.provider.noteStoppedPlayback?.(requestedTurnId);
       // A named Stop does not raise the floor: the id fences the reply it cut,
       // and a newer reply the panel has not received must still play. Adopt a
       // panel floor that is ahead (an earlier echo was lost) so the panel is
@@ -2330,7 +2329,7 @@ export class ChamberVoiceServiceServer {
         v: 2,
         action: 'interrupt',
         generation: ctx.call.generation,
-        adapterNotified: owns,
+        adapterNotified,
       };
       this.sendJson(res, 200, response);
       return;

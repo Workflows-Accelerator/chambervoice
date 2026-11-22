@@ -92,7 +92,8 @@ function fakeEngines(state) {
   };
 }
 
-async function bootComposed() {
+async function bootComposed(confirmed = false) {
+  const proof = confirmed ? { positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v4' } : {};
   const state = { stt: null, llm: null, tts: null };
   const engines = fakeEngines(state);
   // The panel has no route to `composed` (it needs two vendor secrets and a
@@ -119,13 +120,13 @@ async function bootComposed() {
     path: '/control',
     body: {
       v: 2,
-      action: 'attach',
+      action: confirmed ? 'attach-confirmed' : 'attach',
       payload: {
         panelId: 'panel-a',
         appVersion: '2.0.0',
         directory: null,
         scope: { mode: 'session', sessionId: null, directory: null },
-        scopeConfirmation: 'scope-confirmation.v1', toolSettlement: 'tool-settlement.v1',
+        scopeConfirmation: 'scope-confirmation.v1', toolSettlement: 'tool-settlement.v1', ...proof,
       },
     },
   });
@@ -136,8 +137,8 @@ async function bootComposed() {
     // the one boundary that covers it, not a project-less wildcard.
     body: {
       v: 2,
-      action: 'connect',
-      payload: { scope: { mode: 'workspace', sessionId: null, directory: null }, scopeConfirmation: 'scope-confirmation.v1', toolSettlement: 'tool-settlement.v1' },
+      action: confirmed ? 'connect-confirmed' : 'connect',
+      payload: { scope: { mode: 'workspace', sessionId: null, directory: null }, scopeConfirmation: 'scope-confirmation.v1', toolSettlement: 'tool-settlement.v1', ...proof },
     },
   });
   assert.equal(connected.status, 200, `the composed adapter connected: ${connected.text}`);
@@ -153,14 +154,15 @@ async function waitFor(predicate, turns = 100) {
 }
 
 /** Drive one answer to the end of its turn, leaving its audio still playing. */
-async function playOutTurn(service, state) {
-  state.stt.options.onEvent({ type: 'transcript', text: 'What is next?', final: true, timestamp: Date.now(), utteranceId: 1 });
+async function playOutTurn(service, state, utteranceId = 1, samples = TAIL_BYTES / 2) {
+  state.llm.finished = false;
+  state.stt.options.onEvent({ type: 'transcript', text: 'What is next?', final: true, timestamp: Date.now(), utteranceId });
   assert.ok(await waitFor(() => state.llm.finished), 'the fake model answered');
   await tick(6);
 
   state.tts.options.onEvent({
     type: 'audio',
-    pcmBase64: pcm(TAIL_BYTES / 2),
+    pcmBase64: pcm(samples),
     sampleRate: OUTPUT_SAMPLE_RATE,
     generation: state.tts.generation,
   });
@@ -182,15 +184,53 @@ function stop(service) {
   });
 }
 
-function stopNamed(service, turnId) {
+function stopNamed(service, turnId, callId) {
   return service.request({
     method: 'POST',
     path: '/control',
-    body: { v: 2, action: 'interrupt', payload: { reason: 'operator', turnId } },
+    body: { v: 2, action: 'interrupt', payload: { reason: 'operator', turnId, callId } },
   });
 }
 
 describe('composed during its playback tail (B1)', () => {
+  for (const stopA of [false, true]) {
+    test(`confirmed composed tail: ${stopA ? 'Stop A admits next answer' : 'late A preserves successor'}`, async () => {
+      const { service, state } = await bootComposed(true);
+      try {
+        await playOutTurn(service, state);
+        const a = assistantSeals(service).at(-1).event.turnId;
+        const callId = service.server.call.callId;
+        const stops = state.tts.stops;
+        assert.equal(state.stt.agentSpeaking.at(-1), true);
+        if (stopA) {
+          const turns = state.tts.turns.length;
+          const ack = await stopNamed(service, a, callId);
+          assert.equal(ack.status, 200);
+          assert.equal(ack.body.adapterNotified, false, 'no upstream cancel');
+          assert.equal(state.tts.stops, stops, 'the tail receipt did not stop synthesis');
+          state.stt.options.onEvent({ type: 'transcript', text: 'go on', final: true, timestamp: Date.now(),
+            utteranceId: 2, turnKind: 'backchannel' });
+          await tick(8);
+          assert.deepEqual({ speaking: state.stt.agentSpeaking.at(-1), answers: state.tts.turns.length - turns },
+            { speaking: false, answers: 1 });
+          state.tts.options.onEvent({ type: 'audio', pcmBase64: pcm(48_000), sampleRate: OUTPUT_SAMPLE_RATE, generation: state.tts.generation });
+          state.tts.options.onEvent({ type: 'finish', generation: state.tts.generation });
+        } else {
+          await playOutTurn(service, state, 2, 48_000);
+        }
+        assert.notEqual(assistantSeals(service).at(-1).event.turnId, a);
+        const successorStops = state.tts.stops;
+        const flags = [...state.stt.agentSpeaking];
+        assert.equal(flags.at(-1), true);
+        assert.equal((await stopNamed(service, a, callId)).body.adapterNotified, false);
+        // A's original one-second timer expires during B's two-second tail.
+        await sleep(1050);
+        assert.deepEqual(state.stt.agentSpeaking, flags, 'neither late delivery nor the retired timer clears B');
+        assert.equal(state.tts.stops, successorStops, 'the delayed Stop did not stop successor synthesis');
+      } finally { await service.server.stop(); }
+    });
+  }
+
   test('the flag is already false while the finished turn audio still plays', async () => {
     const { service, state } = await bootComposed();
     announcements.clear();

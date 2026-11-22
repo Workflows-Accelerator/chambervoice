@@ -755,32 +755,14 @@ class GeminiLiveProvider implements CallProvider {
     return this.sendFrame(frame);
   }
 
-  interrupt(reason: 'user-speech' | 'operator'): void {
-    // A closed adapter has nothing to interrupt (and a fresh one must stay
-    // silent); a degraded one does, because buffered audio may still be playing
-    // in the panel and the operator stop has to reach it.
-    if (this.state === 'closed') return;
-
-    // §13.2 G6: Gemini Live has no client interrupt frame and the model keeps
-    // generating after an operator Stop. Sealing the model turn here — an empty
-    // final assistant transcript, the way `endOpenTurns()` does — told the
-    // service nobody was talking while audio was still arriving, and the
-    // announcer wrote a line into the live turn 182-209 ms after the Stop. So
-    // only the user's turn is closed: the next utterance gets a fresh bubble,
-    // the model keeps its id, and its real `turnComplete` seals it.
-    this.sealUserTurn();
-    this.clearPromptFlushTimer();
-    // `isModelResponding` is deliberately left alone: while it is true a
-    // proactive line is queued instead of being written over the model's
-    // sentence (`sendText`), which is the queue this provider had before M1.
-    this.deps.log?.('gemini interrupt', { reason, turnId: this.modelTurnId });
-
-    // Nothing goes on the wire, deliberately: Gemini Live in automatic VAD has
-    // no client interrupt frame, and the 1.x adapter sent none either. The
-    // server stops generating when it hears the user (`interrupted` from the
-    // server side). A control-initiated stop is echoed by the service itself
-    // (§4.5, one bump and one `interrupted`); emitting here would make one Stop
-    // bump twice and enqueue two records.
+  interrupt(reason: 'user-speech' | 'operator'): false {
+    // Gemini has no client cancel frame. A button press silences the panel,
+    // not the ongoing user transcript, the model turn, or queued client text.
+    if (reason === 'user-speech' && this.state !== 'closed') {
+      this.sealUserTurn();
+      this.clearPromptFlushTimer();
+    }
+    return false;
   }
 
   /** Interrupting for `turnId` cannot cancel a different reply. */
@@ -845,8 +827,7 @@ class GeminiLiveProvider implements CallProvider {
 
   private handleServerContent(content: Record<string, unknown>): void {
     if (content.interrupted === true) {
-      // The server says the turn is over. Seal it here, exactly as a local
-      // interrupt does, so the audio and transcripts that keep arriving for the
+      // The server says the turn is over. Seal both turns here so the audio and transcripts that keep arriving for the
       // cut-off sentence are not merged into the next utterance by turn id.
       const turnId = this.endOpenTurns();
       this.isModelResponding = false;
@@ -1076,14 +1057,7 @@ class GeminiLiveProvider implements CallProvider {
   }
 
   /**
-   * Closes the user's turn without touching the model's.
-   *
-   * A control Stop is a request to stop the room, not proof that the model
-   * stopped: Gemini has no client interrupt frame. Sealing the assistant turn
-   * would clear the service's `assistantSpeaking` while the model is still
-   * generating. The user's bubble is closed so the next utterance cannot land
-   * in the pre-Stop one; the model id stays set so its resumed output is one
-   * turn, sealed by the real `turnComplete`.
+   * Legacy speech control only. Manual Stop is not a user turn boundary.
    */
   private sealUserTurn(): void {
     const turnId = this.userTurnId;

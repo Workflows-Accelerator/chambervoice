@@ -360,7 +360,7 @@ var PROVIDER_LABELS = {
 var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
 var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
 var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v3";
+var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v4";
 function defaultSessionScope(directory = null) {
   return { mode: "session", sessionId: null, directory };
 }
@@ -1171,10 +1171,11 @@ var GeminiLiveProvider = class {
     return this.sendFrame(frame);
   }
   interrupt(reason) {
-    if (this.state === "closed") return;
-    this.sealUserTurn();
-    this.clearPromptFlushTimer();
-    this.deps.log?.("gemini interrupt", { reason, turnId: this.modelTurnId });
+    if (reason === "user-speech" && this.state !== "closed") {
+      this.sealUserTurn();
+      this.clearPromptFlushTimer();
+    }
+    return false;
   }
   /** Interrupting for `turnId` cannot cancel a different reply. */
   ownsTurn(turnId) {
@@ -1419,14 +1420,7 @@ var GeminiLiveProvider = class {
     return this.userTurnId;
   }
   /**
-   * Closes the user's turn without touching the model's.
-   *
-   * A control Stop is a request to stop the room, not proof that the model
-   * stopped: Gemini has no client interrupt frame. Sealing the assistant turn
-   * would clear the service's `assistantSpeaking` while the model is still
-   * generating. The user's bubble is closed so the next utterance cannot land
-   * in the pre-Stop one; the model id stays set so its resumed output is one
-   * turn, sealed by the real `turnComplete`.
+   * Legacy speech control only. Manual Stop is not a user turn boundary.
    */
   sealUserTurn() {
     const turnId = this.userTurnId;
@@ -5082,7 +5076,7 @@ function createComposedProvider(config, deps = {}) {
     const timer = setTimeout(() => {
       if (candidate.playoutTimer !== timer) return;
       candidate.playoutTimer = null;
-      if (turn !== null && turn !== candidate) return;
+      if (turn !== null && turn !== candidate || speakingTurnId !== candidate.id) return;
       markAgentSpeaking(false);
     }, remaining);
     timer.unref?.();
@@ -5966,6 +5960,9 @@ ${text}` : text;
     },
     interrupt(_reason) {
       interruptTurn(false);
+    },
+    noteStoppedPlayback(turnId) {
+      if (turn === null && speakingTurnId === turnId) markAgentSpeaking(false);
     },
     ownsTurn(turnId) {
       const owner = turn?.id ?? speakingTurnId;
@@ -8371,10 +8368,9 @@ var ChamberVoiceServiceServer = class {
       }
       const owns = receipts !== null ? ctx.activeAssistantTurnId === requestedTurnId && ctx.provider.ownsTurn?.(requestedTurnId) === true : ctx.provider.ownsTurn?.(requestedTurnId) ?? (ctx.activeAssistantTurnId === null || ctx.activeAssistantTurnId === requestedTurnId);
       receipts?.set(requestedTurnId, false);
-      if (owns) {
-        ctx.provider.interrupt(reason);
-        receipts?.set(requestedTurnId, true);
-      }
+      const adapterNotified = owns && ctx.provider.interrupt(reason) !== false;
+      if (adapterNotified) receipts?.set(requestedTurnId, true);
+      if (!owns && receipts) ctx.provider.noteStoppedPlayback?.(requestedTurnId);
       if (requestedGeneration !== null && requestedGeneration > ctx.call.generation) {
         ctx.call = { ...ctx.call, generation: requestedGeneration };
       }
@@ -8390,7 +8386,7 @@ var ChamberVoiceServiceServer = class {
         v: 2,
         action: "interrupt",
         generation: ctx.call.generation,
-        adapterNotified: owns
+        adapterNotified
       };
       this.sendJson(res, 200, response2);
       return;

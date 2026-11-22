@@ -179,8 +179,11 @@ export interface CallProvider {
   /** Proactive line (realtime) or a user turn typed into the call (composed). */
   sendText(text: string, opts?: { role?: CallRole; endTurn?: boolean }): boolean;
   sendToolResult(callId: string, output: Record<string, unknown>): boolean;
-  /** Barge-in or operator stop: drop playback, cancel the in-flight turn. */
-  interrupt(reason: 'user-speech' | 'operator'): void;
+  /** Cancel the in-flight output. Return false when only the panel can stop playback. */
+  interrupt(reason: 'user-speech' | 'operator'): void | false;
+  /** Panel stopped this reply locally. Reconcile only its owned playout tail;
+   * not an upstream cancel, and never an instruction about user input. */
+  noteStoppedPlayback?(turnId: string): void;
   /**
    * Positive ownership of the identified reply (including an owned playback
    * tail), never an idle adapter. Confirmed Stop additionally requires the

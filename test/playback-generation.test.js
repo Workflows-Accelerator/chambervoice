@@ -175,7 +175,7 @@ function scriptedApi({ call = callState(), interruptGeneration = () => 2 } = {})
         scopeConfirmation: 'scope-confirmation.v1',
         toolSettlement: 'tool-settlement.v1',
         positionRepair: 'position-repair.v2',
-        safeSpeechStop: 'safe-speech-stop.v3',
+        safeSpeechStop: 'safe-speech-stop.v4',
       };
     },
     async control(request) {
@@ -2310,8 +2310,8 @@ describe('operator Stop retry isolation', () => {
     }
   }
 
-  for (const stop of [false, true]) {
-    test(`finished reply, real Gemini with ${stop ? 'delayed Stop' : 'no Stop control'}`, async () => {
+  for (const [finished, mode] of [[true, 'none'], [true, 'retry'], [false, 'none'], [false, 'immediate'], [false, 'retry']]) {
+    test(`${finished ? 'finished' : 'active'} reply, real Gemini with ${mode} Stop`, async () => {
       const { WebSocketServer } = await import('ws');
       const { once } = await import('node:events');
       const { loadSource } = await import('./helpers/load.js');
@@ -2330,7 +2330,7 @@ describe('operator Stop retry isolation', () => {
       const service = await bootService({ createProvider(...args) {
         const adapter = createProvider(...args);
         const interrupt = adapter.interrupt.bind(adapter);
-        adapter.interrupt = reason => { calls++; interrupt(reason); };
+        adapter.interrupt = reason => { calls++; return interrupt(reason); };
         return adapter;
       } });
       const wire = service.transport();
@@ -2338,8 +2338,10 @@ describe('operator Stop retry isolation', () => {
         const body = request.path === '/control' && JSON.parse(request.body);
         if (body.action === 'interrupt') {
           posts.push(body.payload);
-          if (posts.length === 1) throw Error('request lost');
-          await new Promise(resolve => { release = resolve; });
+          if (mode === 'retry') {
+            if (posts.length === 1) throw Error('request lost');
+            await new Promise(resolve => { release = resolve; });
+          }
         }
         return wire(request);
       });
@@ -2355,15 +2357,15 @@ describe('operator Stop retry isolation', () => {
         assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
         assert.ok((await api.control({ v: 2, action: 'text', payload: { text: 'next question' } })).ok);
         assert.equal(prompts().length, 0);
-        if (stop) {
+        if (mode !== 'none') {
           panel.session.bargeIn('operator');
-          assert.ok(await waitFor(() => release));
+          assert.ok(await waitFor(() => mode === 'retry' ? release : calls === 1));
           assert.ok(panel.playback.state.sources[0].stopped);
         }
-        send({ turnComplete: true });
+        if (finished) send({ turnComplete: true });
         send({ inputTranscription: { text: 'first' } });
         assert.ok(await waitFor(() => users().some(e => !e.final)));
-        if (stop) {
+        if (mode === 'retry') {
           release();
           assert.ok(await waitFor(() => service.requests.some(r => r.body?.action === 'interrupt' && r.status === 200)));
           assert.deepEqual(posts[1], posts[0]);
@@ -2372,11 +2374,17 @@ describe('operator Stop retry isolation', () => {
         panel.capture.frame(new Float32Array(9_600).fill(0.01));
         assert.ok(await waitFor(() => frames.some(f => f.realtimeInput?.audio)));
         assert.ok(await waitFor(() => users().filter(e => !e.final).length === 2));
-        await waitFor(() => prompts().length > 0, 800);
-        assert.deepEqual({ prompts: prompts().length, userTurns: new Set(users().map(e => e.turnId)).size,
+        assert.deepEqual({ userTurns: new Set(users().map(e => e.turnId)).size,
           prematureFinals: users().filter(e => e.final).length, interrupts: calls },
-          { prompts: 1, userTurns: 1, prematureFinals: 0, interrupts: 0 });
-        if (stop) {
+          { userTurns: 1, prematureFinals: 0, interrupts: !finished && mode !== 'none' ? 1 : 0 });
+        if (!finished) {
+          assert.equal(prompts().length, 0, 'queued until the real provider boundary');
+          send({ turnComplete: true });
+          assert.ok(await waitFor(() => users().some(e => e.final)));
+          assert.deepEqual(users().filter(e => e.final).map(e => e.turnId), [users()[0].turnId]);
+        }
+        assert.ok(await waitFor(() => prompts().length === 1, 800));
+        if (mode !== 'none') {
           assert.equal(service.requests.find(r => r.body?.action === 'interrupt').responseBody.adapterNotified, false);
           assert.ok(panel.view.notices.some(n => /provider may still be speaking/i.test(n.text)));
         }
@@ -2470,7 +2478,7 @@ describe('operator Stop retry isolation', () => {
     } finally { panel.session.dispose(); await service.server.stop(); }
   });
 
-  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
+  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2', 'safe-speech-stop.v3']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
     const provider = fakeProvider();
     const service = await bootService({ provider });
     const wire = service.transport();
