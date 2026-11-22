@@ -18,10 +18,11 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { loadSource } from './helpers/load.js';
-import { bootService, pcm, tick } from './helpers/inprocess.js';
+import { bootService, makePlayback, pcm, tick } from './helpers/inprocess.js';
 import { loadServerModule } from './helpers/build-service-server.js';
 
 const { createComposedProvider } = await loadSource('service/providers/composed/index.ts');
+const { AudioPlayer } = await loadSource('panel/audio-player.ts');
 const { announcements } = await loadServerModule();
 
 const OUTPUT_SAMPLE_RATE = 24_000;
@@ -191,6 +192,112 @@ function stopNamed(service, turnId, callId) {
     body: { v: 2, action: 'interrupt', payload: { reason: 'operator', turnId, callId } },
   });
 }
+
+// Advance only playout time, not engine promises or the service transport.
+// This makes the player's two-millisecond minimum playable chunk observable.
+const settle = () => new Promise(resolve => setImmediate(resolve));
+async function withPlaybackClock(t, exercise) {
+  const { service, state } = await bootComposed(true);
+  const graph = makePlayback();
+  const player = new AudioPlayer({ createContext: () => graph.context });
+  const final = (id, kind) => state.stt.options.onEvent({ type: 'transcript', final: true,
+    text: 'Go on.', utteranceId: id, timestamp: Date.now(), turnKind: kind });
+  const tts = event => state.tts.options.onEvent({ ...event, generation: state.tts.generation });
+  const audio = samples => {
+    tts({ type: 'audio', pcmBase64: pcm(samples), sampleRate: OUTPUT_SAMPLE_RATE });
+    const record = service.server.events.at(-1).event;
+    assert.equal(record.type, 'audio');
+    return player.play(record);
+  };
+  try {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    final(1, 'user');
+    await settle();
+    assert.equal(audio(4800), true); // A owns 200 ms.
+    tts({ type: 'finish' });
+    const a = assistantSeals(service).at(-1).event.turnId;
+    const stopA = async () => {
+      const result = await stopNamed(service, a, service.server.call.callId);
+      assert.equal(result.status, 200);
+      assert.equal(result.body.adapterNotified, false);
+    };
+    await exercise({ state, final, audio, tts, stopA, player, a,
+      advance: ms => t.mock.timers.tick(ms), speaking: () => state.stt.agentSpeaking.at(-1) });
+  } finally {
+    player.close();
+    await service.server.stop();
+    t.mock.timers.reset();
+  }
+}
+
+describe('playable estimate', () => {
+  for (const action of ['Stop A', 'A expires']) {
+    for (const samples of [0, 47, 48]) {
+      test(`${action} with ${samples} successor samples`, t => withPlaybackClock(t, async h => {
+        h.final(2, 'user');
+        await settle();
+        h.advance(199);
+        const accepted = h.audio(samples);
+        assert.equal(accepted, samples === 48);
+        assert.equal([...h.player.heldTurns()].some(id => id !== h.a), accepted);
+        if (action === 'Stop A') await h.stopA();
+        else h.advance(1); // Still inside the 48-sample B tail.
+        const speaking = h.speaking();
+        const before = h.state.tts.turns.length;
+        h.final(3, 'backchannel');
+        await settle();
+        assert.deepEqual({ speaking, answers: h.state.tts.turns.length - before },
+          { speaking: accepted, answers: accepted ? 0 : 1 });
+      }));
+    }
+  }
+
+  for (const ending of ['model failure', 'normal completion', 'still open']) {
+    test(`200 ms successor tail: ${ending}`, t => withPlaybackClock(t, async h => {
+      const llm = h.state.llm;
+      const original = llm.startTurn.bind(llm);
+      let reject;
+      if (ending !== 'normal completion') llm.startTurn = input => {
+        input.onTextDelta('Starting the answer.');
+        return { done: new Promise((_, r) => { reject = r; }), abort() {} };
+      };
+      h.final(2, 'user');
+      await settle();
+      llm.startTurn = original;
+      assert.equal(h.audio(4800), true);
+      await h.stopA();
+      if (ending === 'model failure') reject(new Error('scripted model failure'));
+      if (ending === 'normal completion') h.tts({ type: 'finish' });
+      await settle();
+      h.advance(199);
+      assert.equal(h.speaking(), true, 'B still has playable audio');
+      h.advance(1);
+      const speaking = h.speaking();
+      const before = h.state.tts.turns.length;
+      h.final(3, 'backchannel');
+      await settle();
+      assert.deepEqual({ speaking, answers: h.state.tts.turns.length - before }, { speaking: false, answers: 1 });
+    }));
+  }
+
+  test('queued chunks extend one estimate; a gap starts a fresh estimate', t => withPlaybackClock(t, async h => {
+    h.final(2, 'user');
+    await settle();
+    h.audio(4800);
+    h.advance(150);
+    h.audio(2400); // Queued: ends at 300 ms, not 250 ms.
+    h.advance(149);
+    assert.equal(h.speaking(), true);
+    h.advance(1);
+    assert.equal(h.speaking(), false);
+    h.advance(400);
+    h.audio(2400);
+    h.advance(99);
+    assert.equal(h.speaking(), true);
+    h.advance(1);
+    assert.equal(h.speaking(), false);
+  }));
+});
 
 describe('composed during its playback tail (B1)', () => {
   for (const action of ['named Stop', 'tail expiry']) {

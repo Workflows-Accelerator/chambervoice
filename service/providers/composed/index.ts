@@ -156,10 +156,6 @@ interface AssistantTurn {
   pendingToolText: string | null;
   /** `turn_resumed`: the answer is void, the words are not. */
   paused: boolean;
-  /** Audio handed to the panel for this turn, for the playout estimate. */
-  audioBytes: number;
-  firstAudioAt: number | null;
-  playoutTimer: NodeJS.Timeout | null;
   /** The assistant transcript for this turn id has been sealed. */
   sealed: boolean;
   /** This turn's assistant message is already in `history`. */
@@ -202,6 +198,8 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
   let sttState: SttState = 'closed';
   /** Owner of the recognizer's playback estimate, from first audio through the tail. */
   let speakingTurnId: string | null = null;
+  let playoutEnd = 0;
+  let playoutTimer: NodeJS.Timeout | null = null;
 
   const history: LlmMessage[] = [];
   const counters: UsageCounters = { asrSeconds: 0, ttsBytes: 0, promptTokens: 0, completionTokens: 0 };
@@ -332,7 +330,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     vadSpeaking = false;
     vadSilenceMs = 0;
     agentSpeaking = false;
-    speakingTurnId = null;
+    clearPlayoutEstimate();
     sttState = 'closed';
     clearFinalizeAck();
     finalizeUnsupportedReported = false;
@@ -349,10 +347,17 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     if (state === 'degraded') state = 'ready';
   }
 
+  function clearPlayoutEstimate(): void {
+    if (playoutTimer) clearTimeout(playoutTimer);
+    playoutTimer = null;
+    speakingTurnId = null;
+    playoutEnd = 0;
+  }
+
   function markAgentSpeaking(speaking: boolean): void {
     // The turn that owned the audio keeps its id until the audio is done, so a
     // barge-in during the playback tail can name the bubble it stops.
-    if (!speaking) speakingTurnId = null;
+    if (!speaking) clearPlayoutEstimate();
     if (agentSpeaking === speaking) return;
     agentSpeaking = speaking;
     stt?.setAgentSpeaking(speaking);
@@ -382,53 +387,23 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
 
   // --- Playback accounting -------------------------------------------------
 
-  /** Milliseconds of audio handed to the panel for this turn. */
-  function playoutMs(candidate: AssistantTurn): number {
-    return (candidate.audioBytes / (2 * capabilities.outputAudio.sampleRate)) * 1000;
-  }
-
-  function noteAudio(candidate: AssistantTurn, pcmBase64: string): void {
-    if (candidate.firstAudioAt === null) candidate.firstAudioAt = Date.now();
-    candidate.audioBytes += Math.floor((pcmBase64.length * 3) / 4);
-    speakingTurnId = candidate.id;
-    markAgentSpeaking(true);
-  }
-
-  /**
-   * Clears `agent_speaking` when the queued audio has had time to play, not
-   * when the server finished synthesising. Fish's `finish` means "I drained my
-   * buffer"; the panel is still playing the last chunks then, and clearing
-   * earlier means a user talking over the tail is not heard as barge-in.
-   *
-   * The contract has no "played to the end" callback, so this is an estimate
-   * from bytes and the output sample rate. A panel that reports real playback
-   * would make it exact; until then it is the closest available truth.
-   */
-  function schedulePlayoutEnd(candidate: AssistantTurn): void {
-    if (speakingTurnId !== candidate.id) return; // A silent turn owns no playback.
-    if (candidate.playoutTimer) {
-      clearTimeout(candidate.playoutTimer);
-      candidate.playoutTimer = null;
-    }
-    const total = playoutMs(candidate);
-    if (total <= 0) {
-      markAgentSpeaking(false);
-      return;
-    }
-    const elapsed = candidate.firstAudioAt === null ? 0 : Date.now() - candidate.firstAudioAt;
-    const remaining = Math.max(0, total - elapsed);
-    if (remaining <= 0) {
-      markAgentSpeaking(false);
-      return;
-    }
+  /** No played-to-end callback: estimate from playable PCM, not model lifecycle. */
+  function noteAudio(owner: AssistantTurn, pcmBase64: string, sampleRate: number): void {
+    // Fish emits canonical base64 from bytes. Count whole PCM16 samples and
+    // reject padding exactly as AudioPlayer.play does, before taking ownership.
+    const samples = Math.floor(Buffer.byteLength(pcmBase64, 'base64') / 2);
+    if (samples < 48) return;
+    const now = Date.now();
+    const start = speakingTurnId === owner.id ? Math.max(now, playoutEnd) : now;
+    playoutEnd = start + samples * 1000 / (sampleRate > 0 ? sampleRate : capabilities.outputAudio.sampleRate);
+    speakingTurnId = owner.id;
+    if (playoutTimer) clearTimeout(playoutTimer);
     const timer = setTimeout(() => {
-      if (candidate.playoutTimer !== timer) return;
-      candidate.playoutTimer = null;
-      if (speakingTurnId !== candidate.id) return;
-      markAgentSpeaking(false);
-    }, remaining);
+      if (playoutTimer === timer) markAgentSpeaking(false);
+    }, Math.ceil(playoutEnd - now));
     timer.unref?.();
-    candidate.playoutTimer = timer;
+    playoutTimer = timer;
+    markAgentSpeaking(true);
   }
 
   // --- Transcript events ---------------------------------------------------
@@ -928,9 +903,6 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
       toolRounds: 0,
       pendingToolText: null,
       paused: false,
-      audioBytes: 0,
-      firstAudioAt: null,
-      playoutTimer: null,
       sealed: false,
       assistantCommitted: false,
       closed: false,
@@ -979,12 +951,6 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     candidate.buffer = '';
     candidate.synthesisOpen = false;
     candidate.synthesisPending = false;
-    candidate.audioBytes = 0;
-    candidate.firstAudioAt = null;
-    if (candidate.playoutTimer) {
-      clearTimeout(candidate.playoutTimer);
-      candidate.playoutTimer = null;
-    }
     tts?.stop();
     markAgentSpeaking(false);
   }
@@ -1285,8 +1251,6 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     sealHistory(candidate);
     candidate.awaitingTool = false;
     rememberAnswered(candidate.utteranceId);
-    // `agent_speaking` clears when the queued audio has played, not now.
-    schedulePlayoutEnd(candidate);
     emit('turnComplete', { role: 'assistant', turnId: candidate.id });
     emitUsage();
     speakNextAnnouncement();
@@ -1300,10 +1264,6 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     clearTurnTimers(candidate);
     candidate.llm?.abort();
     candidate.llm = null;
-    if (candidate.playoutTimer) {
-      clearTimeout(candidate.playoutTimer);
-      candidate.playoutTimer = null;
-    }
     if (seal) {
       // The panel stops appending to this bubble, and the user's words still
       // get exactly one answer in history.
@@ -1382,9 +1342,6 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
       toolRounds: 0,
       pendingToolText: null,
       paused: false,
-      audioBytes: 0,
-      firstAudioAt: null,
-      playoutTimer: null,
       sealed: false,
       assistantCommitted: false,
       closed: false,
@@ -1430,7 +1387,7 @@ export function createComposedProvider(config: CallConfig, deps: ComposedProvide
     if (event.type === 'audio') {
       const owner = turn;
       if (!owner || owner.closed) return;
-      noteAudio(owner, event.pcmBase64);
+      noteAudio(owner, event.pcmBase64, event.sampleRate);
       recover();
       emit('audio', {
         pcmBase64: event.pcmBase64,

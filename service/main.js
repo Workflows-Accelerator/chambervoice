@@ -4920,6 +4920,8 @@ function createComposedProvider(config, deps = {}) {
   let agentSpeaking = false;
   let sttState = "closed";
   let speakingTurnId = null;
+  let playoutEnd = 0;
+  let playoutTimer = null;
   const history = [];
   const counters = { asrSeconds: 0, ttsBytes: 0, promptTokens: 0, completionTokens: 0 };
   const userTurnIds = /* @__PURE__ */ new Map();
@@ -5022,7 +5024,7 @@ function createComposedProvider(config, deps = {}) {
     vadSpeaking = false;
     vadSilenceMs = 0;
     agentSpeaking = false;
-    speakingTurnId = null;
+    clearPlayoutEstimate();
     sttState = "closed";
     clearFinalizeAck();
     finalizeUnsupportedReported = false;
@@ -5031,8 +5033,14 @@ function createComposedProvider(config, deps = {}) {
   function recover() {
     if (state === "degraded") state = "ready";
   }
+  function clearPlayoutEstimate() {
+    if (playoutTimer) clearTimeout(playoutTimer);
+    playoutTimer = null;
+    speakingTurnId = null;
+    playoutEnd = 0;
+  }
   function markAgentSpeaking(speaking) {
-    if (!speaking) speakingTurnId = null;
+    if (!speaking) clearPlayoutEstimate();
     if (agentSpeaking === speaking) return;
     agentSpeaking = speaking;
     stt?.setAgentSpeaking(speaking);
@@ -5049,40 +5057,20 @@ function createComposedProvider(config, deps = {}) {
   function eagerEnabled() {
     return currentConfig.turnDetection?.eager !== false;
   }
-  function playoutMs(candidate) {
-    return candidate.audioBytes / (2 * capabilities.outputAudio.sampleRate) * 1e3;
-  }
-  function noteAudio(candidate, pcmBase64) {
-    if (candidate.firstAudioAt === null) candidate.firstAudioAt = Date.now();
-    candidate.audioBytes += Math.floor(pcmBase64.length * 3 / 4);
-    speakingTurnId = candidate.id;
-    markAgentSpeaking(true);
-  }
-  function schedulePlayoutEnd(candidate) {
-    if (speakingTurnId !== candidate.id) return;
-    if (candidate.playoutTimer) {
-      clearTimeout(candidate.playoutTimer);
-      candidate.playoutTimer = null;
-    }
-    const total = playoutMs(candidate);
-    if (total <= 0) {
-      markAgentSpeaking(false);
-      return;
-    }
-    const elapsed = candidate.firstAudioAt === null ? 0 : Date.now() - candidate.firstAudioAt;
-    const remaining = Math.max(0, total - elapsed);
-    if (remaining <= 0) {
-      markAgentSpeaking(false);
-      return;
-    }
+  function noteAudio(owner, pcmBase64, sampleRate) {
+    const samples = Math.floor(Buffer.byteLength(pcmBase64, "base64") / 2);
+    if (samples < 48) return;
+    const now = Date.now();
+    const start = speakingTurnId === owner.id ? Math.max(now, playoutEnd) : now;
+    playoutEnd = start + samples * 1e3 / (sampleRate > 0 ? sampleRate : capabilities.outputAudio.sampleRate);
+    speakingTurnId = owner.id;
+    if (playoutTimer) clearTimeout(playoutTimer);
     const timer = setTimeout(() => {
-      if (candidate.playoutTimer !== timer) return;
-      candidate.playoutTimer = null;
-      if (speakingTurnId !== candidate.id) return;
-      markAgentSpeaking(false);
-    }, remaining);
+      if (playoutTimer === timer) markAgentSpeaking(false);
+    }, Math.ceil(playoutEnd - now));
     timer.unref?.();
-    candidate.playoutTimer = timer;
+    playoutTimer = timer;
+    markAgentSpeaking(true);
   }
   function emitAssistantDelta(candidate, delta) {
     emit("transcript", {
@@ -5433,9 +5421,6 @@ ${text}` : text;
       toolRounds: 0,
       pendingToolText: null,
       paused: false,
-      audioBytes: 0,
-      firstAudioAt: null,
-      playoutTimer: null,
       sealed: false,
       assistantCommitted: false,
       closed: false
@@ -5472,12 +5457,6 @@ ${text}` : text;
     candidate.buffer = "";
     candidate.synthesisOpen = false;
     candidate.synthesisPending = false;
-    candidate.audioBytes = 0;
-    candidate.firstAudioAt = null;
-    if (candidate.playoutTimer) {
-      clearTimeout(candidate.playoutTimer);
-      candidate.playoutTimer = null;
-    }
     tts?.stop();
     markAgentSpeaking(false);
   }
@@ -5694,7 +5673,6 @@ ${text}` : text;
     sealHistory(candidate);
     candidate.awaitingTool = false;
     rememberAnswered(candidate.utteranceId);
-    schedulePlayoutEnd(candidate);
     emit("turnComplete", { role: "assistant", turnId: candidate.id });
     emitUsage();
     speakNextAnnouncement();
@@ -5707,10 +5685,6 @@ ${text}` : text;
     clearTurnTimers(candidate);
     candidate.llm?.abort();
     candidate.llm = null;
-    if (candidate.playoutTimer) {
-      clearTimeout(candidate.playoutTimer);
-      candidate.playoutTimer = null;
-    }
     if (seal) {
       sealAssistantTranscript(candidate);
       sealHistory(candidate);
@@ -5758,9 +5732,6 @@ ${text}` : text;
       toolRounds: 0,
       pendingToolText: null,
       paused: false,
-      audioBytes: 0,
-      firstAudioAt: null,
-      playoutTimer: null,
       sealed: false,
       assistantCommitted: false,
       closed: false
@@ -5793,7 +5764,7 @@ ${text}` : text;
     if (event.type === "audio") {
       const owner = turn;
       if (!owner || owner.closed) return;
-      noteAudio(owner, event.pcmBase64);
+      noteAudio(owner, event.pcmBase64, event.sampleRate);
       recover();
       emit("audio", {
         pcmBase64: event.pcmBase64,
