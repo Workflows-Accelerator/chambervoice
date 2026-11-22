@@ -1,0 +1,11 @@
+# Runtime distribution: only the manifest, icon and host entry files.
+/*
+!/package.json
+!/icon.svg
+!/panel/
+!/service/
+/panel/*
+/service/*
+!/panel/index.html
+!/panel/main.js
+!/service/main.js

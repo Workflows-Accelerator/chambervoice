@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clampStartSessionRequest } from '@openchamber/sdk';
-import { buildStartSessionRequest } from '../service/main.js';
+import { loadSource } from './helpers/load.js';
+
+const { buildStartSessionRequest } = await loadSource('shared/session-request.ts');
 
 test('buildStartSessionRequest generates compliant StartSessionRequest', async (t) => {
   await t.test('creates valid StartSessionRequest without throwing trim() error', () => {

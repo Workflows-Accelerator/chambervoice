@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { loadSource } from './helpers/load.js';
 
-import {
+const {
   ChamberVoiceLogger,
   sanitizeLogValue,
   getLogger,
@@ -12,7 +13,7 @@ import {
   resolveDataDir,
   REDACTED,
   LOG_MAX_FILES,
-} from '../service/main.js';
+} = await loadSource('service/logger.ts');
 
 describe('ChamberVoice logger', () => {
   let dir;

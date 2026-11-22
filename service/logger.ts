@@ -2,7 +2,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { resolveDataDir } from './config.js';
+/**
+ * Where OpenChamber keeps its data, so this module can put `logs/chambervoice`
+ * beside it.
+ *
+ * This used to live in `config.ts`, which also read guest storage. The storage
+ * reading is gone (the panel owns its storage); the directory lookup stayed
+ * here because the log writer is its only remaining consumer.
+ */
+export function resolveDataDir(): string {
+  if (process.env.OPENCHAMBER_DATA_DIR) {
+    return process.env.OPENCHAMBER_DATA_DIR;
+  }
+  const workspaceData = path.join(process.cwd(), '.openchamber-data');
+  if (fs.existsSync(workspaceData)) {
+    return workspaceData;
+  }
+  const parentWorkspaceData = '/workspace/.openchamber-data';
+  if (fs.existsSync(parentWorkspaceData)) {
+    return parentWorkspaceData;
+  }
+  return path.join(os.homedir(), '.openchamber');
+}
 
 /**
  * Rotating diagnostic log for ChamberVoice.

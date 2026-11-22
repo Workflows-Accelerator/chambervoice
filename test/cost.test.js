@@ -1,11 +1,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import { loadSource } from './helpers/load.js';
+
+const {
   PRICING_SCHEDULE,
   calculateLiveSessionCost,
   LiveCostTracker,
   formatUsd,
-} from '../service/main.js';
+} = await loadSource('service/cost.ts');
 
 describe('Gemini Live Pricing & Cost Engine', () => {
   describe('Pricing schedule rates', () => {

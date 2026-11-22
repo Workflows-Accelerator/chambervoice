@@ -1,181 +1,64 @@
-import { loadInitialConfig } from './config.js';
-import { GeminiLiveSession } from './gemini-live.js';
-import { ChamberVoiceServer } from './server.js';
-import { ChamberVoiceLiveServer, reclaimStalePort } from './live-server.js';
+/**
+ * The service's entry point: boot, wire, listen, shut down.
+ *
+ * What this file no longer does, and why:
+ *
+ *   - it is not a barrel. The 1.x `main.ts` re-exported every service module so
+ *     the old tests could import from the bundle; that made the entry point a
+ *     dependency of half the codebase and hid real module boundaries. Tests of
+ *     v2 import the module they test.
+ *   - it does not read storage, hunt for an API key, or dial a provider at boot.
+ *     Boot has two jobs: bind the host-chosen port, and start listening. A call
+ *     is dialled only when a panel asks for one (§4.5, §8).
+ *   - it does not build the Gemini session itself. The registry does, when the
+ *     panel presses Connect, so a model or provider change needs no restart.
+ *   - it does not serve the phone voice page. The owner deleted that surface on
+ *     2026-11-16 (§13.2 G5): this service has one listener, the host-chosen
+ *     loopback port.
+ */
+import { loadServiceConfig } from './config.js';
+import { createHost } from './host.js';
+import { getLogger } from './logger.js';
+import { ChamberVoiceServiceServer, type ToolExecutorFactory } from './server.js';
+import { createToolExecutor } from './tool-executor.js';
 
-async function main() {
-  const config = loadInitialConfig();
-  console.log(`[ChamberVoice Service] Booting on port ${config.port}...`);
+const log = getLogger();
 
-  const geminiSession = new GeminiLiveSession({
-    apiKey: config.geminiApiKey || '',
-    model: config.model,
-    voice: config.voice,
-    systemPrompt: config.systemPromptContext,
-    taskboardEnabled: config.taskboardEnabled,
-    thinkingEnabled: config.thinkingEnabled,
-    thinkingBudget: config.thinkingBudget,
-  });
 
-  const server = new ChamberVoiceServer(config);
-  server.setGeminiSession(geminiSession);
+async function main(): Promise<void> {
+  const config = loadServiceConfig();
+  if (!config.token) {
+    // Started by hand, not by OpenChamber: every request would be refused, and
+    // saying so here is kinder than a wall of 401s the caller cannot explain.
+    console.error('[ChamberVoice Service] OPENCHAMBER_SERVICE_TOKEN is empty; every request will be refused.');
+  }
 
-  // The voice window listens on a fixed, routable port. The control server
-  // above is bound to a random loopback port chosen by the host, which a
-  // reverse proxy cannot map.
-  const liveServer = new ChamberVoiceLiveServer({
-    port: config.livePort,
-    onAudioChunk: (chunk) => server.handleLiveAudioChunk(chunk),
-    onLinkChange: (linked) => server.handleLiveLinkChange(linked),
-    onControl: (action, payload) => server.handleLiveControl(action, payload),
-    buildHello: () => server.buildLiveHello(),
-    verifyPassword: async (pwd) => server.verifyHostPassword(pwd),
-    listProjects: async () => server.listProjects(),
-    listTasks: async () => server.listTasks(),
-    onSelectProject: async (projectId) => server.selectProject(projectId),
-    onStartCall: async (projectId) => server.startCallFromLive(projectId),
-  });
-  server.setLiveServer(liveServer);
+  const host = createHost();
+  const server = new ChamberVoiceServiceServer({ config, host, log, createToolExecutor });
+
+  const shutdown = async (signal: string): Promise<void> => {
+    log.info('service.shutdown', { signal });
+    await server.stop().catch(() => undefined);
+    host.close();
+    process.exit(0);
+  };
 
   try {
     const boundPort = await server.start();
-    server.startSessionMonitor();
-    console.log(`[ChamberVoice Service] Ready and listening on 127.0.0.1:${boundPort}`);
-
-    // Reclaim port if held by a previous stale instance
-    reclaimStalePort(config.livePort);
-
-    // Taking the port is retried in the background. A restart can leave the
-    // previous process holding it for a moment, and a listener that lost that
-    // race used to stay down until the next restart, sending the user to a
-    // proxy error with no way back.
-    void liveServer
-      .startWithRetry()
-      .then((livePort) => {
-        console.log(`[ChamberVoice Service] Voice window listener on 0.0.0.0:${livePort}`);
-        if (config.livePublicOrigin) {
-          console.log(`[ChamberVoice Service] Voice window origin: ${config.livePublicOrigin}/live`);
-        } else {
-          console.log('[ChamberVoice Service] No public voice origin configured. Set live_origin in extension storage to enable the microphone window.');
-        }
-      })
-      .catch((liveErr) => {
-        // A voice port that never frees must not take the whole service down;
-        // the panel still works and reports the microphone as unavailable.
-        console.error('[ChamberVoice Service] Voice listener gave up on the port:', liveErr?.message || liveErr);
-      });
-
-    // Gemini is dialled when the user presses Connect, never at boot. Opening
-    // the panel starts this service, so connecting here would report a live
-    // call before the user asked for one, and would hold an open session
-    // against their quota for as long as the panel stayed open.
-    if (config.geminiApiKey) {
-      console.log(`[ChamberVoice Service] Gemini API key found. Idle until the panel requests a connection (${config.model}).`);
-    } else {
-      console.log('[ChamberVoice Service] Waiting for Gemini API key configuration from panel...');
-    }
-  } catch (err) {
-    console.error('[ChamberVoice Service] Fatal error starting server:', err);
+    log.info('service.ready', { port: boundPort, version: config.version });
+  } catch (error) {
+    console.error('[ChamberVoice Service] Fatal error starting server:', error);
     process.exit(1);
   }
-
-  // Idle durations age, so the session cards in the voice window need a
-  // periodic refresh rather than relying on panel pushes alone.
-  const liveSessionTicker = setInterval(() => {
-    if (liveServer.isLinked()) {
-      server.pushSessionsToLive();
-    }
-  }, 30000);
-
-  const shutdown = async (signal: string) => {
-    clearInterval(liveSessionTicker);
-    console.log(`[ChamberVoice Service] Received ${signal}, shutting down gracefully...`);
-    await liveServer.stop();
-    await server.stop();
-    process.exit(0);
-  };
 
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
-export {
-  loadInitialConfig,
-  resolveLivePublicOrigin,
-  resolveLivePort,
-  resolveDataDir,
-  resolveGeminiApiKey,
-  migrateLegacyGuestStorage,
-  DEFAULT_LIVE_PORT,
-} from './config.js';
-export { GeminiLiveSession } from './gemini-live.js';
-export { ChamberVoiceServer } from './server.js';
-export { ChamberVoiceLiveServer } from './live-server.js';
-export { LiveSessionTokens, LIVE_TOKEN_TTL_MS } from './live-session.js';
-export {
-  renderLivePage,
-  renderWebManifest,
-  readLiveMarkup,
-  readLiveStyles,
-  readLiveScript,
-  readLiveWorklet,
-  LIVE_PAGE_VERSION,
-} from './live-page.js';
-export { generateSilentWav } from './silence-wav.js';
-export {
-  ChamberVoiceLogger,
-  getLogger,
-  setLogger,
-  sanitizeLogValue,
-  LOG_MAX_BYTES,
-  LOG_MAX_FILES,
-  REDACTED,
-} from './logger.js';
-export {
-  HostClient,
-  HostClientError,
-  resolveHostPassword,
-  resolveHostOrigin,
-  QuestionOption,
-  QuestionInfo,
-  PendingQuestionRequest,
-  PendingPermissionRequest,
-} from './host-client.js';
-export {
-  buildRoster,
-  renderRosterForPrompt,
-  rosterEntryForTool,
-  searchRoster,
-  worktreeLabel,
-  ROSTER_LIMIT,
-} from './roster.js';
-export { ToolExecutor, UI_ACTIONS } from './tool-executor.js';
-export { resolveProjectDirectory } from './config.js';
-export { DEFAULT_GEMINI_MODEL, normalizeGeminiModel, modelDisplayName } from '../shared/model.js';
-export { SessionReader } from './session-reader.js';
-export {
-  formatDurationHuman,
-  formatRelativeTime,
-  formatRunningSince,
-  formatLastActive,
-} from '../shared/duration.js';
-export { buildStartSessionRequest, sanitizeBranchName } from '../shared/session-request.js';
-export { formatTranscriptForClipboard } from '../shared/transcript-export.js';
-export { TranscriptLog, TranscriptEntry, TranscriptFragment, TranscriptRole } from '../shared/transcript.js';
-export { TaskboardManager, TaskboardReader, isTaskboardInstalled, buildLiveSystemPrompt, TASKBOARD_TOOL_DECLARATION, getToolDeclarations } from './taskboard.js';
-export { TOOL_DECLARATIONS } from './tools.js';
-export { ConversationCompactor, CompactionOptions, CompactionResult } from './compaction.js';
-export {
-  synthesizeSessionPrompt,
-  SessionSynthesisResult,
-  SynthesizeSessionPromptOptions,
-} from './session-synthesizer.js';
-export * from './cost.js';
-
-// If executed directly, run the server
+// Run only when executed directly, never when a test imports this module.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().catch((err) => {
-    console.error('[ChamberVoice Service] Uncaught error in main:', err);
+  main().catch((error: unknown) => {
+    console.error('[ChamberVoice Service] Uncaught error in main:', error);
     process.exit(1);
   });
 }

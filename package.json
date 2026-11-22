@@ -1,14 +1,12 @@
 {
   "name": "chambervoice",
-  "version": "1.1.0",
-  "description": "Ambient, real-time voice supervisor for OpenChamber powered by Gemini Multimodal Live API",
+  "version": "2.1.0",
+  "description": "Ambient, real-time voice supervisor for OpenChamber that speaks through Gemini Live or OpenAI Realtime, with the voice controls in its own window",
   "type": "module",
   "scripts": {
-    "build:panel": "esbuild panel/main.ts --bundle --format=iife --target=chrome100 --outfile=panel/main.js",
-    "build:live": "esbuild live/main.ts --bundle --format=esm --target=safari15 --outfile=live/main.js",
-    "build:worklet": "esbuild live/worklet.ts --bundle --format=esm --target=safari15 --outfile=live/worklet.js",
+    "build:panel": "node panel/build.mjs",
     "build:service": "esbuild service/main.ts --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=service/main.js",
-    "build": "npm run build:panel && npm run build:live && npm run build:worklet && npm run build:service",
+    "build": "npm run build:panel && npm run build:service",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
     "test": "node --test test/*.test.js",
@@ -17,21 +15,27 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=1.22.0"
+      "openchamber": ">=2.7.2"
     },
     "contributes": {
       "capabilities": [
         "sessions",
         "prompt",
-        "files"
+        "files",
+        "microphone"
       ],
       "panel": {
         "id": "chambervoice",
         "name": "ChamberVoice",
         "icon": "icon.svg",
-        "entry": "panel/index.html"
+        "entry": "panel/index.html",
+        "mobile": true
       },
-      "page": true,
+      "page": {
+        "entry": "panel/index.html",
+        "title": "ChamberVoice",
+        "mobile": true
+      },
       "commands": [
         {
           "name": "voice",
@@ -40,35 +44,30 @@
       ],
       "service": {
         "entry": "service/main.js",
-        "runtime": "host"
+        "runtime": "host",
+        "keepRunning": true
       },
-      "integration": {
-        "name": "Google Gemini",
-        "description": "Gemini Live API key",
-        "token": {
-          "apiOrigin": "https://generativelanguage.googleapis.com",
-          "scheme": "raw"
-        },
-        "settings": [
-          {
-            "id": "model",
-            "label": "Model (default: models/gemini-3.8-live)",
-            "placeholder": "models/gemini-3.8-live"
-          },
-          {
-            "id": "voice",
-            "label": "Voice Name (Puck, Charon, Aoede, Fenrir, Kore)"
-          },
-          {
-            "id": "api-key",
-            "label": "Gemini API Key (optional override)"
-          }
-        ]
+      "sessionControl": {
+        "answers": true,
+        "content": true
+      },
+      "sessionEvents": {
+        "events": [
+          "turn-started",
+          "turn-finished",
+          "turn-failed",
+          "permission-asked",
+          "question-asked",
+          "session-created",
+          "session-archived",
+          "session-deleted"
+        ],
+        "content": true
       }
     }
   },
   "dependencies": {
-    "@openchamber/sdk": "1.24.2",
+    "@openchamber/sdk": "2.7.2",
     "ws": "^8.18.3"
   },
   "devDependencies": {

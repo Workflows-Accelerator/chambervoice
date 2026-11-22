@@ -1,4 +1,6 @@
-node_modules/
+node_modules
+.worktrees/
+.opencode/
 .DS_Store
 
 # Compiled modules beside their .ts sources. Only service/main.js and
@@ -9,9 +11,3 @@ node_modules/
 service/*.js
 !service/main.js
 shared/*.js
-# live/main.js and live/worklet.js are real shipped build outputs, served at
-# /live/main.js and /live/worklet.js; without them the voice window cannot
-# load at all on a fresh checkout that never ran the build.
-live/*.js
-!live/main.js
-!live/worklet.js

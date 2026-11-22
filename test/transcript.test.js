@@ -1,7 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { loadSource } from './helpers/load.js';
 
-import { TranscriptLog } from '../service/main.js';
+const { TranscriptLog } = await loadSource('shared/transcript.ts');
 
 describe('TranscriptLog', () => {
   test('joins streamed fragments of one turn into a single entry', () => {

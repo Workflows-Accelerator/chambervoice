@@ -13,7 +13,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel, modelDisplayName } from '../service/main.js';
+import { loadSource } from './helpers/load.js';
+
+const { DEFAULT_GEMINI_MODEL, normalizeGeminiModel, modelDisplayName } = await loadSource('shared/model.ts');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -22,14 +24,15 @@ describe('DEFAULT_GEMINI_MODEL', () => {
     assert.match(DEFAULT_GEMINI_MODEL, /^models\/.+/);
   });
 
-  test('the manifest and panel markup agree with it', () => {
+  test('the service starts from it, and no manifest setting restates it', () => {
+    // The default used to be repeated in the manifest's model setting. The
+    // setting is gone; the one runtime source is `shared/model.ts`.
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-    const settings = pkg.openchamber.contributes.integration.settings;
-    const modelSetting = settings.find((s) => s.id === 'model');
-    assert.ok(
-      modelSetting.label.includes(DEFAULT_GEMINI_MODEL),
-      `manifest advertises "${modelSetting.label}" but the default is ${DEFAULT_GEMINI_MODEL}`
-    );
+    assert.equal(pkg.openchamber.contributes.integration, undefined, 'no integration setting may restate the model');
+
+    const server = fs.readFileSync(path.join(root, 'service', 'server.ts'), 'utf8');
+    assert.match(server, /DEFAULT_GEMINI_MODEL/, 'the service imports the shared default');
+    assert.match(server, /model:\s*DEFAULT_GEMINI_MODEL/, 'a panel-less service starts on the shared default');
   });
 });
 

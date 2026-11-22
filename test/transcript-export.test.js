@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTranscriptForClipboard } from '../service/main.js';
+import { loadSource } from './helpers/load.js';
+
+const { formatTranscriptForClipboard } = await loadSource('shared/transcript-export.ts');
 
 test('formatTranscriptForClipboard formats transcript entries cleanly', () => {
   const items = [

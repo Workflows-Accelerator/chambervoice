@@ -2,27 +2,54 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChamberVoice Live</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ChamberVoice</title>
   <style>
+    /* Every visible colour below is a host token. The literal after the comma
+       is the fallback for a preview outside the host (`var()` resolves before
+       paint, so a host theme always wins); it is the only place in this
+       stylesheet a colour is written down. The orb's palette is derived from
+       `--primary` at runtime in `orb.ts`. */
     :root {
-      --bg: var(--surface-background, var(--oc-bg, #0b0f17));
-      --surf: var(--surface-elevated, var(--oc-elevated, #121824));
-      --surf-muted: var(--surface-muted, var(--oc-muted-surface, #182030));
-      --surf-subtle: var(--surface-subtle, var(--oc-subtle, #1e293b));
-      --border-col: var(--interactive-border, var(--oc-border, #202a3c));
-      --border-subtle: rgba(255, 255, 255, 0.07);
-      --txt: var(--surface-foreground, var(--oc-fg, #f1f5f9));
-      --txt-muted: var(--surface-muted-foreground, var(--oc-muted, #94a3b8));
-      --txt-faint: rgba(255, 255, 255, 0.35);
-      --prim: var(--primary, var(--oc-primary, #3b82f6));
-      --prim-fg: var(--primary-foreground, var(--oc-primary-fg, #ffffff));
-      --succ: var(--status-success, var(--oc-success, #10b981));
-      --warn: var(--status-warning, var(--oc-warning, #f59e0b));
-      --err: var(--status-error, var(--oc-error, #ef4444));
-      --rad: var(--radius, var(--oc-radius, 6px));
-      --font-family: var(--font-sans, var(--oc-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif));
-      --mono-family: var(--font-mono, var(--oc-mono, ui-monospace, "SF Mono", monospace));
+      --bg: var(--surface-background, #0b0b0c);
+      --surf: var(--surface-elevated, #141416);
+      --surf-muted: var(--surface-muted, #1d1d20);
+      --surface-subtle: var(--surface-subtle, #26262a);
+      --border: var(--interactive-border, #35353a);
+      --border-subtle: color-mix(in srgb, var(--interactive-border, #35353a) 55%, transparent);
+      --hover: var(--interactive-hover, #26262a);
+      --txt: var(--surface-foreground, #ededea);
+      --txt-muted: var(--surface-muted-foreground, #a8a8a2);
+      /* 92 % of the muted foreground composites to a small-print grey that
+         still clears 4.5:1 on every panel surface in both host themes; the
+         light theme's muted surface needs the higher weight. */
+      --txt-faint: color-mix(in srgb, var(--surface-muted-foreground, #a8a8a2) 92%, transparent);
+      --accent: var(--primary, #d99a00);
+      --accent-soft: color-mix(in srgb, var(--primary, #d99a00) 14%, transparent);
+      --accent-edge: color-mix(in srgb, var(--primary, #d99a00) 45%, transparent);
+      --on-accent: var(--primary-foreground, #0b0b0c);
+      --succ: var(--status-success, #2ea043);
+      --warn: var(--status-warning, #b8860b);
+      --err: var(--status-error, #d1242f);
+      --info: var(--status-info, #2563eb);
+      --on-danger: var(--surface-background, #0b0b0c);
+      --focus: var(--interactive-focus-ring, #6ea8fe);
+      --rad: var(--radius, 9px);
+      --control-rad: calc(var(--rad) - 2px);
+      --font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      --mono-family: var(--font-mono, ui-monospace, "SF Mono", monospace);
+    }
+
+    /* The host's light accent is a mid-tone orange whose own
+       `--primary-foreground` is near-white (3.4:1). Dark ink on that fill is
+       4.6:1, so the light theme takes the host text colour for filled accent
+       controls; the dark theme keeps the host's primary-foreground. */
+    :root[data-oc-theme="light"] {
+      --on-accent: var(--surface-foreground, #1a1a1a);
+      /* The same 86 % alpha that reads as faint on the dark surfaces lands at
+         4.16:1 on the light muted surface. 94 % keeps the small print lighter
+         than body text and clears 4.9:1 on the darkest panel surface. */
+      --txt-faint: color-mix(in srgb, var(--surface-muted-foreground, #5f524c) 94%, transparent);
     }
 
     * {
@@ -31,526 +58,573 @@
       padding: 0;
     }
 
+    html,
     body {
-      background-color: var(--bg);
+      height: 100%;
+    }
+
+    body {
+      background:
+        radial-gradient(110% 70% at 50% -6%, var(--accent-soft), transparent 58%),
+        var(--bg);
       color: var(--txt);
       font-family: var(--font-family);
-      font-size: 12.5px;
+      font-size: 13px;
       line-height: 1.45;
-      display: flex;
-      flex-direction: column;
-      height: 100vh;
       overflow: hidden;
       user-select: none;
       -webkit-font-smoothing: antialiased;
     }
 
-    /* Top Toolbar */
-    .top-toolbar {
+    .shell {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    /* ---------- top bar ---------- */
+
+    .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--border-col);
-      background: var(--surf);
-      flex-shrink: 0;
       gap: 10px;
+      padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 4px;
+      flex: 0 0 auto;
     }
 
-    .toolbar-left {
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      color: var(--txt-muted);
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .brand-mark {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: radial-gradient(
+        circle at 34% 28%,
+        color-mix(in srgb, var(--accent) 32%, var(--txt)),
+        var(--accent) 55%,
+        color-mix(in srgb, var(--accent) 55%, var(--bg))
+      );
+      box-shadow: 0 0 16px var(--accent-soft);
+      flex-shrink: 0;
+    }
+
+    .topbar-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      flex-shrink: 0;
     }
 
     .status-badge {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 3px 9px;
-      border-radius: 9999px;
-      font-size: 11px;
-      font-weight: 500;
-      background-color: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--border-subtle);
-      color: var(--txt-muted);
+      padding: 5px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      color: var(--txt-faint);
+      font-size: 10.5px;
     }
 
     .status-badge.live {
-      background-color: rgba(16, 185, 129, 0.1);
-      border-color: rgba(16, 185, 129, 0.3);
-      color: var(--succ);
+      color: var(--success-text, var(--succ));
     }
 
     .status-badge.speaking {
-      background-color: rgba(139, 92, 246, 0.12);
-      border-color: rgba(139, 92, 246, 0.35);
-      color: #c4b5fd;
-    }
-
-    .status-badge.error {
-      background-color: rgba(239, 68, 68, 0.1);
-      border-color: rgba(239, 68, 68, 0.3);
-      color: var(--err);
-    }
-
-    .status-badge.cost-badge {
-      background-color: rgba(59, 130, 246, 0.08);
-      border-color: rgba(59, 130, 246, 0.25);
-      color: #93c5fd;
-      font-family: var(--mono-family);
-      font-weight: 600;
-      letter-spacing: 0.02em;
-    }
-
-    .cost-hud {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      width: 100%;
-      margin-top: 8px;
-      padding: 6px 10px;
-      background: var(--surf-muted);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--rad);
-      font-size: 11px;
-    }
-
-    .cost-hud-col {
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-      min-width: 0;
-    }
-
-    .cost-hud-label {
-      font-size: 9.5px;
-      font-weight: 500;
-      color: var(--txt-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .cost-hud-val {
-      font-size: 11px;
-      font-weight: 600;
-      font-family: var(--mono-family);
       color: var(--txt);
     }
 
-    .cost-hud-val.cost-highlight {
-      color: #60a5fa;
-    }
-
-    .cost-hud-divider {
-      width: 1px;
-      height: 20px;
-      background: var(--border-subtle);
+    .status-badge.error {
+      color: var(--error-text, var(--err));
     }
 
     .status-dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background-color: currentColor;
+      background: currentColor;
+      box-shadow: 0 0 8px currentColor;
     }
 
-    .toolbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    button.btn {
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--border-col);
-      color: var(--txt);
-      padding: 4px 10px;
-      border-radius: var(--rad);
-      cursor: pointer;
-      font-size: 11.5px;
-      font-weight: 500;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      transition: background 0.15s ease, border-color 0.15s ease;
-      height: 28px;
-    }
-
-    button.btn:hover {
-      background: rgba(255, 255, 255, 0.09);
-      border-color: rgba(255, 255, 255, 0.18);
-    }
-
-    button.btn-primary {
-      background: var(--prim);
-      border-color: var(--prim);
-      color: var(--prim-fg);
-    }
-
-    button.btn-primary:hover {
-      filter: brightness(1.1);
-    }
-
-    button.btn-danger {
-      background: rgba(239, 68, 68, 0.15);
-      border-color: rgba(239, 68, 68, 0.4);
-      color: var(--err);
-    }
-
-    button.btn-danger:hover {
-      background: rgba(239, 68, 68, 0.25);
-    }
-
-    button.btn-stop {
-      background: #dc2626;
-      border-color: #ef4444;
-      color: white;
-      font-weight: 600;
-      animation: pulse-stop 2s infinite;
-    }
-
-    @keyframes pulse-stop {
-      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
-      70% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-    }
-
-    button.btn-icon-only {
-      width: 28px;
+    /* The plain status line under the orb is the visible state. The badge keeps
+       the text for assistive tech without adding a second heading. */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
       padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
-    /* Main Scroll Area */
-    .content-container {
-      display: flex;
-      flex-direction: column;
-      flex: 1;
+    .icon-btn {
+      width: 38px;
+      height: 38px;
+      display: inline-grid;
+      place-items: center;
+      border-radius: 12px;
+      border: 1px solid var(--border-subtle);
+      background: var(--surface-subtle);
+      color: var(--txt-muted);
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--hover);
+      border-color: var(--border);
+      color: var(--txt);
+    }
+
+    .icon-btn[aria-expanded="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-edge);
+      color: var(--txt);
+    }
+
+    .icon-btn svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    /* ---------- stage ---------- */
+
+    .stage {
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
-      padding: 12px 14px;
-      gap: 12px;
+      overscroll-behavior: contain;
+      padding: 4px 20px calc(22px + env(safe-area-inset-bottom, 0px));
     }
 
-    /* Ambient Waveform Card */
-    .waveform-card {
-      background: var(--surf);
-      border: 1px solid var(--border-col);
-      border-radius: var(--rad);
-      padding: 12px 14px;
+    .stage-inner {
+      min-height: 100%;
+      margin: auto;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      position: relative;
+      gap: 20px;
+      text-align: center;
     }
 
-    #waveCanvas {
+    .orb-stage {
+      width: min(70vw, 46vh, 340px);
+      min-width: 150px;
+      aspect-ratio: 1;
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      pointer-events: none;
+    }
+
+    #orbCanvas {
       width: 100%;
-      height: 48px;
+      height: 100%;
       display: block;
     }
 
-    .voice-status-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      width: 100%;
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px solid var(--border-subtle);
-    }
-
-    .voice-status-text {
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--txt-muted);
-    }
-
-    .voice-activity-label {
-      font-size: 10.5px;
-      font-family: var(--mono-family);
-      color: var(--txt-faint);
-    }
-
-    /* Section Cards */
-    .section-card {
-      background: var(--surf);
-      border: 1px solid var(--border-col);
-      border-radius: var(--rad);
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .section-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .section-title {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--txt-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-
-    /* Sessions List */
-    .session-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      max-height: 190px;
-      overflow-y: auto;
-    }
-
-    .session-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 8px 10px;
-      background: var(--surf-muted);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--rad);
-      font-size: 12px;
-    }
-
-    .session-item.alert-permission {
-      border-color: rgba(245, 158, 11, 0.5);
-      background: rgba(245, 158, 11, 0.07);
-    }
-
-    .session-item.alert-question {
-      border-color: rgba(59, 130, 246, 0.5);
-      background: rgba(59, 130, 246, 0.07);
-    }
-
-    .session-meta {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      overflow: hidden;
-      min-width: 0;
-    }
-
-    .session-title-text {
-      font-weight: 500;
+    .status-line {
+      min-height: 1.5em;
+      max-width: 34ch;
+      margin: 0;
       color: var(--txt);
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: -0.005em;
+    }
+
+    .activity-line {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
       white-space: nowrap;
+    }
+
+    /* The visible degraded/reconnecting notice. Deliberately not a live region:
+       `liveStatus` is the one announced state; this line is the actionable
+       visual detail beside it. */
+    .notice-line {
+      max-width: 36ch;
+      margin: -10px 0 0;
+      color: var(--txt-muted);
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+
+    .notice-line.warn {
+      color: var(--warn);
+      font-weight: 500;
+    }
+
+    .call-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      width: 100%;
+      max-width: 420px;
+      min-height: 50px;
+    }
+
+    /*
+     * The per-call scope: a select plus the name it resolves to. It sits above
+     * the call bar because it describes the call the button starts. A wider
+     * scope is muted rather than accented, so it reads as a departure from the
+     * default without looking like an error.
+     */
+    .scope-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 6px;
+      color: var(--txt-muted);
+      font-size: 11.5px;
+    }
+
+    .scope-caption {
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-size: 10px;
+      color: var(--txt-subtle, var(--txt-muted));
+    }
+
+    .scope-bar.wide .scope-select {
+      border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+      color: var(--txt);
+    }
+
+    .scope-target {
+      max-width: 24ch;
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    .session-worktree-text {
-      font-size: 10.5px;
+    .scope-bar.pending .scope-target {
+      opacity: 0.55;
+    }
+
+    .scope-bar.unconfirmed .scope-target {
+      color: var(--warning-text, var(--warn));
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 48px;
+      padding: 0 22px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surf);
+      color: var(--txt);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease,
+        box-shadow 0.14s ease, color 0.14s ease;
+    }
+
+    .pill-btn:hover:not(:disabled) {
+      background: var(--hover);
+    }
+
+    .pill-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    .pill-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    /* Filled accent. The label is the host's `--primary-foreground` in the
+       dark theme; the light block above swaps it for the readable foreground
+       on the host's mid-tone accent. Hover keeps the fill and lifts the
+       shadow, so the label's contrast cannot change under the pointer. */
+    .pill-btn.primary {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: var(--on-accent);
+      box-shadow:
+        0 10px 30px color-mix(in srgb, var(--accent) 32%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--on-accent) 24%, transparent);
+    }
+
+    .pill-btn.primary:hover:not(:disabled) {
+      background: var(--accent);
+      box-shadow:
+        0 12px 36px color-mix(in srgb, var(--accent) 46%, transparent),
+        inset 0 1px 0 color-mix(in srgb, var(--on-accent) 28%, transparent);
+    }
+
+    /* Filled error. Host exposes `--status-error` but no on-error text token;
+       the page background is the host's contrast partner for that fill in
+       both themes (4.7:1 light, 5.0:1 dark). */
+    .pill-btn.danger {
+      border-color: var(--err);
+      background: var(--err);
+      color: var(--on-danger);
+      box-shadow: 0 8px 26px color-mix(in srgb, var(--err) 28%, transparent);
+    }
+
+    .pill-btn.danger:hover:not(:disabled) {
+      background: var(--err);
+      box-shadow: 0 10px 32px color-mix(in srgb, var(--err) 42%, transparent);
+    }
+
+    .pill-btn.ghost {
+      border-color: var(--border-subtle);
+      background: var(--surface-subtle);
       color: var(--txt-muted);
-      font-family: var(--mono-family);
+      font-weight: 500;
     }
 
-    .session-actions {
+    .pill-btn.ghost:hover:not(:disabled) {
+      background: var(--hover);
+      border-color: var(--border);
+      color: var(--txt);
+    }
+
+    .pill-btn.ghost.is-muted {
+      border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+      background: color-mix(in srgb, var(--warn) 12%, transparent);
+      color: var(--warning-text, var(--warn));
+    }
+
+    .pill-btn.ghost.is-muted:hover:not(:disabled) {
+      border-color: color-mix(in srgb, var(--warn) 75%, transparent);
+      background: color-mix(in srgb, var(--warn) 18%, transparent);
+      color: var(--warning-text, var(--warn));
+    }
+
+    .pill-btn svg {
+      width: 17px;
+      height: 17px;
+      flex-shrink: 0;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    .usage-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 16px;
+      margin-top: -8px;
+      color: var(--txt-faint);
+      font-family: var(--mono-family);
+      font-size: 11px;
+      letter-spacing: 0.02em;
+    }
+
+    .usage-sep {
+      opacity: 0.55;
+    }
+
+    /* ---------- sheets ---------- */
+
+    .sheet {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: calc(16px + env(safe-area-inset-top, 0px)) 18px
+        calc(18px + env(safe-area-inset-bottom, 0px));
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      background:
+        radial-gradient(120% 60% at 50% -10%, var(--accent-soft), transparent 55%),
+        var(--surf);
+      animation: sheet-in 0.2s ease both;
+    }
+
+    @keyframes sheet-in {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+    }
+
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 38px;
+    }
+
+    .sheet-title {
+      color: var(--txt-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .sheet-head-actions {
       display: flex;
       align-items: center;
       gap: 6px;
-      flex-shrink: 0;
-      margin-left: 8px;
     }
 
-    .activity-pill {
-      font-size: 9.5px;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-    }
-
-    .activity-pill.running {
-      background: rgba(59, 130, 246, 0.15);
-      color: var(--prim);
-      border: 1px solid rgba(59, 130, 246, 0.3);
-    }
-
-    .activity-pill.waiting-permission {
-      background: rgba(245, 158, 11, 0.15);
-      color: var(--warn);
-      border: 1px solid rgba(245, 158, 11, 0.3);
-    }
-
-    .activity-pill.waiting-question {
-      background: rgba(139, 92, 246, 0.15);
-      color: #a78bfa;
-      border: 1px solid rgba(139, 92, 246, 0.3);
-    }
-
-    .activity-pill.idle {
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--txt-muted);
+    .text-btn {
+      min-height: 34px;
+      padding: 0 11px;
+      border-radius: 10px;
       border: 1px solid var(--border-subtle);
+      background: transparent;
+      color: var(--txt-muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
     }
 
-    /* Live Transcript */
-    .transcript-container {
-      flex: 1;
-      min-height: 220px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    .text-btn:hover {
+      background: var(--hover);
+      color: var(--txt);
     }
 
     .transcript-box {
-      flex: 1;
-      background: var(--surf-muted);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--rad);
-      padding: 10px 12px;
-      overflow-y: auto;
+      flex: 1 1 240px;
+      min-height: 150px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
+      padding: 14px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      background: var(--surface-subtle);
+      overflow-y: auto;
       user-select: text;
     }
 
-    .command-bar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-top: 2px;
-    }
-
-    .command-input {
-      flex: 1;
-      background: var(--bg);
-      border: 1px solid var(--border-col);
-      color: var(--txt);
-      padding: 6px 10px;
-      border-radius: var(--rad);
+    .empty-state {
+      margin: auto;
+      padding: 16px;
+      color: var(--txt-faint);
       font-size: 12px;
-      font-family: inherit;
-      outline: none;
-    }
-
-    .command-input:focus {
-      border-color: var(--prim);
-    }
-
-    .quick-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-      margin-top: 2px;
-    }
-
-    .quick-btn {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border-subtle);
-      color: var(--txt-muted);
-      padding: 3px 8px;
-      border-radius: var(--rad);
-      font-size: 11px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .quick-btn:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--txt);
-      border-color: var(--border-col);
+      text-align: center;
     }
 
     .message-row {
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 3px;
     }
 
     .message-row.user {
       align-items: flex-end;
     }
 
-    .message-row.model {
+    .message-row.assistant,
+    .message-row.tool {
       align-items: flex-start;
     }
 
     .message-bubble {
-      padding: 7px 11px;
-      border-radius: var(--rad);
       max-width: 88%;
-      font-size: 12px;
-      line-height: 1.45;
+      padding: 8px 12px;
+      border-radius: 14px;
+      font-size: 12.5px;
+      line-height: 1.5;
       position: relative;
     }
 
     .message-bubble.user {
-      background: var(--prim);
-      color: var(--prim-fg);
-      border-bottom-right-radius: 2px;
+      border-bottom-right-radius: 4px;
+      background: var(--accent);
+      color: var(--on-accent);
     }
 
-    .message-bubble.model {
+    .message-bubble.assistant {
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
       background: var(--surf);
-      border: 1px solid var(--border-col);
       color: var(--txt);
-      border-bottom-left-radius: 2px;
+    }
+
+    .message-bubble.dim {
+      opacity: 0.55;
+      font-style: italic;
     }
 
     .message-bubble.log {
-      background: rgba(255, 255, 255, 0.04);
+      width: 100%;
+      max-width: 100%;
       border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--surface-subtle);
       color: var(--txt-muted);
       font-family: var(--mono-family);
       font-size: 11px;
-      width: 100%;
-      max-width: 100%;
-      border-radius: 4px;
     }
 
     .message-bubble.error,
     .message-bubble.log.error {
-      background: rgba(239, 68, 68, 0.12);
-      border: 1px solid rgba(239, 68, 68, 0.4);
-      color: #fca5a5;
-      position: relative;
       padding-right: 68px;
+      border: 1px solid color-mix(in srgb, var(--err) 45%, transparent);
+      background: color-mix(in srgb, var(--err) 12%, transparent);
+      color: var(--error-text, var(--err));
+    }
+
+    .message-bubble.log.notice {
+      border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+      background: color-mix(in srgb, var(--warn) 10%, transparent);
+      color: var(--warning-text, var(--warn));
+    }
+
+    .message-bubble.log.success {
+      border-color: color-mix(in srgb, var(--succ) 30%, transparent);
+      background: color-mix(in srgb, var(--succ) 10%, transparent);
+      color: var(--success-text, var(--succ));
     }
 
     .error-copy-btn {
       position: absolute;
       top: 6px;
       right: 6px;
-      background: rgba(239, 68, 68, 0.25);
-      border: 1px solid rgba(239, 68, 68, 0.5);
-      color: #fee2e2;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid color-mix(in srgb, var(--err) 55%, transparent);
+      background: color-mix(in srgb, var(--err) 22%, transparent);
+      color: var(--error-text, var(--err));
+      font-family: var(--font-family);
       font-size: 10px;
       font-weight: 600;
-      padding: 3px 8px;
-      border-radius: 4px;
       cursor: pointer;
-      line-height: 1.2;
-      font-family: var(--font-family);
-      transition: background 0.15s;
     }
 
-    .error-copy-btn:hover {
-      background: rgba(239, 68, 68, 0.45);
-    }
-
-    .message-bubble.log.notice {
-      background: rgba(245, 158, 11, 0.08);
-      border-color: rgba(245, 158, 11, 0.25);
-      color: #fcd34d;
-    }
-
-    .message-bubble.log.success {
-      background: rgba(16, 185, 129, 0.08);
-      border-color: rgba(16, 185, 129, 0.25);
-      color: #86efac;
-    }
-
-    /* A turn still receiving streamed fragments carries a caret, so a partial
-       sentence reads as in progress rather than as a finished message. */
     .message-bubble.streaming::after {
       content: '';
       display: inline-block;
@@ -560,227 +634,794 @@
       vertical-align: -2px;
       background: currentColor;
       opacity: 0.5;
-      animation: oc-caret-blink 1s steps(2, start) infinite;
+      animation: caret-blink 1s steps(2, start) infinite;
     }
 
-    @keyframes oc-caret-blink {
-      to { visibility: hidden; }
+    @keyframes caret-blink {
+      to {
+        visibility: hidden;
+      }
     }
 
     .message-time {
+      color: var(--txt-faint);
       font-size: 10px;
+    }
+
+    .composer {
+      display: flex;
+      gap: 8px;
+    }
+
+    /* Host control geometry: a 32 px field, the host's control radius, the host
+       field fill and a hairline token border. The provider trigger below keeps
+       the host's 36 px select height. */
+    .command-input,
+    .form-input {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--control-rad);
+      background: var(--surf);
+      color: var(--txt);
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .command-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .command-input::placeholder,
+    .form-input::placeholder {
       color: var(--txt-faint);
     }
 
-    /* Settings Drawer */
-    .settings-panel {
-      display: none;
-      background: var(--surf);
-      border: 1px solid var(--border-col);
-      border-radius: var(--rad);
-      padding: 14px;
-      gap: 10px;
-      flex-direction: column;
+    .composer .pill-btn {
+      min-height: 32px;
+      padding: 0 14px;
+      border-radius: var(--control-rad);
+      font-size: 13px;
     }
 
-    .settings-panel.open {
+    .quick-actions {
       display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .quick-btn {
+      min-height: 34px;
+      padding: 0 11px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--txt-muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+
+    .quick-btn:hover {
+      border-color: var(--border);
+      background: var(--interactive-hover);
+      color: var(--txt);
     }
 
     .form-group {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
     }
 
     .form-label {
-      font-size: 11px;
-      font-weight: 500;
       color: var(--txt-muted);
+      font-size: 11.5px;
+      font-weight: 500;
     }
 
-    .form-input {
-      background: var(--bg);
-      border: 1px solid var(--border-col);
-      color: var(--txt);
-      padding: 5px 9px;
-      border-radius: var(--rad);
-      font-size: 12px;
-      font-family: inherit;
-      outline: none;
-    }
+    /* Host select geometry moved into `.cv-trigger` below: the control is no
+       longer a native select, and the chevron is part of it. */
 
-    .form-input:focus {
-      border-color: var(--prim);
-    }
-
-    .empty-state {
-      text-align: center;
-      padding: 16px;
+    .settings-hint {
       color: var(--txt-faint);
       font-size: 11.5px;
+      line-height: 1.5;
+    }
+
+    /* ---------- one selector for Scope, Provider, Model and Voice ---------- */
+
+    /*
+     * The native select's geometry, on a control that keeps focus while its
+     * list is open. Every colour is a host token; the chevron is drawn so the
+     * OS arrow never appears. A list is fixed, so a scrolling sheet cannot clip
+     * it, and its width is clamped against the viewport in `combobox.ts`.
+     */
+    .cv-trigger {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      height: 36px;
+      padding: 0 30px 0 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--control-rad);
+      background: var(--surf);
+      color: var(--txt);
+      font-family: inherit;
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+      outline: none;
+      user-select: none;
+    }
+
+    .cv-trigger-value {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cv-chevron {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      width: 14px;
+      height: 14px;
+      color: var(--txt-muted);
+      transform: translateY(-50%);
+      pointer-events: none;
+    }
+
+    .cv-trigger:hover {
+      background: var(--hover);
+    }
+
+    .cv-trigger[aria-expanded="true"] {
+      background: var(--hover);
+    }
+
+    .cv-trigger[aria-disabled="true"] {
+      opacity: 0.5;
+      cursor: default;
+      background: var(--surf);
+    }
+
+    .cv-trigger:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .cv-combo {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    /* Model and Voice keep free text; the suggestion button is an affordance,
+       not a second tab stop. */
+    .cv-combo .form-input {
+      height: 36px;
+      padding-right: 34px;
+    }
+
+    .cv-combo-toggle {
+      position: absolute;
+      right: 6px;
+      width: 24px;
+      height: 24px;
+      display: inline-grid;
+      place-items: center;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--txt-muted);
+      cursor: pointer;
+    }
+
+    .cv-combo-toggle:hover {
+      background: var(--hover);
+    }
+
+    .cv-combo-toggle:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .cv-combo-toggle:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .cv-popup {
+      position: fixed;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 160px;
+      max-height: 320px;
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: var(--rad);
+      background: var(--surf-muted);
+      color: var(--txt);
+    }
+
+    .cv-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 32px;
+      padding: 6px 8px;
+      border-radius: calc(var(--rad) - 3px);
+      font-size: 12.5px;
+      text-align: left;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .cv-option[data-active="true"] {
+      background: var(--hover);
+    }
+
+    .cv-option-label {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cv-option-hint {
+      flex: 0 0 auto;
+      color: var(--txt-muted);
+      font-size: 11px;
+    }
+
+    .cv-check {
+      flex: 0 0 auto;
+      width: 14px;
+      color: var(--txt);
+      visibility: hidden;
+    }
+
+    .cv-option[aria-selected="true"] .cv-check {
+      visibility: visible;
+    }
+
+    .cv-empty {
+      padding: 8px;
+      color: var(--txt-muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    /* Compact in-call scope: the same control at the bar's size. */
+    .scope-select {
+      width: auto;
+      height: 28px;
+      min-height: 28px;
+      padding: 2px 24px 2px 8px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      background: transparent;
+      font-size: 11.5px;
+      display: inline-flex;
+      gap: 6px;
+    }
+
+    .scope-select .cv-chevron {
+      right: 7px;
+      width: 12px;
+      height: 12px;
+    }
+
+    .scope-select .cv-trigger-value {
+      max-width: 22ch;
+    }
+
+    .scope-select:hover {
+      background: var(--hover);
+    }
+
+    .scope-select[aria-expanded="true"] {
+      background: var(--hover);
+      border-color: var(--border);
+    }
+
+    @media (pointer: coarse) {
+      .scope-select {
+        height: 36px;
+      }
+      .cv-option {
+        min-height: 44px;
+      }
+    }
+
+    .sheet-divider {
+      height: 1px;
+      margin: 4px 0;
+      background: var(--border-subtle);
+    }
+
+    .usage-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+      gap: 8px;
+    }
+
+    .usage-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 9px 11px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 11px;
+      background: var(--surface-subtle);
+    }
+
+    .usage-label {
+      color: var(--txt-faint);
+      font-size: 9.5px;
+      font-weight: 500;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    .usage-value {
+      color: var(--txt);
+      font-family: var(--mono-family);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .cost-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      color: var(--txt);
+      font-family: var(--mono-family);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .count-badge {
+      padding: 3px 8px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      color: var(--txt-muted);
+      font-size: 10.5px;
+    }
+
+    .session-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .session-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 11px;
+      background: var(--surface-subtle);
+      font-size: 12px;
+    }
+
+    .session-item.alert-permission {
+      border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+      background: color-mix(in srgb, var(--warn) 7%, transparent);
+    }
+
+    .session-item.alert-question {
+      border-color: var(--accent-edge);
+      background: var(--accent-soft);
+    }
+
+    .session-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .session-title-text {
+      overflow: hidden;
+      color: var(--txt);
+      font-weight: 500;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-worktree-text {
+      overflow: hidden;
+      color: var(--txt-faint);
+      font-family: var(--mono-family);
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .activity-pill {
+      padding: 2px 6px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 5px;
+      color: var(--txt-muted);
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .activity-pill.running {
+      border-color: var(--accent-edge);
+      background: var(--accent-soft);
+      color: var(--txt);
+    }
+
+    .activity-pill.waiting-permission {
+      border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+      background: color-mix(in srgb, var(--warn) 15%, transparent);
+      color: var(--warning-text, var(--warn));
+    }
+
+    .activity-pill.waiting-question {
+      border-color: color-mix(in srgb, var(--info) 40%, transparent);
+      background: color-mix(in srgb, var(--info) 15%, transparent);
+      color: var(--info-text, var(--info));
+    }
+
+    .jump-btn {
+      min-height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      background: transparent;
+      color: var(--txt-muted);
+      font-family: inherit;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+
+    .jump-btn:hover {
+      background: var(--interactive-hover);
+      color: var(--txt);
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
+    @media (max-height: 560px) {
+      .stage-inner {
+        gap: 12px;
+      }
+      .orb-stage {
+        width: min(52vw, 34vh, 240px);
+      }
+      .status-line {
+        font-size: 13.5px;
+      }
     }
   </style>
 </head>
 <body>
-
-  <!-- Top Toolbar -->
-  <header class="top-toolbar">
-    <div class="toolbar-left">
-      <div id="statusBadge" class="status-badge">
-        <span class="status-dot"></span>
-        <span id="statusText">Disconnected</span>
+  <div class="shell">
+    <header id="pageTopbar" class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>ChamberVoice</span>
       </div>
-      <div id="costBadge" class="status-badge cost-badge" style="display: none;" title="Estimated session cost">
-        <span class="cost-currency-symbol">$</span>
-        <span id="costBadgeValue">0.0000</span>
+      <div class="topbar-actions">
+        <div id="statusBadge" class="status-badge" aria-hidden="true">
+          <span class="status-dot"></span>
+          <span id="statusText" class="sr-only">Disconnected</span>
+        </div>
+        <button id="btnTranscript" class="icon-btn" type="button" aria-label="Open transcript" aria-expanded="false" title="Transcript">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.4-.7L3 21l1.8-4.6A8.4 8.4 0 1 1 21 11.5z" />
+            <line x1="8" y1="10" x2="16" y2="10" />
+            <line x1="8" y1="14" x2="13" y2="14" />
+          </svg>
+        </button>
+        <button id="btnSettings" class="icon-btn" type="button" aria-label="Open settings" aria-expanded="false" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
       </div>
-      <button id="btnStopAudio" class="btn btn-stop" style="display: none;" title="Immediately stop assistant audio playback">
-        Stop Speaking
-      </button>
-    </div>
-    <div class="toolbar-actions">
-      <button id="btnMute" class="btn" title="Mute/Unmute microphone">
-        <span id="muteLabel">Mute</span>
-      </button>
-      <button id="btnConnect" class="btn btn-primary" title="Open Web Voice Window (Microphone input requires web window)">
-        <span id="connectLabel">Open Voice Window</span>
-      </button>
-      <button id="btnSettings" class="btn btn-icon-only" title="Settings">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3"/>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-        </svg>
-      </button>
-    </div>
-  </header>
+    </header>
 
-  <!-- Main Content -->
-  <main class="content-container">
+    <main id="pageStage" class="stage">
+      <div class="stage-inner">
+        <div class="orb-stage">
+          <canvas id="orbCanvas" role="img" aria-label="Voice activity"></canvas>
+        </div>
 
-    <!-- Ambient Waveform Soundbar -->
-    <section class="waveform-card">
-      <canvas id="waveCanvas" width="600" height="48"></canvas>
-      <div class="voice-status-row">
-        <div id="voiceStatusText" class="voice-status-text">Desktop App: Mic requires Web Voice window</div>
-        <div id="voiceActivityLabel" class="voice-activity-label">Model: gemini-3.8-live</div>
+        <p id="voiceStatusText" class="status-line" aria-hidden="true">Microphone is off.</p>
+        <p id="voiceActivityLabel" class="activity-line" aria-hidden="true">Ready</p>
+        <p id="noticeLine" class="notice-line" hidden></p>
+
+        <div id="scopeBar" class="scope-bar" title="What this call can read and act on.">
+          <span id="scopeCaption" class="scope-caption">Scope</span>
+          <div
+            id="scopeSelect"
+            class="scope-select cv-trigger"
+            role="combobox"
+            tabindex="0"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-labelledby="scopeCaption"
+          >
+            <span class="cv-trigger-value">This session</span>
+            <svg class="cv-chevron" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor">
+              <path d="M12 13.172l4.95-4.95 1.414 1.414L12 16 5.636 9.636 7.05 8.222z" />
+            </svg>
+          </div>
+          <span id="scopeTarget" class="scope-target">no session open</span>
+        </div>
+
+        <div class="call-bar" role="group" aria-label="Call controls">
+          <button id="btnMute" class="pill-btn ghost" type="button" aria-label="Mute microphone" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+              <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+              <line x1="12" y1="18" x2="12" y2="22" />
+            </svg>
+            <span id="muteLabel">Mute</span>
+          </button>
+
+          <button id="btnStopAudio" class="pill-btn ghost" type="button" title="Stop the assistant's reply" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            </svg>
+            <span>Stop reply</span>
+          </button>
+
+          <button id="btnConnect" class="pill-btn primary" type="button" title="Start a spoken conversation">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8.1 9.5a16 16 0 0 0 6.4 6.4l1.1-1.1a2 2 0 0 1 2.1-.5c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z" />
+            </svg>
+            <span id="connectLabel">Call</span>
+          </button>
+
+          <button id="btnRetry" class="pill-btn ghost" type="button" title="Try again" hidden>Retry</button>
+        </div>
+
+        <div id="usageStrip" class="usage-strip" hidden>
+          <span id="hudDuration">0:00</span>
+          <span class="usage-sep">·</span>
+          <span id="hudCostTotal">—</span>
+        </div>
       </div>
-      <!-- Real-time Cost & Token Breakdown HUD -->
-      <div id="costHud" class="cost-hud">
-        <div class="cost-hud-col">
-          <span class="cost-hud-label">Est. Cost</span>
-          <span id="hudCostTotal" class="cost-hud-val cost-highlight">$0.0000</span>
+    </main>
+
+    <!-- The one live region. It sits beside the sheets rather than inside the
+         stage so that opening a sheet, which makes the page inert, never
+         silences the call state. The visible status line above is aria-hidden
+         and repeats this text. -->
+    <p id="liveStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+
+    <!-- Transcript and composer, opened on demand. -->
+    <section id="transcriptSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="transcriptTitle" hidden>
+      <div class="sheet-head">
+        <span id="transcriptTitle" class="sheet-title">Transcript</span>
+        <div class="sheet-head-actions">
+          <button id="btnCopyTranscript" class="text-btn" type="button">Copy</button>
+          <button id="btnClearTranscript" class="text-btn" type="button">Clear</button>
+          <button id="btnCloseTranscript" class="icon-btn" type="button" aria-label="Close transcript" title="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18" />
+              <line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
         </div>
-        <div class="cost-hud-divider"></div>
-        <div class="cost-hud-col">
-          <span class="cost-hud-label">Audio In / Out</span>
-          <span id="hudAudioTokens" class="cost-hud-val">0 / 0</span>
-        </div>
-        <div class="cost-hud-divider"></div>
-        <div class="cost-hud-col">
-          <span class="cost-hud-label">Text / Think</span>
-          <span id="hudTextTokens" class="cost-hud-val">0 / 0</span>
-        </div>
-        <div class="cost-hud-divider"></div>
-        <div class="cost-hud-col">
-          <span class="cost-hud-label">Total Tokens</span>
-          <span id="hudTotalTokens" class="cost-hud-val">0</span>
-        </div>
-        <div class="cost-hud-divider"></div>
-        <div class="cost-hud-col">
-          <span class="cost-hud-label">Standby Saved</span>
-          <span id="hudStandbySaved" class="cost-hud-val" style="color: var(--succ);">$0.0000</span>
-        </div>
+      </div>
+
+      <div id="transcriptBox" class="transcript-box">
+        <div class="empty-state">Voice and tool lines will appear here.</div>
+      </div>
+
+      <div class="composer">
+        <input type="text" id="inputCommand" class="command-input" placeholder="Type a line for the model…" />
+        <button id="btnSendCommand" class="pill-btn primary" type="button">Send</button>
+      </div>
+
+      <div class="quick-actions">
+        <button class="quick-btn" type="button" data-prompt="List all active agent sessions, worktrees, and their statuses">List sessions</button>
+        <button class="quick-btn" type="button" data-prompt="Check if any agent is currently waiting for permission or input">Check permissions</button>
+        <button class="quick-btn" type="button" data-prompt="Summarize the current state of my worktrees">Worktree summary</button>
       </div>
     </section>
 
-    <!-- Settings Drawer -->
-    <div id="settingsDrawer" class="settings-panel">
-      <div class="section-title">Configuration</div>
+    <!-- Provider, usage and session detail, opened on demand. -->
+    <section id="settingsDrawer" class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
+      <div class="sheet-head">
+        <span id="settingsTitle" class="sheet-title">Settings</span>
+        <button id="btnCloseSettings" class="icon-btn" type="button" aria-label="Close settings" title="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <line x1="6" y1="6" x2="18" y2="18" />
+            <line x1="18" y1="6" x2="6" y2="18" />
+          </svg>
+        </button>
+      </div>
+
       <div class="form-group">
-        <label class="form-label" for="settingApiKey">Gemini API Key</label>
-        <input type="password" id="settingApiKey" class="form-input" placeholder="AIzaSy... (leave empty if configured in Integrations)" />
-      </div>
-      <div class="form-group">
-        <label class="form-label" for="settingModel">Model</label>
-        <!-- Populated from DEFAULT_GEMINI_MODEL on load; no hardcoded id here. -->
-        <input type="text" id="settingModel" class="form-input" />
-      </div>
-      <div class="form-group">
-        <label class="form-label" for="settingVoice">Voice</label>
-        <select id="settingVoice" class="form-input">
-          <option value="Puck" selected>Puck (Natural, conversational)</option>
-          <option value="Charon">Charon (Deep, steady)</option>
-          <option value="Aoede">Aoede (Clear, friendly)</option>
-          <option value="Fenrir">Fenrir (Authoritative)</option>
-          <option value="Kore">Kore (Smooth)</option>
-        </select>
-      </div>
-      <div class="form-group" id="groupSettingTaskboard">
-        <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
-          <span class="form-label" style="margin-bottom: 0;">Task Board Integration</span>
-          <input type="checkbox" id="settingTaskboard" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--prim);" />
-        </label>
-        <span id="taskboardHint" style="font-size: 11px; color: var(--txt-muted); display: block; margin-top: 3px;">
-          Enable voice queries for GitHub Task Board issues and to-dos
-        </span>
-      </div>
-      <div class="form-group" id="groupSettingThinking">
-        <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
-          <span class="form-label" style="margin-bottom: 0;">Extended Thinking</span>
-          <input type="checkbox" id="settingThinking" style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--prim);" />
-        </label>
-        <span id="thinkingHint" style="font-size: 11px; color: var(--txt-muted); display: block; margin-top: 3px;">
-          Enable model reasoning before speaking (for deeper brainstorming)
-        </span>
-        <div id="groupThinkingBudget" style="margin-top: 6px; display: none;">
-          <label class="form-label" for="settingThinkingBudget" style="font-size: 11px;">Thinking Budget (Tokens)</label>
-          <input type="number" id="settingThinkingBudget" class="form-input" value="1024" min="0" max="8192" step="256" style="padding: 4px 8px; font-size: 12px;" />
+        <span class="form-label" id="settingProviderLabel">Provider</span>
+        <div
+          id="settingProvider"
+          class="cv-trigger"
+          role="combobox"
+          tabindex="0"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-labelledby="settingProviderLabel"
+        >
+          <span class="cv-trigger-value">Gemini (gemini-live)</span>
+          <svg class="cv-chevron" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor">
+            <path d="M12 13.172l4.95-4.95 1.414 1.414L12 16 5.636 9.636 7.05 8.222z" />
+          </svg>
         </div>
       </div>
-      <div style="display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px;">
-        <button id="btnSaveSettings" class="btn btn-primary">Save Settings</button>
+      <div class="form-group">
+        <label class="form-label" for="settingKey" id="settingKeyLabel">API key</label>
+        <input
+          type="password"
+          id="settingKey"
+          class="form-input"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="Paste the key"
+        />
       </div>
-    </div>
+      <div class="form-group">
+        <label class="form-label" id="settingModelLabel" for="settingModel">Model</label>
+        <div class="cv-combo">
+          <input
+            type="text"
+            id="settingModel"
+            class="form-input"
+            role="combobox"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-autocomplete="list"
+            aria-labelledby="settingModelLabel"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="model id"
+          />
+          <button
+            id="settingModelToggle"
+            class="cv-combo-toggle"
+            type="button"
+            tabindex="-1"
+            aria-label="Show model suggestions"
+            title="Show model suggestions"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor">
+              <path d="M12 13.172l4.95-4.95 1.414 1.414L12 16 5.636 9.636 7.05 8.222z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" id="settingVoiceLabel" for="settingVoice">Voice</label>
+        <div class="cv-combo">
+          <input
+            type="text"
+            id="settingVoice"
+            class="form-input"
+            role="combobox"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-autocomplete="list"
+            aria-labelledby="settingVoiceLabel"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="voice (optional)"
+          />
+          <button
+            id="settingVoiceToggle"
+            class="cv-combo-toggle"
+            type="button"
+            tabindex="-1"
+            aria-label="Show voice suggestions"
+            title="Show voice suggestions"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor">
+              <path d="M12 13.172l4.95-4.95 1.414 1.414L12 16 5.636 9.636 7.05 8.222z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <span id="settingsHint" class="settings-hint">
+        The key is stored for this OpenChamber instance and sent only to ChamberVoice's local service, which the host proxies.
+      </span>
+      <div style="display: flex; justify-content: flex-end;">
+        <button id="btnSaveSettings" class="pill-btn primary" type="button">Save</button>
+      </div>
 
-    <!-- Active Sessions Section -->
-    <section class="section-card">
-      <div class="section-header">
-        <span class="section-title">Active Sessions</span>
-        <span id="sessionCountBadge" class="status-badge">0 active</span>
+      <div class="sheet-divider"></div>
+
+      <div class="section-head">
+        <span class="sheet-title">Usage</span>
+        <span id="costBadge" class="cost-badge" title="Estimated voice cost" hidden>
+          <span aria-hidden="true">$</span><span id="costBadgeValue">0.0000</span>
+        </span>
+      </div>
+      <div class="usage-grid">
+        <div class="usage-cell">
+          <span class="usage-label">Audio in / out</span>
+          <span id="hudAudioTokens" class="usage-value">0 / 0</span>
+        </div>
+        <div class="usage-cell">
+          <span class="usage-label">Text / think</span>
+          <span id="hudTextTokens" class="usage-value">0</span>
+        </div>
+        <div class="usage-cell">
+          <span class="usage-label">Total tokens</span>
+          <span id="hudTotalTokens" class="usage-value">0</span>
+        </div>
+      </div>
+
+      <div class="sheet-divider"></div>
+
+      <div class="section-head">
+        <span class="sheet-title">Active sessions</span>
+        <span id="sessionCountBadge" class="count-badge">0 active</span>
       </div>
       <div id="sessionList" class="session-list">
         <div class="empty-state">No active sessions running</div>
       </div>
     </section>
+  </div>
 
-    <!-- Live Transcript Section -->
-    <section class="section-card transcript-container">
-      <div class="section-header">
-        <span class="section-title">Live Transcript</span>
-        <div style="display: flex; gap: 6px;">
-          <button id="btnCopyTranscript" class="btn" style="height: 22px; padding: 2px 7px; font-size: 11px;">Copy</button>
-          <button id="btnClearTranscript" class="btn" style="height: 22px; padding: 2px 7px; font-size: 11px;">Clear</button>
-        </div>
-      </div>
-      <div id="transcriptBox" class="transcript-box">
-        <div class="empty-state">Voice and agent logs will appear here...</div>
-      </div>
-      <!-- Prompt & Command Bar -->
-      <div class="command-bar">
-        <input type="text" id="inputCommand" class="command-input" placeholder="Ask or command Gemini 3.8 Live..." />
-        <button id="btnSendCommand" class="btn btn-primary" style="height: 30px; padding: 0 12px;">Send</button>
-      </div>
-      <!-- Quick Action Buttons -->
-      <div class="quick-actions">
-        <button class="quick-btn" data-prompt="List all active agent sessions, worktrees, and their statuses">List Sessions</button>
-        <button class="quick-btn" data-prompt="Check if any agent is currently waiting for permission or input">Check Permissions</button>
-        <button class="quick-btn" data-prompt="Summarize the current state of my worktrees">Worktree Summary</button>
-      </div>
-    </section>
-
-  </main>
-
-  <script src="./main.js?v=1.0.2"></script>
+  <script src="./main.js?v=2.1.0-a8d6dc4cfb37"></script>
 </body>
 </html>

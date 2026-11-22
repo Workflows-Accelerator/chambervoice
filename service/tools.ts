@@ -1,3 +1,25 @@
+/**
+ * The voice supervisor's tool surface: nine declarations, from R4 §3.3
+ * (`.agents/run/oc-v2-revamp/explore/tool-surface-v2.md`).
+ *
+ * Each entry is a schema and nothing else — where a call executes, and how a
+ * spoken reference becomes a session, belongs to the executor. Two rules hold
+ * across every declaration here:
+ *
+ *   - No parameter is a session id, request id, form id, project id or
+ *     directory. The model names work the way a person does — a title, a
+ *     worktree, a description — and the service resolves it.
+ *   - Every description says what comes back and how big it is, because the
+ *     model reads the answer aloud and has to know when to stop.
+ *
+ * Type note: `ToolFunctionDeclaration` and `ToolProperty` are structurally
+ * identical to `CallToolDeclaration` and `CallToolProperty` in
+ * `service/providers/types.ts`, so a call adapter can take these directly with
+ * no mapping step. They are declared locally rather than imported because that
+ * file is frozen by design.md and owned by another wave; keep the two shapes in
+ * step if either moves.
+ */
+
 export interface ToolProperty {
   type: string;
   description: string;
@@ -16,450 +38,185 @@ export interface ToolFunctionDeclaration {
   };
 }
 
-export const TASKBOARD_TOOL_DECLARATION: ToolFunctionDeclaration = {
-  name: 'taskboard',
-  description: 'Inspect and manage tasks, issues, and raw ideas on the GitHub Task Board',
-  parameters: {
-    type: 'object',
-    properties: {
-      action: {
-        type: 'string',
-        description: 'The taskboard action to perform',
-        enum: [
-          'tasks.list',
-          'tasks.get',
-          'tasks.create',
-          'tasks.update',
-          'tasks.close',
-          'scratchpad.read',
-          'scratchpad.append',
-          'scratchpad.replace',
-        ],
-      },
-      parameters: {
-        type: 'object',
-        description: 'Inputs for the taskboard action',
-        properties: {
-          status: {
-            type: 'string',
-            description: 'Filter tasks by status: todo, in-progress, done, or all',
-            enum: ['todo', 'in-progress', 'done', 'all'],
-          },
-          label: {
-            type: 'string',
-            description: 'Filter tasks by label name',
-          },
-          number: {
-            type: 'number',
-            description: 'GitHub issue number',
-          },
-          title: {
-            type: 'string',
-            description: 'Task or issue title',
-          },
-          body: {
-            type: 'string',
-            description: 'Task or issue body description',
-          },
-          state: {
-            type: 'string',
-            description: 'Issue state (open, closed)',
-            enum: ['open', 'closed'],
-          },
-          idea: {
-            type: 'string',
-            description: 'Raw idea or thought to capture',
-          },
-          theme: {
-            type: 'string',
-            description: 'Theme or topic grouping for the idea',
-          },
-          content: {
-            type: 'string',
-            description: 'Full markdown content for replacing the scratchpad',
-          },
-        },
-      },
-    },
-    required: ['action'],
-  },
-};
-
 export const TOOL_DECLARATIONS: ToolFunctionDeclaration[] = [
   {
-    name: 'start_task_worktree',
-    description: 'Provisions an isolated git worktree and starts an autonomous coding agent session for a task',
-    parameters: {
-      type: 'object',
-      properties: {
-        branch_name: {
-          type: 'string',
-          description: 'The branch and worktree name to create, e.g. fix-auth-flow or feat-dark-mode',
-        },
-        prompt: {
-          type: 'string',
-          description: 'The full prompt and instructions for the coding agent to execute',
-        },
-        base_branch: {
-          type: 'string',
-          description: 'Optional base git branch to branch off, defaults to main/master',
-        },
-        skip_enrichment: {
-          type: 'boolean',
-          description: 'Optional flag to skip small model prompt enrichment and clarity validation',
-        },
-      },
-      required: ['branch_name', 'prompt'],
-    },
-  },
-  {
-    name: 'create_session',
-    description: 'Creates a new autonomous coding agent session. Can create in an isolated git worktree branch, or in the project root if branch_name is omitted.',
-    parameters: {
-      type: 'object',
-      properties: {
-        prompt: {
-          type: 'string',
-          description: 'The task instructions for the coding agent to execute',
-        },
-        branch_name: {
-          type: 'string',
-          description: 'Optional branch/worktree name for an isolated worktree. Omit to start in the project root.',
-        },
-        base_branch: {
-          type: 'string',
-          description: 'Optional base git branch to branch off, defaults to main/master',
-        },
-        project_id: {
-          type: 'string',
-          description: 'Optional project ID; defaults to the current active project',
-        },
-        skip_enrichment: {
-          type: 'boolean',
-          description: 'Optional flag to skip small model prompt enrichment and clarity validation',
-        },
-      },
-      required: ['prompt'],
-    },
-  },
-  {
-    name: 'openchamber',
-    description: 'Control OpenChamber projects and sessions on the user\'s behalf. Supported actions: projects.list, session.list, session.create, session.send, session.status, session.messages, session.question, session.answer, session.permission.approve, session.permission.deny, session.auto_accept.',
-    parameters: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          description: 'The OpenChamber action to perform',
-          enum: [
-            'projects.list',
-            'session.list',
-            'session.create',
-            'session.send',
-            'session.status',
-            'session.messages',
-            'session.question',
-            'session.answer',
-            'session.permission.approve',
-            'session.permission.deny',
-            'session.auto_accept',
-          ],
-        },
-        parameters: {
-          type: 'object',
-          description: 'Inputs for the action',
-          properties: {
-            projectId: { type: 'string', description: 'Configured project ID' },
-            directory: { type: 'string', description: 'Target directory' },
-            sessionId: { type: 'string', description: 'Target session ID' },
-            prompt: { type: 'string', description: 'Task prompt or message' },
-            worktree: { type: 'string', description: 'Branch name for new worktree. Omit for root project session.' },
-            base_branch: { type: 'string', description: 'Base git branch for worktree' },
-            limit: { type: 'number', description: 'Maximum items to return' },
-            text: { type: 'string', description: 'Message text to send' },
-            agent: { type: 'string', description: 'Agent name (defaults to build)' },
-            model: { type: 'string', description: 'Model identifier' },
-            requestId: { type: 'string', description: 'Pending question or permission request ID, when known' },
-            answer: { type: 'string', description: 'The user\'s spoken answer for a pending question' },
-            scope: {
-              type: 'string',
-              description: 'Permission approval scope: "once" (default) or "always" (enables auto-accept)',
-              enum: ['once', 'always'],
-            },
-            enabled: {
-              type: 'boolean',
-              description: 'true to enable auto-accept permissions mode; false to disable',
-            },
-            delivery: {
-              type: 'string',
-              description: 'Delivery mode for session.send: "pending" (default: queues message until agent is idle) or "immediate" (interrupts active turn now).',
-              enum: ['immediate', 'pending'],
-            },
-          },
-        },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    name: 'get_pending_question',
+    name: 'start_work',
     description:
-      'Reads the question an agent session is blocked on, including every choice, its description, and whether custom text input ("Type your own answer") is supported. Call this whenever a session is waiting-question before telling the user to open OpenChamber.',
+      'Starts a coding agent on a task, in its own worktree or in the project root. Returns one spoken line naming where it started, or one line saying why it could not.',
     parameters: {
       type: 'object',
       properties: {
-        session_id: {
+        task: {
           type: 'string',
-          description: 'The session that is waiting for an answer',
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    name: 'answer_session_question',
-    description:
-      'Submits the user\'s chosen answer or custom text to the pending question blocking an agent session, so the agent continues without anyone opening OpenChamber. For bundled questions (multiple questions asked together), all questions in the bundle must be answered; partial submissions are rejected. Pass answers: [choice1, choice2, ...] containing answers for every question in order. Each answer can be an option label or custom text input ("Type your own answer").',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'The session that is waiting for an answer',
-        },
-        answer: {
-          type: 'string',
-          description: 'The user\'s chosen option label, or their custom text answer when providing an alternative ("Type your own answer")',
-        },
-        answers: {
-          type: 'array',
-          description: 'Required when the request is a bundle of multiple questions: a list of chosen answers (option labels or custom text inputs) in order corresponding to each question in the bundle, or multiple selected choices for a multi-select question',
-          items: {
-            type: 'string',
-            description: 'Answer choice label or custom text input for a question',
-          },
-        },
-        request_id: {
-          type: 'string',
-          description: 'Optional pending question request ID from get_pending_question; looked up automatically when omitted',
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    name: 'list_active_sessions',
-    description: 'Returns all current OpenChamber agent sessions, git worktree branches, and live statuses (idle, running, waiting-permission, waiting-question)',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
-  },
-  {
-    name: 'teleport_to_session',
-    description: 'Jumps directly to a specific agent session in the OpenChamber user interface',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'The unique ID of the target session to switch to',
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    name: 'send_session_message',
-    description: 'Follows up or sends additional instructions or answers to an agent in an existing session',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'Target session ID',
-        },
-        text: {
-          type: 'string',
-          description: 'Instruction, answer, or message for the agent',
-        },
-        delivery: {
-          type: 'string',
-          description: 'Delivery mode: "pending" (default: queues the message until agent finishes its current work and becomes idle) or "immediate" (interrupts active turn now).',
-          enum: ['immediate', 'pending'],
-        },
-      },
-      required: ['session_id', 'text'],
-    },
-  },
-  {
-    name: 'approve_permission',
-    description: 'Approve a pending permission request for an agent session directly over voice so work continues without manual desktop interaction',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'Session ID that is waiting for permission approval',
-        },
-        request_id: {
-          type: 'string',
-          description: 'Optional permission request ID; automatically detected if omitted',
-        },
-        scope: {
-          type: 'string',
-          description: 'Approval scope: "once" (approve this request, default) or "always" (approve this and enable auto-accept for the session)',
-          enum: ['once', 'always'],
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    name: 'deny_permission',
-    description: 'Deny or reject a pending permission request for an agent session',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'Session ID that is waiting for permission approval',
-        },
-        request_id: {
-          type: 'string',
-          description: 'Optional permission request ID; automatically detected if omitted',
-        },
-        reason: {
-          type: 'string',
-          description: 'Optional reason for denying the permission',
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    name: 'set_session_auto_accept',
-    description: 'Configure auto-accept permissions mode for an agent session so future permissions are automatically approved without blocking',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'Session ID to configure',
-        },
-        enabled: {
-          type: 'boolean',
-          description: 'true to enable auto-accepting permissions for this session, false to disable',
-        },
-      },
-      required: ['session_id', 'enabled'],
-    },
-  },
-  {
-    name: 'get_session_auto_accept',
-    description: 'Check whether auto-accept permissions mode is currently enabled for an agent session',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'Session ID to inspect',
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    name: 'get_session_details',
-    description: 'Retrieves full details for an agent session including total running duration, idle time, total message count, and the text content of the last message',
-    parameters: {
-      type: 'object',
-      properties: {
-        session_id: {
-          type: 'string',
-          description: 'The unique ID of the target session to inspect',
-        },
-      },
-      required: ['session_id'],
-    },
-  },
-  {
-    // The live roster is capped so it stays cheap on every turn. Search is what
-    // makes that cap safe: everything outside the window is still reachable,
-    // so the limit costs recall rather than capability.
-    name: 'search_sessions',
-    description:
-      'Searches every session in the project, including ones outside the live roster. Use when the user mentions a session that is not in your current view, or asks for all sessions in a particular state.',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: {
-          type: 'string',
-          description: 'Text to match against session titles, e.g. "auth" or "mobile"',
-        },
-        state: {
-          type: 'string',
-          description: 'Filter by state: working, blocked (needs the user), idle, or all',
-          enum: ['all', 'working', 'blocked', 'idle'],
+          description:
+            "What the agent should do, in the developer's own words, with the files and acceptance criteria they gave",
         },
         worktree: {
           type: 'string',
-          description: 'Only sessions in this worktree name',
-        },
-        limit: {
-          type: 'number',
-          description: 'Maximum results to return, default 25',
+          description:
+            'Short branch name for an isolated worktree, like fix-auth-flow. Leave it out to work in the project root.',
         },
       },
+      required: ['task'],
     },
   },
   {
-    name: 'read_session_messages',
+    name: 'tell',
     description:
-      'Reads the recent conversation in a session so you can summarise what an agent has been doing or what it last said. Prefer a small limit: the result is spoken aloud.',
+      'Sends a message to a session that is already running. Returns one short confirmation line, or one line naming the closest sessions when the reference is ambiguous.',
     parameters: {
       type: 'object',
       properties: {
-        session_id: {
+        session: {
           type: 'string',
-          description: 'The session to read',
+          description:
+            'Which session: its title or the worktree it runs in, as the developer says it. An internal id only if they say one first',
         },
-        limit: {
-          type: 'number',
-          description: 'How many recent messages to read, 1 to 20. Defaults to 6.',
+        message: {
+          type: 'string',
+          description: 'What to say, close to the words the developer used',
         },
       },
-      required: ['session_id'],
+      required: ['session', 'message'],
     },
   },
   {
-    name: 'enter_standby',
+    name: 'answer',
     description:
-      'Put the voice call into standby: the microphone stops listening, so room speech and side conversations trigger nothing, while the call stays connected. Use this when the developer is finished for now and wants to wait for running sessions. A session finishing, asking a question, needing permission, or erroring wakes the call automatically. Prefer this over hanging up while work is still running.',
+      'Answers the question a session is blocked on, so it can continue, or dismisses it with a note. Send either answers or a note, never both. Returns one line saying how many questions were answered, or one line saying what is still needed.',
     parameters: {
       type: 'object',
       properties: {
-        reason: { type: 'string', description: 'Short note on why the call is going idle' },
-        wait_seconds: { type: 'number', description: 'Optional duration in seconds to wait in standby before automatically waking up and resuming listening' },
+        session: {
+          type: 'string',
+          description: 'Which session is waiting',
+        },
+        answers: {
+          type: 'array',
+          description:
+            "One answer per question, in the order they were read out; an option label or the developer's own words. Leave it out when dismissing the question with a note instead",
+          items: { type: 'string', description: 'One answer' },
+        },
+        note: {
+          type: 'string',
+          description:
+            'Only when dismissing the question instead of answering it: what to tell the agent. Send it instead of answers, never with them',
+        },
       },
+      required: ['session'],
     },
   },
   {
-    name: 'resume_standby',
+    name: 'permission',
     description:
-      'Leave standby and start listening to the developer again. Only needed to come back before a session event wakes the call.',
+      'Allows or denies what a session is asking to run. Returns one line saying what was decided, or one line saying there is nothing waiting.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Which session is asking' },
+        decision: {
+          type: 'string',
+          description: 'Allow this once, or deny it',
+          enum: ['allow', 'deny'],
+        },
+        reason: { type: 'string', description: 'Why it was denied, in the developer\'s words' },
+      },
+      required: ['session', 'decision'],
+    },
+  },
+  {
+    name: 'turn',
+    description:
+      'Stops the turn a session is running, or sends its last message again after a failure. Returns one short line saying which happened.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Which session' },
+        action: {
+          type: 'string',
+          description:
+            'Stop the turn in flight, or retry the last one. Retry is only valid when the last turn failed',
+          enum: ['stop', 'retry'],
+        },
+      },
+      required: ['session', 'action'],
+    },
+  },
+  {
+    name: 'read_reply',
+    description:
+      'Reads the last answer a session gave. With no session, reads the one this window has open: its name, what it is doing now, and its last answer. Ask for activity instead when the developer asks whether sessions are active: with no name, in Project or Workspace, it reports how many known sessions are working or blocked and names them from the events the service was last told, never their replies; in Session it reports that one session only. The status is activity, not whether a task succeeded, and no events is unknown, not none. Returns at most four hundred characters of an answer, or one short activity line.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Which session; leave it out for the open one' },
+        purpose: {
+          type: 'string',
+          description:
+            'Read the last answer (default), or activity only. Activity never returns a reply body.',
+          enum: ['reply', 'activity'],
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'show',
+    description:
+      'Shows a session on screen, when a window is open, and only when the developer asked to see it. It is not a way to find out what is active. Returns one short line, or one line saying no window is open.',
+    parameters: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Which session' },
+      },
+      required: ['session'],
+    },
+  },
+  {
+    name: 'cost',
+    description:
+      'Says what this call and the coding sessions have cost so far. Returns one spoken line.',
     parameters: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    name: 'standby',
+    description:
+      'Stops listening without hanging up, and wakes on any session event. Returns one short line saying whether it is quiet or listening.',
+    parameters: {
+      type: 'object',
+      properties: {
+        on: {
+          type: 'boolean',
+          description: 'true to go quiet, false to listen again',
+        },
+        minutes: {
+          type: 'number',
+          description:
+            'How long to stay quiet before listening again; leave it out to wait for an event',
+        },
+      },
+      required: ['on'],
     },
   },
 ];
 
-export interface PendingToolExecution {
-  callId: string;
-  name: string;
-  args: Record<string, any>;
-  resolve: (result: Record<string, any>) => void;
-  reject: (error: Error) => void;
-  createdAt: number;
-}
+/**
+ * The names above, in declaration order. Executors branch on these, and a
+ * missing name is easier to see here than in a schema.
+ */
+export const TOOL_NAMES = [
+  'start_work',
+  'tell',
+  'answer',
+  'permission',
+  'turn',
+  'read_reply',
+  'show',
+  'cost',
+  'standby',
+] as const;
+
+export type ToolName = (typeof TOOL_NAMES)[number];
