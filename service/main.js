@@ -360,7 +360,7 @@ var PROVIDER_LABELS = {
 var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
 var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
 var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v1";
+var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v2";
 function defaultSessionScope(directory = null) {
   return { mode: "session", sessionId: null, directory };
 }
@@ -6816,6 +6816,9 @@ var CallContext = class {
    * its own turn counter.
    */
   activeAssistantTurnId = null;
+  // Confirmed operator Stops permanently fence a reply for this call, just as
+  // the player does. Remember the result even if the HTTP acknowledgement is lost.
+  confirmedStops = null;
   events = [];
   cursor = 0;
   audioBytesInRing = 0;
@@ -8168,6 +8171,7 @@ var ChamberVoiceServiceServer = class {
     const scope = parsed.scope;
     const project = this.directoryForScope(scope);
     const ctx = new CallContext(callId, owner, scope, project, { ...this.panelConfig });
+    if (action === "connect-confirmed") ctx.confirmedStops = /* @__PURE__ */ new Map();
     if (previous !== null) {
       ctx.cursor = previous.cursor;
       ctx.highestDroppedCursor = previous.highestDroppedCursor;
@@ -8349,9 +8353,28 @@ var ChamberVoiceServiceServer = class {
       this.fail(res, 400, "BAD_REQUEST", "`user-speech` must name the reply it interrupts.", { field: "turnId" });
       return;
     }
+    const receipts = reason === "operator" ? ctx.confirmedStops : null;
+    if (receipts && (!requestedTurnId || payload.callId !== ctx.id)) {
+      this.fail(res, 400, "BAD_REQUEST", "A Stop must name its original call and reply.");
+      return;
+    }
     if (requestedTurnId !== null) {
-      const owns = typeof ctx.provider.ownsTurn === "function" ? ctx.provider.ownsTurn(requestedTurnId) : ctx.activeAssistantTurnId === null || ctx.activeAssistantTurnId === requestedTurnId;
-      if (owns) ctx.provider.interrupt(reason);
+      if (receipts?.has(requestedTurnId)) {
+        this.sendJson(res, 200, {
+          ok: true,
+          v: 2,
+          action: "interrupt",
+          generation: ctx.call.generation,
+          adapterNotified: receipts.get(requestedTurnId)
+        });
+        return;
+      }
+      const owns = typeof ctx.provider.ownsTurn === "function" ? ctx.provider.ownsTurn(requestedTurnId) : ctx.activeAssistantTurnId === requestedTurnId || receipts === null && ctx.activeAssistantTurnId === null;
+      receipts?.set(requestedTurnId, false);
+      if (owns) {
+        ctx.provider.interrupt(reason);
+        receipts?.set(requestedTurnId, true);
+      }
       if (requestedGeneration !== null && requestedGeneration > ctx.call.generation) {
         ctx.call = { ...ctx.call, generation: requestedGeneration };
       }
@@ -8366,7 +8389,8 @@ var ChamberVoiceServiceServer = class {
         ok: true,
         v: 2,
         action: "interrupt",
-        generation: ctx.call.generation
+        generation: ctx.call.generation,
+        adapterNotified: owns
       };
       this.sendJson(res, 200, response2);
       return;

@@ -378,7 +378,7 @@ describe('the whole conversation, in order', () => {
     step(`tool_call ×9 → ${toolNames.join(', ')}; ${toolTranscripts.length} [Tool] lines (2 per call), no third`);
 
     // 11. barge-in: the panel cuts the one reply it holds, names it, and the
-    // service cancels only that reply. A named Stop does not raise the blind
+    // service fences only that reply. A named Stop does not raise the blind
     // floor: doing so would also hide a newer reply the panel has not received.
     assert.equal(service.server.call.generation, 1);
     const interruptsBefore = provider.interrupts.length;
@@ -386,13 +386,13 @@ describe('the whole conversation, in order', () => {
     assert.equal(session.generation, 1, 'the named Stop does not raise the floor');
     assert.equal(panel.playback.state.sources[0].stopped, true, 'step 2: the held reply stopped');
     await settle();
-    assert.equal(provider.interrupts.length, interruptsBefore + 1);
+    assert.equal(provider.interrupts.length, interruptsBefore, 'the adapter already finished; only held audio is stopped');
     assert.equal(service.server.call.generation, 1, 'a named Stop does not bump the floor');
     const interrupted = service.server.events.filter((entry) => entry.event.type === 'interrupted');
     assert.equal(interrupted.length, 1);
     assert.equal(interrupted[0].event.gen, 1);
     assert.equal(interrupted[0].event.turnId, 'turn-a', 'the Stop names the reply it cut');
-    step('barge-in(operator) → cut held turn-a, stopPlayback by id, closeTurn, ONE interrupt naming turn-a → no bump');
+    step('barge-in(operator) → cut held turn-a, stopPlayback by id, closeTurn, ONE echo naming turn-a → no bump');
 
     // 12. usage updates the cost and the duration clock.
     provider.usage = {

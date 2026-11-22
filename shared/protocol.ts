@@ -187,7 +187,8 @@ export type PositionRepairCapability = typeof POSITION_REPAIR_CAPABILITY;
  * This revision therefore removes the guess. The panel issues no automatic
  * Stop; a reply is cut automatically only when the provider itself names the
  * turn it interrupted (`interrupted {source:'provider', turnId}`), and an
- * explicit Stop press retains its named or truly-unnamed control.
+ * explicit Stop names its call and reply on every attempt. Without a reply
+ * identity it stops only local playback. Revision 1 retried unnamed controls.
  *
  * An older panel resolves its VAD edge into an untargeted `user-speech`
  * control, and an older service resolves that control from whatever turn is
@@ -197,7 +198,7 @@ export type PositionRepairCapability = typeof POSITION_REPAIR_CAPABILITY;
  * and advertised on `/health`; each half refuses the other with
  * `PANEL_UPDATE_REQUIRED` rather than fall back to the unsafe call.
  */
-export const SAFE_SPEECH_STOP_CAPABILITY = 'safe-speech-stop.v1' as const;
+export const SAFE_SPEECH_STOP_CAPABILITY = 'safe-speech-stop.v2' as const;
 
 export type SafeSpeechStopCapability = typeof SAFE_SPEECH_STOP_CAPABILITY;
 
@@ -690,9 +691,8 @@ export type ControlRequest =
    * one reply it could name. A service that receives it must not cancel a
    * different reply the provider has already started — the Stop never named
    * that one, and cancelling it would silence speech the user did not cut.
-   * Absent means the panel could not name the reply (an older panel, or a Stop
-   * before any of it was audible); the service then resolves the active reply
-   * itself, which is the only safe answer to an unnameable Stop.
+   * A confirmed v2 panel never sends an unnamed operator Stop; the optional
+   * fields also describe legacy, unconfirmed controls.
    *
    * `generation` is the panel's playback floor at the Stop. A named Stop does
    * not raise that floor; sending it lets a service that is behind (an earlier
@@ -772,7 +772,7 @@ export type ControlResponse =
       callId: string | null;
     }
   | { ok: true; v: 2; action: 'disconnect'; call: CallState }
-  | { ok: true; v: 2; action: 'interrupt'; generation: number }
+  | { ok: true; v: 2; action: 'interrupt'; generation: number; adapterNotified?: boolean }
   /*
    * §13.1 F5: both replies report the gate the action produced, typed `MicGate`,
    * not the two-member union §4.5 wrote — that union could not express mute while

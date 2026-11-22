@@ -175,7 +175,7 @@ function scriptedApi({ call = callState(), interruptGeneration = () => 2 } = {})
         scopeConfirmation: 'scope-confirmation.v1',
         toolSettlement: 'tool-settlement.v1',
         positionRepair: 'position-repair.v2',
-        safeSpeechStop: 'safe-speech-stop.v1',
+        safeSpeechStop: 'safe-speech-stop.v2',
       };
     },
     async control(request) {
@@ -326,9 +326,11 @@ describe('playback generation under failure (G3)', () => {
     await panel.session.connect();
     await tick(6);
 
+    provider.emit('audio', { turnId: 'held', pcmBase64: pcm(64), sampleRate: 24_000 });
+    await tick(6);
     assert.equal(service.server.call.generation, 1);
     panel.session.bargeIn('operator');
-    assert.equal(panel.session.generation, 2, 'the panel bumps locally before the round trip');
+    assert.equal(panel.session.generation, 1, 'a named Stop keeps the floor');
 
     // First POST threw at the transport: the service never saw it. The retry
     // delay is long enough (40 ms) that this is observed before the re-send.
@@ -340,11 +342,11 @@ describe('playback generation under failure (G3)', () => {
       'no interrupted record was produced for the failed POST'
     );
 
-    // G3's re-send clause: the panel tries again and the service echoes 2.
+    // The named request still reaches the service despite the transport loss.
     await new Promise((resolve) => setTimeout(resolve, 60));
     await tick(4);
     assert.equal(interruptPosts, 2, 'the failed echo was re-sent');
-    assert.equal(service.server.call.generation, 2, 'the service echoed the bump exactly once');
+    assert.equal(service.server.call.generation, 1, 'a named retry leaves the floor alone');
     assert.equal(
       service.server.events.filter((entry) => entry.event.type === 'interrupted').length,
       1,
@@ -356,7 +358,7 @@ describe('playback generation under failure (G3)', () => {
     provider.emit('audio', { pcmBase64: pcm(64), sampleRate: 24_000, turnId: 'turn-1' });
     await tick(8);
     assert.ok(
-      player.state.plays.some((record) => record.gen === 2),
+      player.state.plays.some((record) => record.gen === 1),
       'a chunk at the echoed generation reached the player'
     );
 
@@ -365,13 +367,15 @@ describe('playback generation under failure (G3)', () => {
 
   test('F2: truncated keeps max(panel, service), keeps playing audio, and keeps its retry', async () => {
     // The first echo comes back low, exactly what a stale service snapshot does.
-    const scripted = scriptedApi({ interruptGeneration: (generation) => generation });
+    const scripted = scriptedApi({ call: callState({ generation: 2 }), interruptGeneration: () => 1 });
     const player = recordingPlayer();
     const panel = makeSession(scripted.api, player, { interruptRetryMs: 1_000 });
     await panel.session.start(null);
     await panel.session.connect();
     await tick(4);
 
+    scripted.push({ events: [{ type: 'audio', gen: 2, seq: 1, turnId: 'held', pcmBase64: pcm(64), sampleRate: 24_000 }] });
+    await tick(4);
     panel.session.bargeIn('operator');
     await tick(4);
     assert.equal(panel.session.generation, 2);
@@ -399,7 +403,7 @@ describe('playback generation under failure (G3)', () => {
     );
     // The invariant behind G3: a panel above the service is an un-echoed bump,
     // and that bump owns a pending retry.
-    assert.ok(panel.session.interruptTimer, 'the un-echoed bump still has its re-send scheduled');
+    assert.ok([...panel.session.stops.values()].some(timer => timer !== null), 'the low echo still has a retry');
 
     panel.session.dispose();
   });
@@ -432,6 +436,8 @@ describe('the interrupt retry ends when the call is gone (M2)', () => {
     // is proven in `panel-service.test.js`.) Every interrupt is answered 409
     // NO_CALL. The panel is `panel-a`, so the call that vanishes is the one its
     // own context holds — not the compatibility view's.
+    provider.emit('audio', { turnId: 'held', pcmBase64: pcm(64), sampleRate: 24_000 });
+    await tick(6);
     const ctx = service.server.byOwner.get('panel-a');
     ctx.provider = null;
     ctx.call = { ...ctx.call, phase: 'closed', callId: null };
@@ -443,7 +449,7 @@ describe('the interrupt retry ends when the call is gone (M2)', () => {
 
       assert.equal(interruptPosts, 1, 'the barge-in POSTs once');
       assert.equal(lastStatus, 409, 'the service has no call left to interrupt');
-      assert.equal(panel.session.interruptTimer, null, 'NO_CALL clears the retry');
+      assert.equal(panel.session.stops.size, 0, 'NO_CALL clears the retry');
 
       const posted = interruptPosts;
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -721,13 +727,15 @@ describe('the audio gate (F5)', () => {
   test('a low echo produces a second interrupt POST', async () => {
     const generations = [1, 2];
     const scripted = scriptedApi({
-      interruptGeneration: () => generations.shift() ?? 2,
+      call: callState({ generation: 2 }), interruptGeneration: () => generations.shift() ?? 2,
     });
     const panel = makeSession(scripted.api, recordingPlayer());
     await panel.session.start(null);
     await panel.session.connect();
     await tick(4);
 
+    scripted.push({ events: [{ type: 'transcript', role: 'assistant', turnId: 'held', text: 'Speaking', final: false }] });
+    await tick(4);
     panel.session.bargeIn('operator');
     await tick(6);
 
@@ -753,6 +761,8 @@ describe('the audio gate (F5)', () => {
     await panel.session.connect();
     await tick(4);
 
+    scripted.push({ events: [{ type: 'transcript', role: 'assistant', turnId: 'held', text: 'Speaking', final: false }] });
+    await tick(4);
     panel.session.bargeIn('operator');
     await tick(4);
     assert.equal(panel.session.generation, 2, 'the echo aligned the floor at 2');
@@ -1163,28 +1173,27 @@ describe('a stopped reply cannot start again (stop-turn regression)', () => {
 
       panel.session.bargeIn('operator');
       await tick(6);
-
-      const interrupted = service.server.events.filter((entry) => entry.event.type === 'interrupted');
-      assert.equal(interrupted.length, 1);
-      assert.equal(
-        interrupted[0].event.turnId,
-        'turn-a',
-        'a non-empty final is not the seal; the reply identity survives for the Stop',
-      );
+      assert.equal(service.server.events.filter(entry => entry.event.type === 'interrupted').length, 0);
+      assert.deepEqual(provider.interrupts, [], 'a final still unknown to the panel cannot authorize a cancel');
 
       holdPolls = false;
       while (heldPolls.length > 0) heldPolls.shift()();
       await tick(8);
 
+      assert.equal(playback.state.sources.length, 1, 'the previously unseen reply is preserved');
+      panel.session.bargeIn('operator');
+      await tick(6);
+      assert.equal(playback.state.sources[0].stopped, true, 'the now-audible reply can be stopped');
+      assert.equal(service.server.events.filter(entry => entry.event.type === 'interrupted').at(-1)?.event.turnId, 'turn-a');
       provider.emit('audio', { pcmBase64: AUDIO_A_LATE, sampleRate: 24_000, turnId: 'turn-a' });
       await tick(8);
-      assert.equal(playback.state.sources.length, 0, 'late A never reached playback');
+      assert.equal(playback.state.sources.length, 1, 'late A never reached playback');
 
       provider.emit('turnComplete', { role: 'assistant', turnId: 'turn-a' });
       provider.emit('audio', { pcmBase64: AUDIO_B, sampleRate: 24_000, turnId: 'turn-b' });
       await tick(8);
-      assert.equal(playback.state.sources.length, 1, 'the genuine reply B is scheduled');
-      assert.equal(playback.state.buffers[0].length, 120, 'B, not A, reached the audio graph');
+      assert.equal(playback.state.sources.length, 2, 'the genuine reply B is scheduled');
+      assert.equal(playback.state.buffers[1].length, 120, 'B, not A, reached the audio graph');
     } finally {
       holdPolls = false;
       while (heldPolls.length > 0) heldPolls.shift()();
@@ -1805,17 +1814,15 @@ describe('Stop follows the sound, not the provider completion record', () => {
 });
 
 /**
- * Early Stop before the panel has polled any event for reply A:
- * the service owns the active assistant reply id before calling `provider.interrupt`
- * and stamps it on `interrupted`, so the panel rejects A's late tail without
- * blindly suppressing reply B.
+ * No panel identity means a local-only Stop. Once A is audible, a fresh
+ * press names it and fences its tail without suppressing B.
  */
 describe('early Stop before panel receives reply id, control failure, and mixed baseline', () => {
   const AUDIO_A = pcm(64, 0.1);
   const LATE_A = pcm(80, 0.15);
   const AUDIO_B = pcm(120, 0.3);
 
-  test('early A before panel knows turnId -> Stop -> late A rejected -> B accepted', async () => {
+  test('unnamed Stop preserves an unseen reply; a later named Stop rejects its tail', async () => {
     const provider = fakeProvider();
     const service = await bootService({ provider });
     const base = service.transport();
@@ -1849,27 +1856,31 @@ describe('early Stop before panel receives reply id, control failure, and mixed 
       panel.session.bargeIn('operator');
       await tick(6);
 
-      // Service stamped `turn-a` on `interrupted` before clearing.
+      // The service must not resolve an unnamed press from mutable state.
       const interrupted = service.server.events.filter((entry) => entry.event.type === 'interrupted');
-      assert.equal(interrupted.length, 1);
-      assert.equal(interrupted[0].event.turnId, 'turn-a', 'service stamps the interrupted reply id');
+      assert.equal(interrupted.length, 0);
+      assert.equal(provider.interrupts.length, 0);
 
-      // Resume polls so the panel receives the gen-1 audio (dropped by gen) and `interrupted(turn-a)`.
+      // Once the held poll arrives the user can identify A.
       holdPolls = false;
       while (heldPolls.length > 0) heldPolls.shift()();
       await tick(8);
 
-      // Provider continues sending late A at the bumped generation (like Gemini Live).
+      assert.equal(playback.state.sources.length, 1);
+      panel.session.bargeIn('operator');
+      await tick(6);
+      assert.equal(playback.state.sources[0].stopped, true);
+      assert.equal(service.server.events.filter(e => e.event.type === 'interrupted')[0].event.turnId, 'turn-a');
       provider.emit('audio', { pcmBase64: LATE_A, sampleRate: 24_000, turnId: 'turn-a' });
       await tick(8);
-      assert.equal(playback.state.sources.length, 0, 'late A never reached playback');
+      assert.equal(playback.state.sources.length, 1, 'late A never reached playback');
 
       // Next reply B starts with a new turn id and plays normally.
       provider.emit('turnComplete', { role: 'assistant', turnId: 'turn-a' });
       provider.emit('audio', { pcmBase64: AUDIO_B, sampleRate: 24_000, turnId: 'turn-b' });
       await tick(8);
-      assert.equal(playback.state.sources.length, 1, 'B played');
-      assert.equal(playback.state.buffers[0].length, 120);
+      assert.equal(playback.state.sources.length, 2, 'B played');
+      assert.equal(playback.state.buffers[1].length, 120);
     } finally {
       holdPolls = false;
       while (heldPolls.length > 0) heldPolls.shift()();
@@ -2150,21 +2161,16 @@ describe('a speech onset without a reply identity never stops a reply', () => {
       await panel.session.connect();
       await tick(8);
 
-      // An early Stop: the panel has not received A's id, so this is the
-      // service-resolved branch and it raises the floor.
-      polls.hold = true;
-      for (let i = 0; i < 400 && polls.waiting.length === 0; i += 1) await tick(1);
-      provider.emit('audio', { pcmBase64: AUDIO_A, sampleRate: 24_000, turnId: 'turn-a' });
-      await tick(6);
+      // A provider interruption raised the floor to 2. A delayed gen-1 chunk
+      // must not re-arm a duplicate operator press that saw no reply.
+      provider.emit('interrupted', { source: 'provider', turnId: 'ended', atMs: Date.now() });
+      await tick(8);
       panel.session.bargeIn('operator');
+      assert.equal(panel.session.generation, 2);
+      const ctx = service.server.byOwner.get('panel-a');
+      service.server.enqueue(ctx, { type: 'audio', turnId: 'turn-a', gen: 1, seq: 1, pcmBase64: AUDIO_A, sampleRate: 24_000 });
       await tick(8);
-      assert.equal(panel.session.generation, 2, 'the early Stop raised the floor');
-      assert.deepEqual(provider.interrupts, ['operator'], 'the service named and cut A');
-
-      // A's own chunk is stamped at the old floor: it can only be rejected.
-      polls.hold = false;
-      while (polls.waiting.length > 0) polls.waiting.shift()();
-      await tick(8);
+      assert.deepEqual(provider.interrupts, [], 'the unnamed press was local only');
       assert.equal(playback.state.buffers.length, 0, 'the stale chunk never reached the graph');
 
       // A fresh reply B is generating at the adapter, still unknown to the
@@ -2178,7 +2184,7 @@ describe('a speech onset without a reply identity never stops a reply', () => {
       panel.session.bargeIn('operator');
       await tick(8);
       assert.equal(interruptPosts(service).length, beforePress, 'the duplicate press sent no control');
-      assert.deepEqual(provider.interrupts, ['operator'], 'the unseen fresh reply was never cancelled');
+      assert.deepEqual(provider.interrupts, [], 'the unseen fresh reply was never cancelled');
 
       polls.hold = false;
       while (polls.waiting.length > 0) polls.waiting.shift()();
@@ -2250,5 +2256,147 @@ describe('a speech onset without a reply identity never stops a reply', () => {
       while (polls.waiting.length > 0) polls.waiting.shift()();
       panel.session.dispose();
     }
+  });
+});
+
+// Faults are injected at the real control transport, not inside CallSession.
+// The two loss modes are indistinguishable to the panel, but not to the adapter.
+describe('operator Stop retry isolation', () => {
+  for (const loss of ['request', 'acknowledgement']) {
+    for (const named of [true, false]) {
+      test(`${named ? 'held' : 'unnamed'} Stop: lost ${loss} cannot cut the successor`, async () => {
+        const provider = fakeProvider();
+        const service = await bootService({ provider });
+        const base = service.transport();
+        const posts = [];
+        const api = new PanelApi(async request => {
+          const body = request.path === '/control' && JSON.parse(request.body);
+          if (body.action !== 'interrupt') return base(request);
+          posts.push(body.payload);
+          if (posts.length === 1) {
+            if (loss === 'acknowledgement') await base(request);
+            throw new Error(`lost ${loss}`);
+          }
+          return base(request);
+        });
+        const panel = makeSession(api, null, { interruptRetryMs: 30 });
+        const audio = (turnId, n) => provider.emit('audio', { turnId, pcmBase64: pcm(n), sampleRate: 24_000 });
+        try {
+          await panel.session.start(null);
+          await panel.session.connect();
+          await tick(6);
+          audio('A', 64);
+          if (named) assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
+          panel.session.bargeIn('operator');
+          if (named) assert.equal(panel.playback.state.sources[0].stopped, true);
+          await tick(3);
+          // For a dropped named request keep A generating until retry: it must
+          // still be cancelled. For the other cases B starts before recovery.
+          if (named && loss === 'request') assert.ok(await waitFor(() => provider.interrupts.length > 0));
+          audio('B', 120);
+          panel.capture.frame(new Float32Array(9_600).fill(0.01));
+          await new Promise(resolve => setTimeout(resolve, 80));
+          audio('B', 88);
+          await tick(8);
+          assert.equal(provider.interrupts.length, named ? 1 : 0, 'adapter cancellation count');
+          assert.equal(posts.length, named ? 2 : 0, 'no control without a press-time identity');
+          if (named) assert.deepEqual(posts[1], posts[0], 'same call, press, reply and floor');
+          assert.deepEqual(panel.playback.state.buffers.slice(-2).map(b => b.length), [120, 88]);
+          assert.deepEqual(panel.playback.state.sources.slice(-2).map(s => s.stopped), [false, false]);
+          assert.equal(provider.sentAudio.length, 1, 'microphone marker delivered once');
+          if (!named) assert.ok(panel.view.notices.some(n => /provider may still be speaking/i.test(n.text)));
+        } finally { panel.session.dispose(); await service.server.stop(); }
+      });
+    }
+  }
+
+  test('lost acknowledgement while A still owns the adapter never dispatches twice', async () => {
+    const provider = fakeProvider();
+    const service = await bootService({ provider });
+    const wire = service.transport();
+    let attempts = 0;
+    const panel = makeSession(new PanelApi(async request => {
+      const response = await wire(request);
+      if (request.path === '/control' && JSON.parse(request.body).action === 'interrupt' && ++attempts === 1) {
+        throw new Error('lost acknowledgement');
+      }
+      return response;
+    }), null);
+    try {
+      await panel.session.start(null);
+      await panel.session.connect();
+      provider.emit('audio', { turnId: 'A', pcmBase64: pcm(64), sampleRate: 24_000 });
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
+      panel.session.bargeIn('operator');
+      assert.ok(await waitFor(() => attempts === 2));
+      assert.equal(provider.interrupts.length, 1);
+      assert.equal(service.server.events.filter(e => e.event.type === 'interrupted').length, 1);
+    } finally { panel.session.dispose(); await service.server.stop(); }
+  });
+
+  test('v1 and v2 Stop peers refuse each other before microphone or dial', async () => {
+    const provider = fakeProvider();
+    const service = await bootService({ provider });
+    const wire = service.transport();
+    const panel = makeSession(new PanelApi(async request => {
+      const reply = await wire(request);
+      if (request.path !== '/health') return reply;
+      return { ...reply, body: JSON.stringify({ ...JSON.parse(reply.body), safeSpeechStop: 'safe-speech-stop.v1' }) };
+    }), null);
+    try {
+      await panel.session.start(null);
+      await panel.session.connect();
+      assert.match(panel.view.scopeUnenforceable, /service is out of date/i);
+      assert.equal(panel.capture.state.processors.length, 0);
+      assert.equal(service.requests.some(r => ['attach-confirmed', 'connect-confirmed'].includes(r.body?.action)), false);
+      const payload = { panelId: 'old-window', directory: null, scope: { mode: 'session', directory: null, sessionId: null },
+        scopeConfirmation: 'scope-confirmation.v1', toolSettlement: 'tool-settlement.v1',
+        positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v1' };
+      for (const action of ['attach-confirmed', 'connect-confirmed']) {
+        const reply = await service.request({ method: 'POST', path: '/control', body: { v: 2, action, payload } });
+        assert.equal(reply.status, 400);
+        assert.equal(reply.body.code, 'PANEL_UPDATE_REQUIRED');
+        assert.equal(reply.body.field, 'safeSpeechStop');
+      }
+      assert.equal(service.server.byOwner.size, 0);
+      assert.equal(provider.state, 'connecting', 'no adapter dial');
+    } finally { panel.session.dispose(); await service.server.stop(); }
+  });
+
+  test('a delayed failure after redial cannot interrupt the replacement provider', async () => {
+    const providers = [];
+    const service = await bootService({ createProvider() { const p = fakeProvider(); providers.push(p); return p; } });
+    const base = service.transport();
+    let rejectOld;
+    const posts = [];
+    const api = new PanelApi(async request => {
+      const body = request.path === '/control' && JSON.parse(request.body);
+      if (body.action === 'interrupt') {
+        posts.push(body.payload);
+        if (posts.length === 1) return new Promise((_, reject) => { rejectOld = reject; });
+      }
+      return base(request);
+    });
+    const panel = makeSession(api, null);
+    try {
+      await panel.session.start(null);
+      await panel.session.connect();
+      providers[0].emit('audio', { turnId: 'same-id', pcmBase64: pcm(64), sampleRate: 24_000 });
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
+      panel.session.bargeIn('operator');
+      assert.ok(await waitFor(() => rejectOld));
+      await panel.session.disconnect();
+      await panel.session.connect();
+      providers[1].emit('audio', { turnId: 'same-id', pcmBase64: pcm(120), sampleRate: 24_000 });
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 2));
+      rejectOld(new Error('old call transport failed'));
+      await tick(20);
+      assert.deepEqual(providers.map(p => p.interrupts.length), [0, 0]);
+      assert.equal(posts.length, 1);
+      assert.equal(panel.playback.state.sources[1].stopped, false);
+      panel.capture.frame(new Float32Array(9_600).fill(0.01));
+      await tick(6);
+      assert.equal(providers[1].sentAudio.length, 1);
+    } finally { panel.session.dispose(); await service.server.stop(); }
   });
 });

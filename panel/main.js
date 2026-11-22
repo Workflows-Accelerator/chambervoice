@@ -2994,7 +2994,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
   var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
   var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v1";
+  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v2";
   var SCOPE_MODES = ["session", "project", "workspace"];
   function defaultSessionScope(directory = null) {
     return { mode: "session", sessionId: null, directory };
@@ -4596,13 +4596,9 @@ ${GUEST_UI_LOOK_CSS}`;
      */
     lastStop = null;
     disposed = false;
-    interruptTimer = null;
-    interruptInFlight = false;
-    interruptQueued = false;
-    /** A Stop that arrived while `connect` was in flight; sent once the call is adopted. */
-    pendingInterruptReason = null;
-    /** The reply that held Stop named, kept across the held/queued re-send. */
-    pendingInterruptTarget = null;
+    // Each named press owns its own retry. Clearing the map invalidates even an
+    // in-flight continuation; an old call cannot consume a replacement's work.
+    stops = /* @__PURE__ */ new Map();
     usage = null;
     usageAt = 0;
     usageTimer = null;
@@ -5342,8 +5338,7 @@ ${GUEST_UI_LOOK_CSS}`;
       } catch (err) {
         this.connecting = false;
         this.connected = false;
-        this.pendingInterruptReason = null;
-        this.pendingInterruptTarget = null;
+        this.clearInterruptRetry();
         await this.releaseMicrophone(true);
         if (this.stopped || this.closing) return;
         if (await this.confirmServiceMismatch()) {
@@ -5461,6 +5456,7 @@ ${GUEST_UI_LOOK_CSS}`;
     async disconnect() {
       if (!this.connected && !this.mic) return;
       this.closing = true;
+      this.clearInterruptRetry();
       if (this.call?.callId) this.retiredCallIds.add(this.call.callId);
       this.playing = false;
       this.player.stopAndDiscard();
@@ -5584,30 +5580,11 @@ ${GUEST_UI_LOOK_CSS}`;
      * to quieter speech in the same utterance. An automatic Stop therefore comes
      * from the provider naming the turn it interrupted, never from this method.
      *
-     * The press has four steps, in this order and no other:
-     *   1. bump the panel's playback generation (only when nothing can be named),
-     *   2. read which replies the player still holds (queued or sounding),
-     *   3. stop every scheduled source and drop the queued chunks of the reply it
-     *      names, including the tail that has not been scheduled yet,
-     *   4. tell the service, so the provider cancels too and the bump is echoed.
-     *
-     * Actual playback ownership decides who is cut, because the press is about
-     * the state the person saw and heard. A reply whose transcript opened but
-     * whose audio has not reached this panel is not audible and is not a target;
-     * one audible reply with a newer open transcript is still an unambiguous
-     * Stop, not a reason to fall back to a blind floor.
-     *
-     * When one audible reply can be named, its id is the fence and the blind
-     * generation bump is skipped: the provider may already be generating a newer
-     * reply this panel has not received, and the floor would hide it. The same
-     * request still tells the service (step 4), naming that reply.
-     *
-     * Step 4 is not optional: a bump the service never echoes leaves the panel
-     * ahead of the authority, and every later chunk is dropped — a call that
-     * looks alive and sounds dead.
+     * A press fences exactly the audio held at the time. No reply identity means
+     * no upstream authority: even the first POST can arrive after a successor.
      */
-    bargeIn(reason) {
-      if (!this.connected && !this.connecting) return;
+    bargeIn(_reason) {
+      if (this.closing || this.stopped || !this.connected && !this.connecting) return;
       const held = /* @__PURE__ */ new Set();
       for (const turnId of this.player.heldTurns()) {
         if (turnId) held.add(turnId);
@@ -5631,7 +5608,9 @@ ${GUEST_UI_LOOK_CSS}`;
         for (const turnId of held) this.closeTurn(turnId, "assistant");
         if (held.size === 1) {
           const [target] = held;
-          void this.echoInterrupt(reason, target);
+          this.requestStop(callId, target);
+        } else {
+          this.reportLocalStop();
         }
         return;
       }
@@ -5642,122 +5621,68 @@ ${GUEST_UI_LOOK_CSS}`;
         }
         if (openAssistant.size === 1) {
           const [target] = openAssistant;
-          void this.echoInterrupt(reason, target);
+          this.requestStop(callId, target);
+        } else {
+          this.reportLocalStop();
         }
         return;
       }
-      this.playbackGeneration = Math.max(this.playbackGeneration, this.call?.generation ?? 0) + 1;
-      this.player.stopPlayback();
-      this.player.dropBelow(this.playbackGeneration);
-      this.closeAssistantTurns();
-      void this.echoInterrupt(reason, null);
+      this.player.stopAndDiscard();
+      this.reportLocalStop();
     }
-    /**
-     * §13.2 G3. The local bump is ahead of the service until the service echoes a
-     * generation at least as high. One that comes back lower is not accepted and
-     * not announced: the interrupt is re-sent until the echo catches up, because
-     * a panel left ahead of the authority drops every later chunk and looks alive
-     * while sounding dead.
-     *
-     * A failed echo is retried too, and for the same reason: G3 says a bump the
-     * service never echoed is re-sent until an echo with `gen >= playbackGeneration`
-     * arrives or the call id changes. The failures that stop the loop are the ones
-     * that end the call under us: `SUPERSEDED` and `UNAUTHENTICATED` end the
-     * session, and `NO_CALL` says the service has no call left to echo into. The
-     * retry is one timer and one request in flight at a time, so it cannot storm;
-     * it ends when the call ends. A retry re-sends the reply the Stop named: without
-     * it the service would fall back to cancelling whatever it now has in flight.
-     */
-    async echoInterrupt(reason, target) {
-      if (this.stopped) return;
-      if (!this.connected) {
-        if (this.connecting) {
-          this.pendingInterruptReason = reason;
-          this.pendingInterruptTarget = target;
-        }
+    reportLocalStop() {
+      this.notify("Playback stopped here. The provider may still be speaking.", "info");
+    }
+    requestStop(callId, turnId) {
+      if (!callId) {
+        this.reportLocalStop();
         return;
       }
-      if (this.interruptInFlight) {
-        this.interruptQueued = true;
-        this.pendingInterruptReason = reason;
-        this.pendingInterruptTarget = target;
-        return;
-      }
-      this.interruptInFlight = true;
+      const press = { callId, turnId, generation: this.playbackGeneration };
+      this.stops.set(press, null);
+      if (!this.connecting && this.connected) void this.echoInterrupt(press);
+    }
+    ownsStop(press) {
+      return this.stops.has(press) && this.connected && !this.closing && !this.stopped && this.call?.callId === press.callId;
+    }
+    async echoInterrupt(press) {
+      if (!this.ownsStop(press)) return;
       try {
-        const reply = await this.api.control({
-          v: 2,
-          action: "interrupt",
-          payload: {
-            reason,
-            ...this.callBinding(),
-            ...target === null ? {} : { turnId: target },
-            // A named Stop does not raise the floor itself. Sending the current
-            // one lets a service that lost an earlier echo catch up to the
-            // panel instead of re-sending forever.
-            generation: this.playbackGeneration
-          }
-        });
+        const reply = await this.api.control({ v: 2, action: "interrupt", payload: { reason: "operator", ...press } });
+        if (!this.ownsStop(press)) return;
         this.serviceAnswered();
-        const echoed = typeof reply.generation === "number" ? reply.generation : 0;
-        if (echoed > this.playbackGeneration) {
-          this.playbackGeneration = echoed;
-          this.player.dropBelow(echoed);
+        if (reply.generation >= press.generation) {
+          this.stops.delete(press);
+          if (reply.generation > this.playbackGeneration) {
+            this.playbackGeneration = reply.generation;
+            this.player.dropBelow(reply.generation);
+          }
+          if (reply.adapterNotified === false) this.reportLocalStop();
+          return;
         }
-        if (echoed < this.playbackGeneration) this.scheduleInterruptRetry(reason, target);
       } catch (err) {
-        if (err instanceof ApiError) {
-          if (err.code === "SUPERSEDED") {
-            this.stop("superseded");
-            return;
-          }
-          if (err.code === "UNAUTHENTICATED") {
-            this.onFatalAuth(err);
-            return;
-          }
-          if (err.code === "NO_CALL") {
-            this.clearInterruptRetry();
-            return;
-          }
-        }
-        this.scheduleInterruptRetry(reason, target);
-      } finally {
-        this.interruptInFlight = false;
-        if (this.interruptQueued) {
-          this.interruptQueued = false;
-          const queuedReason = this.pendingInterruptReason;
-          const queuedTarget = this.pendingInterruptTarget;
-          this.pendingInterruptReason = null;
-          this.pendingInterruptTarget = null;
-          if (queuedReason !== null) void this.echoInterrupt(queuedReason, queuedTarget);
+        if (!this.ownsStop(press)) return;
+        if (err instanceof ApiError && err.status < 500) {
+          this.stops.delete(press);
+          if (err.code === "SUPERSEDED") this.stop("superseded");
+          else if (err.code === "UNAUTHENTICATED") this.onFatalAuth(err);
+          else this.reportLocalStop();
+          return;
         }
       }
-    }
-    scheduleInterruptRetry(reason, target) {
-      if (this.interruptTimer || !this.connected || this.stopped) return;
       const delay = this.deps.interruptRetryMs ?? INTERRUPT_RETRY_MS;
-      this.interruptTimer = setTimeout(() => {
-        this.interruptTimer = null;
-        void this.echoInterrupt(reason, target);
-      }, delay);
+      this.stops.set(press, setTimeout(() => void this.echoInterrupt(press), delay));
     }
     clearInterruptRetry() {
-      if (this.interruptTimer) {
-        clearTimeout(this.interruptTimer);
-        this.interruptTimer = null;
-      }
-      this.interruptQueued = false;
-      this.pendingInterruptReason = null;
-      this.pendingInterruptTarget = null;
+      for (const timer of this.stops.values()) if (timer !== null) clearTimeout(timer);
+      this.stops.clear();
     }
-    /** B4: send the Stop that was held while the connect reply was in flight. */
+    /** Only the already identified call whose connect reply we held may flush. */
     flushPendingInterrupt() {
-      const reason = this.pendingInterruptReason;
-      if (reason === null) return;
-      const target = this.pendingInterruptTarget;
-      this.pendingInterruptReason = null;
-      this.pendingInterruptTarget = null;
-      void this.echoInterrupt(reason, target);
+      for (const press of this.stops.keys()) {
+        if (press.callId === this.call?.callId) void this.echoInterrupt(press);
+        else this.stops.delete(press);
+      }
     }
     // ---------- poll loop ----------
     /**
@@ -6431,6 +6356,7 @@ ${GUEST_UI_LOOK_CSS}`;
       } : call;
       const replaced = state.callId !== null && state.callId !== previousCallId;
       if (previousCallId !== null && state.callId !== previousCallId) {
+        this.clearInterruptRetry();
         this.retiredCallIds.add(previousCallId);
         if (this.retiredCallIds.size > 64) this.retiredCallIds.clear();
       }

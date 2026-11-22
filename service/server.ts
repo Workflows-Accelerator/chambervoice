@@ -245,6 +245,9 @@ class CallContext {
    * its own turn counter.
    */
   activeAssistantTurnId: string | null = null;
+  // Confirmed operator Stops permanently fence a reply for this call, just as
+  // the player does. Remember the result even if the HTTP acknowledgement is lost.
+  confirmedStops: Map<string, boolean> | null = null;
 
   readonly events: RingEntry[] = [];
   cursor = 0;
@@ -2032,6 +2035,7 @@ export class ChamberVoiceServiceServer {
     // Snapshot the config: the global seed may move while this call runs, and a
     // neighbour's Save must not rewrite what this call is.
     const ctx = new CallContext(callId, owner, scope, project, { ...this.panelConfig });
+    if (action === 'connect-confirmed') ctx.confirmedStops = new Map();
     if (previous !== null) {
       // A window's cursor keeps counting across its own calls. The panel holds
       // one `since` for its whole life; restarting at 0 on every reconnect
@@ -2279,6 +2283,11 @@ export class ChamberVoiceServiceServer {
       this.fail(res, 400, 'BAD_REQUEST', '`user-speech` must name the reply it interrupts.', { field: 'turnId' });
       return;
     }
+    const receipts = reason === 'operator' ? ctx.confirmedStops : null;
+    if (receipts && (!requestedTurnId || payload.callId !== ctx.id)) {
+      this.fail(res, 400, 'BAD_REQUEST', 'A Stop must name its original call and reply.');
+      return;
+    }
     // A named Stop says exactly which reply the panel cut. The provider may
     // already have moved on: the panel holds A, the adapter is generating B,
     // and a blind `interrupt()` would cancel B — speech this Stop never named.
@@ -2287,11 +2296,24 @@ export class ChamberVoiceServiceServer {
     // is in flight, skip the cancel. The panel already stopped A locally, and
     // the interrupted record below fences A's late tail by id.
     if (requestedTurnId !== null) {
+      if (receipts?.has(requestedTurnId)) {
+        this.sendJson(res, 200, {
+          ok: true, v: 2, action: 'interrupt', generation: ctx.call.generation,
+          adapterNotified: receipts.get(requestedTurnId),
+        });
+        return;
+      }
       const owns =
         typeof ctx.provider.ownsTurn === 'function'
           ? ctx.provider.ownsTurn(requestedTurnId)
-          : ctx.activeAssistantTurnId === null || ctx.activeAssistantTurnId === requestedTurnId;
-      if (owns) ctx.provider.interrupt(reason);
+          : ctx.activeAssistantTurnId === requestedTurnId || (receipts === null && ctx.activeAssistantTurnId === null);
+      // Reserve before dispatch: an adapter can throw after sending. Never
+      // dispatch again merely because completion could not be confirmed.
+      receipts?.set(requestedTurnId, false);
+      if (owns) {
+        ctx.provider.interrupt(reason);
+        receipts?.set(requestedTurnId, true);
+      }
       // A named Stop does not raise the floor: the id fences the reply it cut,
       // and a newer reply the panel has not received must still play. Adopt a
       // panel floor that is ahead (an earlier echo was lost) so the panel is
@@ -2311,6 +2333,7 @@ export class ChamberVoiceServiceServer {
         v: 2,
         action: 'interrupt',
         generation: ctx.call.generation,
+        adapterNotified: owns,
       };
       this.sendJson(res, 200, response);
       return;

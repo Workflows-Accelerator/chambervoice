@@ -674,8 +674,11 @@ describe('two windows on the same project are still two calls', () => {
     const ctxB = ownContext(service, B.panelId);
     const generationB = ctxB.call.generation;
 
+    providers[0].emit('transcript', { role: 'assistant', turnId: 'only-A', text: 'A is speaking', final: false, timestamp: 6 });
+    await waitFor('A to render the reply it can stop', () => transcriptText(A.host).includes('A is speaking'));
     await press(A, 'btnStopAudio');
-    await waitFor('A’s generation to bump', () => ctxA.call.generation === 2);
+    await waitFor('A’s named Stop', () => ctxA.events.some(e => e.event.type === 'interrupted' && e.event.turnId === 'only-A'));
+    assert.equal(ctxA.call.generation, 1, 'a named Stop never raises a blind floor');
     await settle(6);
 
     assert.equal(ctxB.call.generation, generationB, 'the neighbour’s generation did not move');
