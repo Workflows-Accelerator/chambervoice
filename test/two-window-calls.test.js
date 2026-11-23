@@ -1852,7 +1852,7 @@ async function startController(service, { panelId, directory, capture }) {
     api,
     view,
     openMicrophone: async () => microphone.handle,
-    storage: { get: async () => null, set: async () => {} },
+    storage: { get: async () => undefined, set: async () => {} },
     openSession: async () => {},
     createCaptureContext: () => capture.context,
     createPlaybackContext: () => playback.context,

@@ -360,7 +360,7 @@ var PROVIDER_LABELS = {
 var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
 var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
 var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v6";
+var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v7";
 function defaultSessionScope(directory = null) {
   return { mode: "session", sessionId: null, directory };
 }
@@ -4042,6 +4042,9 @@ var ChamberVoiceServiceServer = class {
   };
   /** Every non-empty secret value, for the tool-output guard (§5.3, S1). */
   secretValues = [];
+  // Settings and their durable namespace are instance-wide, unlike calls.
+  // A frame disappearing cannot turn an unacknowledged Save into a restore.
+  pendingSave = null;
   /** Every call, keyed by the id the adapter knows. */
   calls = /* @__PURE__ */ new Map();
   /** The call each window owns. `''` belongs to the unidentified legacy caller. */
@@ -4395,6 +4398,7 @@ var ChamberVoiceServiceServer = class {
       version: this.config.version,
       phase,
       provider: this.panelConfig.provider,
+      ...this.pendingSave ? { pendingSave: this.pendingSave.needsKey ? "key" : "config" } : {},
       uptimeMs: Math.max(0, this.now() - this.startedAt),
       // The panel's read-only proof before attach. A service without these
       // literals is too old to enforce the scope the panel would state or to
@@ -4775,6 +4779,14 @@ var ChamberVoiceServiceServer = class {
         return;
       case "config":
         await this.handleConfig(res, payload, caller);
+        return;
+      case "config-persisted":
+        if (!this.pendingSave || payload.receipt !== this.pendingSave.receipt) {
+          this.fail(res, 409, "CONFIG_FIELD_REFUSED", "This Save is no longer current. Save Settings again.");
+          return;
+        }
+        this.pendingSave = null;
+        this.sendJson(res, 200, { ok: true, v: 2, action });
         return;
       case "connect":
         await this.handleConnect(res, payload, caller, "connect");
@@ -5159,7 +5171,7 @@ var ChamberVoiceServiceServer = class {
   }
   async handleConfig(res, payload, caller) {
     for (const key of Object.keys(payload)) {
-      if (key !== "provider" && key !== "model" && key !== "voice" && key !== "apiKey") {
+      if (key !== "provider" && key !== "model" && key !== "voice" && key !== "apiKey" && !(key === "persist" && payload.persist === true)) {
         this.fail(res, 400, "CONFIG_FIELD_REFUSED", `\`${key}\` is not a setting ChamberVoice accepts here.`, { field: key });
         return;
       }
@@ -5184,6 +5196,11 @@ var ChamberVoiceServiceServer = class {
       this.fail(res, 400, "CONFIG_FIELD_REFUSED", "`voice` must be a short name or null.", { field: "voice" });
       return;
     }
+    if (this.pendingSave && (payload.persist !== true || this.pendingSave.needsKey && !apiKey)) {
+      this.fail(res, 409, "CONFIG_FIELD_REFUSED", "Settings were not saved. Re-enter the key and save again.");
+      return;
+    }
+    if (payload.persist === true) this.pendingSave = { receipt: randomUUID(), needsKey: !!apiKey };
     const ctx = this.contextFor(caller);
     const liveCtx = ctx !== null && ctx.provider !== null && CALL_PHASES_ACTIVE.has(ctx.call.phase) ? ctx : null;
     const next = { provider, model, voice: voice ?? null };
@@ -5197,7 +5214,14 @@ var ChamberVoiceServiceServer = class {
         this.updateSetupCard(null);
       }
     }
-    const response = { ok: true, v: 2, action: "config", config: next, appliedToLive: false };
+    const response = {
+      ok: true,
+      v: 2,
+      action: "config",
+      config: next,
+      appliedToLive: false,
+      ...this.pendingSave ? { receipt: this.pendingSave.receipt } : {}
+    };
     this.sendJson(res, 200, response);
   }
   async handleConnect(res, payload, caller, action = "connect") {
@@ -5227,6 +5251,10 @@ var ChamberVoiceServiceServer = class {
     }
     if (payload.provider !== void 0 && payload.provider !== this.panelConfig.provider) {
       this.fail(res, 400, "CONFIG_FIELD_REFUSED", "The selected provider differs from the configured provider. Save it again.", { field: "provider" });
+      return;
+    }
+    if (this.pendingSave || payload.model !== void 0 && payload.model !== this.panelConfig.model || payload.voice !== void 0 && payload.voice !== this.panelConfig.voice) {
+      this.fail(res, 400, "CONFIG_FIELD_REFUSED", "Settings changed or were not saved. Check Settings before calling.");
       return;
     }
     const directory = payload.directory;

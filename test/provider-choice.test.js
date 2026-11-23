@@ -82,3 +82,86 @@ test('service seed changes after preflight: refuse the bound provider rather tha
   assert.equal(mic(), 1); assert.equal(host.typesOf('microphone-close').length, 1);
   assert.equal(service.requests.find(r => r.body?.action === 'connect-confirmed').responseBody.code, 'CONFIG_FIELD_REFUSED');
 });
+
+const clickFrame = async (host, id) => { host.dom.element(id).onclick(); await tick(25); };
+function chooseOpenAI(host) {
+  const el = id => host.dom.element(id);
+  el('settingProvider').value = 'openai-realtime'; el('settingProvider').dispatchEvent({ type: 'change' });
+  el('settingModel').value = 'gpt-realtime'; el('settingKey').value = 'synthetic-key';
+}
+// New panelId and controller, same synthetic instance storage. Copy the map as
+// opaque test data; never read a key back as proof of persistence.
+async function reopen(t, host, service) {
+  await host.dispose(); const next = makeHost({ service });
+  for (const [id, value] of host.storage) next.storage.set(id, value);
+  next.start(); await tick(25); t.after(() => next.dispose()); return next;
+}
+for (const failure of ['all writes', 'config only', 'key only']) {
+  test(`failed Save survives a new frame: ${failure}`, async t => {
+    const { service, host, dials } = await fixture(t, 'gemini-live');
+    host.storage.set(key, config('gemini-live')); host.start(); await tick(25);
+    await clickFrame(host, 'btnSettings'); chooseOpenAI(host);
+    const set = host.storage.set.bind(host.storage);
+    host.storage.set = (k,v) => {
+      if (failure === 'all writes' || k === (failure === 'config only' ? key : 'key:openai-realtime')) throw Error('storage unavailable');
+      return set(k,v);
+    };
+    await clickFrame(host, 'btnSaveSettings'); assert.match(host.dom.element('noticeLine').textContent,/not saved/i);
+    const next = await reopen(t, host, service); await clickFrame(next,'btnConnect');
+    assert.deepEqual([next.typesOf('microphone-open').length, dials],[0,[]]);
+    assert.match(next.dom.element('liveStatus').textContent,/not saved/i);
+    if (failure === 'key only') {
+      await clickFrame(next,'btnSaveSettings'); assert.match(next.dom.element('noticeLine').textContent,/not saved.*key/i);
+      await clickFrame(next,'btnCloseSettings'); await clickFrame(next,'btnConnect');
+      assert.deepEqual([next.typesOf('microphone-open').length,dials],[0,[]]);
+    }
+    chooseOpenAI(next); await clickFrame(next,'btnSaveSettings'); assert.match(next.dom.element('noticeLine').textContent,/settings saved/i);
+    const cold = await bootService({apiKey:null,createProvider(id){dials.push(id);return fakeProvider({id});}});
+    t.after(()=>cold.server.stop()); const fresh = await reopen(t,next,cold); assert.deepEqual(dials,[]);
+    await clickFrame(fresh,'btnConnect'); assert.deepEqual([fresh.typesOf('microphone-open').length,dials],[1,['openai-realtime']]);
+  });
+}
+test('opening Settings again cannot acknowledge a lost key write with an empty field', async t => {
+  const {host,dials,click,mic} = await fixture(t,'gemini-live'); host.start(); await tick(25);
+  await click('btnSettings');chooseOpenAI(host);const set=host.storage.set.bind(host.storage);
+  host.storage.set=(k,v)=>{if(k==='key:openai-realtime')throw Error('storage unavailable');return set(k,v)};
+  await click('btnSaveSettings');host.storage.set=set;await click('btnCloseSettings');await click('btnSettings');
+  await click('btnSaveSettings');assert.match(host.dom.element('noticeLine').textContent,/not saved.*key/i);
+  await click('btnCloseSettings');await click('btnConnect');assert.deepEqual([mic(),dials],[0,[]]);
+});
+test('Retry after a preflight health failure belongs to this Call, not the previous provider',async t=>{
+  const {service,host,dials,click,mic}=await fixture(t,'gemini-live');host.start();await tick(25);
+  await click('btnConnect');await click('btnConnect');await click('btnSettings');chooseOpenAI(host);
+  await click('btnSaveSettings');await click('btnCloseSettings');const request=service.request.bind(service);
+  service.request=c=>{if(c.path==='/health'){service.request=request;return {status:503,text:JSON.stringify({v:2,ok:false,code:'SERVICE_UNAVAILABLE',retryable:true,message:'synthetic'})}}return request(c)};
+  await click('btnConnect');await click('btnRetry');await new Promise(resolve=>setTimeout(resolve,2100));
+  assert.deepEqual([mic(),dials],[2,['gemini-live','openai-realtime']]);
+});
+test('failed custom model restore is not permission to use the service model',async t=>{
+  const {service,host,dials,click,mic}=await fixture(t,'openai-realtime');
+  host.storage.set(key,{...config('openai-realtime'),model:'gpt-realtime-mini'});const request=service.request.bind(service);
+  service.request=c=>c.path==='/control'&&JSON.parse(c.body).action==='config'?{status:503,text:JSON.stringify({v:2,ok:false,code:'SERVICE_UNAVAILABLE',retryable:true,message:'synthetic'})}:request(c);
+  host.start();await tick(25);await click('btnConnect');assert.deepEqual([mic(),dials],[0,[]]);
+  service.request=request;await click('btnConnect');assert.deepEqual([mic(),dials],[1,['openai-realtime']]);assert.equal(service.server.panelConfig.model,'gpt-realtime-mini');
+});
+for(const present of [false,true])test(`instance preference ${present?'is JSON null':'is absent'}`,async t=>{
+  const {host,dials,click,mic}=await fixture(t,'gemini-live');if(present)host.storage.set(key,null);
+  host.start();await tick(25);await click('btnConnect');assert.deepEqual([mic(),dials],present?[0,[]]:[1,['gemini-live']]);
+});
+
+// Acknowledging the host's marker write is distinct from retaining the service.
+// Before repair, a cold service must still respect a successfully written marker.
+test('fresh service refuses the previous durable choice after a failed config write', async t => {
+  const {host, click} = await fixture(t, 'gemini-live');
+  host.storage.set(key, config('gemini-live'));
+  host.start(); await tick(25); await click('btnSettings'); chooseOpenAI(host);
+  const set = host.storage.set.bind(host.storage);
+  host.storage.set = (id, value) => { if (id === key) throw Error('storage unavailable'); return set(id,value); };
+  await click('btnSaveSettings');
+  const dials = [];
+  const cold = await bootService({createProvider(id){ dials.push(id); return fakeProvider({id}); }});
+  t.after(() => cold.server.stop()); const next = await reopen(t,host,cold);
+  await clickFrame(next,'btnConnect');
+  assert.match(next.dom.element('liveStatus').textContent,/not saved/i);
+  assert.deepEqual([next.typesOf('microphone-open').length,dials],[0,[]]);
+});

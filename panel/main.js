@@ -2994,7 +2994,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
   var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
   var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v6";
+  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v7";
   var SCOPE_MODES = ["session", "project", "workspace"];
   function defaultSessionScope(directory = null) {
     return { mode: "session", sessionId: null, directory };
@@ -4408,6 +4408,7 @@ ${GUEST_UI_LOOK_CSS}`;
   // panel/session.ts
   var STORAGE_KEYS = {
     config: "chambervoice.config",
+    pendingSave: "chambervoice.pending-save",
     keyPrefix: "key:"
   };
   function keyStorageKey(provider) {
@@ -4420,6 +4421,10 @@ ${GUEST_UI_LOOK_CSS}`;
   var INTERRUPT_RETRY_MS = 500;
   var COMPOSED_UNAVAILABLE = "Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.";
   var SETUP_NOT_SAVED = "Settings were not saved. Open Settings and save them again before calling.";
+  var KEY_NOT_SAVED = "Settings were not saved. Re-enter the provider key in Settings and save again.";
+  function sameSetup(a, b) {
+    return a?.provider === b.provider && a.model === b.model && a.voice === b.voice;
+  }
   var panelSequence = 0;
   function defaultPanelId() {
     panelSequence += 1;
@@ -4628,6 +4633,7 @@ ${GUEST_UI_LOOK_CSS}`;
      */
     connectionTrouble = false;
     setupSaveIncomplete = false;
+    servicePending;
     lastDialProvider;
     retryAttempt = 0;
     retryTimer = null;
@@ -4746,6 +4752,7 @@ ${GUEST_UI_LOOK_CSS}`;
         this.applyAttach(attached);
         await this.runSetupExclusive(async () => {
           try {
+            if (await this.pendingSaveWarning()) return;
             const stored = await this.deps.storage.get(STORAGE_KEYS.config);
             await this.restoreStoredSetup(attached.keys, stored);
           } catch {
@@ -5094,8 +5101,7 @@ ${GUEST_UI_LOOK_CSS}`;
       if (!isStoredConfig(stored)) return "ok";
       const provider = stored.provider;
       if (!PROVIDER_IDS.includes(provider)) return "ok";
-      const current = this.config;
-      const differs = !current || current.provider !== provider || current.model !== stored.model || (current.voice ?? null) !== stored.voice;
+      const differs = !sameSetup(this.config, stored);
       let apiKey;
       if (keys && keys[provider] === false) {
         try {
@@ -5221,8 +5227,13 @@ ${GUEST_UI_LOOK_CSS}`;
     async restoreServiceSetup(stored, intended) {
       if (await this.restoreStoredSetup(this.keys ?? void 0, stored) === "failed" || this.stopped) return "failed";
       const status = await this.readStatus();
-      if (this.stopped || status?.config.provider !== intended || this.config?.provider !== intended) return "failed";
-      return status.keys[intended] ? "restored" : "missing";
+      if (this.stopped || !status || !sameSetup(status.config, intended) || !sameSetup(this.config, intended)) return "failed";
+      return status.keys[intended.provider] ? "restored" : "missing";
+    }
+    async pendingSaveWarning() {
+      const marker = await this.deps.storage.get(STORAGE_KEYS.pendingSave);
+      if (marker === "key" || this.servicePending === "key") return KEY_NOT_SAVED;
+      return this.servicePending || marker !== void 0 && marker !== false ? SETUP_NOT_SAVED : null;
     }
     refuseSetup(sentence) {
       this.view.showProviderPicker();
@@ -5246,7 +5257,8 @@ ${GUEST_UI_LOOK_CSS}`;
     }
     async connectNow(retryProvider) {
       if (this.stopped || this.connecting || this.connected) return;
-      const visibleProvider = this.config?.provider;
+      const visible = this.config;
+      this.lastDialProvider = retryProvider ?? visible?.provider;
       if (this.serviceUnsupported) {
         this.announceUnsupportedService();
         return;
@@ -5272,9 +5284,10 @@ ${GUEST_UI_LOOK_CSS}`;
         this.setStatusLine(PANEL_COPY.chooseProvider);
         return;
       }
-      if (this.setupSaveIncomplete) return this.refuseSetup(SETUP_NOT_SAVED);
       let stored;
       try {
+        const warning = await this.pendingSaveWarning();
+        if (warning || this.setupSaveIncomplete) return this.refuseSetup(warning ?? SETUP_NOT_SAVED);
         stored = await this.deps.storage.get(STORAGE_KEYS.config);
       } catch {
         return this.refuseSetup(PANEL_COPY.restoreFailed);
@@ -5283,11 +5296,12 @@ ${GUEST_UI_LOOK_CSS}`;
       if (this.config?.provider === "composed" || typeof stored === "object" && stored !== null && "provider" in stored && stored.provider === "composed") {
         return this.refuseSetup(COMPOSED_UNAVAILABLE);
       }
-      if (stored != null && !isStoredConfig(stored)) return this.refuseSetup(PANEL_COPY.restoreFailed);
-      const intended = stored?.provider ?? visibleProvider;
-      if (!intended || !PROVIDER_IDS.includes(intended) || retryProvider !== void 0 && intended !== retryProvider) return this.refuseSetup(PANEL_COPY.restoreFailed);
-      if (this.config?.provider !== intended || !this.hasServiceKey()) {
-        const restored = await this.restoreServiceSetup(stored, intended);
+      if (stored !== void 0 && !isStoredConfig(stored)) return this.refuseSetup(PANEL_COPY.restoreFailed);
+      const selected = stored ?? visible;
+      const intended = selected?.provider;
+      if (!selected || !intended || !PROVIDER_IDS.includes(intended) || retryProvider !== void 0 && intended !== retryProvider) return this.refuseSetup(PANEL_COPY.restoreFailed);
+      if (!sameSetup(this.config, selected) || !this.hasServiceKey()) {
+        const restored = await this.restoreServiceSetup(stored, selected);
         if (this.stopped) return;
         if (restored !== "restored") return this.refuseSetup(restored === "failed" ? PANEL_COPY.restoreFailed : providerErrorCopy("MISSING_KEY", intended).headline);
       }
@@ -5318,6 +5332,9 @@ ${GUEST_UI_LOOK_CSS}`;
           action: "connect-confirmed",
           payload: {
             provider: intended,
+            // Only a durable choice pins model/voice. With no preference the
+            // service's next-call seed (not the last call's snapshot) owns them.
+            ...stored ? { model: stored.model, voice: stored.voice } : {},
             directory: this.directory,
             scope: this.currentScope(),
             scopeConfirmation: SCOPE_CONFIRMATION_CAPABILITY,
@@ -6087,27 +6104,41 @@ ${GUEST_UI_LOOK_CSS}`;
       this.clearRetry();
       this.setupSaveIncomplete = true;
       try {
-        const payload = apiKey && apiKey.length > 0 ? { ...next, apiKey } : next;
+        if (await this.pendingSaveWarning() === KEY_NOT_SAVED && !apiKey) {
+          this.refuseSetup(KEY_NOT_SAVED);
+          return false;
+        }
+        const payload = { ...next, ...apiKey ? { apiKey } : {}, persist: true };
         const reply = await this.api.control({ v: 2, action: "config", payload });
+        if (!reply.receipt) {
+          this.refuseSetup(SETUP_NOT_SAVED);
+          return false;
+        }
+        this.servicePending = apiKey ? "key" : "config";
         this.serviceAnswered();
         this.config = reply.config;
         this.view.setConfig(reply.config);
         this.setupEpoch += 1;
         try {
+          await this.deps.storage.set(STORAGE_KEYS.pendingSave, this.servicePending);
           await this.deps.storage.set(STORAGE_KEYS.config, reply.config);
           if (apiKey && apiKey.length > 0) {
             await this.deps.storage.set(keyStorageKey(reply.config.provider), apiKey);
           }
+          await this.deps.storage.set(STORAGE_KEYS.pendingSave, false);
+          await this.api.control({ v: 2, action: "config-persisted", payload: { receipt: reply.receipt } });
+          this.servicePending = void 0;
         } catch {
-          this.notify(SETUP_NOT_SAVED, "warn");
-          this.setStatusLine(SETUP_NOT_SAVED);
+          const warning = apiKey ? KEY_NOT_SAVED : SETUP_NOT_SAVED;
+          this.notify(warning, "warn");
+          this.setStatusLine(warning);
           return false;
         }
         this.setupSaveIncomplete = false;
         if (!this.capabilities || reply.config.provider !== this.call?.provider) {
           await this.refreshStatus();
         }
-        if (!this.connected && (this.statusSentence === PANEL_COPY.restoreFailed || this.statusSentence === COMPOSED_UNAVAILABLE || this.statusSentence === SETUP_NOT_SAVED) && this.hasServiceKey()) {
+        if (!this.connected && (this.statusSentence === PANEL_COPY.restoreFailed || this.statusSentence === COMPOSED_UNAVAILABLE || this.statusSentence === SETUP_NOT_SAVED || this.statusSentence === KEY_NOT_SAVED) && this.hasServiceKey()) {
           this.setStatusLine(PANEL_COPY.idle);
         }
         this.notify(
@@ -6183,6 +6214,7 @@ ${GUEST_UI_LOOK_CSS}`;
      */
     async proveServiceSupport() {
       const health = await this.api.health();
+      this.servicePending = health?.pendingSave;
       this.serviceAnswered();
       if (health === null || typeof health !== "object") return false;
       return health.ok === true && health.v === 2 && health.service === "chambervoice" && health.scopeConfirmation === SCOPE_CONFIRMATION_CAPABILITY && health.toolSettlement === TOOL_SETTLEMENT_CAPABILITY && health.positionRepair === POSITION_REPAIR_CAPABILITY && health.safeSpeechStop === SAFE_SPEECH_STOP_CAPABILITY;

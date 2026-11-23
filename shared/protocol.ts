@@ -192,7 +192,8 @@ export type PositionRepairCapability = typeof POSITION_REPAIR_CAPABILITY;
  * revision 2 allowed unbounded retries and dispatched against idle adapters;
  * revision 3 could split new input or leave a stopped playback estimate active;
  * revision 4 peers could silently dial a fallback for a deferred selection;
- * revision 5 panels could dial another supported provider after restore failed.
+ * revision 5 panels could dial another supported provider after restore failed;
+ * revision 6 peers did not bind the model or fence an incomplete Save.
  *
  * An older panel resolves its VAD edge into an untargeted `user-speech`
  * control, and an older service resolves that control from whatever turn is
@@ -202,7 +203,7 @@ export type PositionRepairCapability = typeof POSITION_REPAIR_CAPABILITY;
  * and advertised on `/health`; each half refuses the other with
  * `PANEL_UPDATE_REQUIRED` rather than fall back to the unsafe call.
  */
-export const SAFE_SPEECH_STOP_CAPABILITY = 'safe-speech-stop.v6' as const;
+export const SAFE_SPEECH_STOP_CAPABILITY = 'safe-speech-stop.v7' as const;
 
 export type SafeSpeechStopCapability = typeof SAFE_SPEECH_STOP_CAPABILITY;
 
@@ -400,6 +401,8 @@ export type ApiResult<T> = T | ErrorResponse;
  * Status codes: `200` | `401` | `500`.
  */
 export interface HealthResponse {
+  /** Unacknowledged instance setup write; no key material. */
+  pendingSave?: 'config' | 'key';
   ok: true;
   v: typeof PROTOCOL_VERSION;
   service: 'chambervoice';
@@ -608,6 +611,8 @@ export interface AttachPayload {
 export interface ConnectPayload {
   /** Refuse rather than dial a different saved selection. */
   provider?: ProviderId;
+  model?: string;
+  voice?: string | null;
   directory: string | null;
   scope: CallScope;
   scopeConfirmation: ScopeConfirmationCapability;
@@ -641,7 +646,8 @@ export type ControlRequest =
    * echoed, never stored by the service beyond the memory of the running
    * process, and never read back from the host's Settings.
    */
-  | { v: 2; action: 'config'; payload: PanelConfig & { apiKey?: string } }
+  | { v: 2; action: 'config'; payload: PanelConfig & { apiKey?: string; persist?: true } }
+  | { v: 2; action: 'config-persisted'; payload: { receipt: string } }
   | { v: 2; action: 'connect'; payload: ConnectPayload }
   /** `connect`'s compatibility-gated action; see `attach-confirmed`. */
   | { v: 2; action: 'connect-confirmed'; payload: ConnectPayload }
@@ -749,7 +755,8 @@ export interface ConnectResponseBody {
 export type ControlResponse =
   | (AttachResponseBody & { action: 'attach' })
   | (AttachResponseBody & { action: 'attach-confirmed' })
-  | { ok: true; v: 2; action: 'config'; config: PanelConfig; appliedToLive: boolean }
+  | { ok: true; v: 2; action: 'config'; config: PanelConfig; appliedToLive: boolean; receipt?: string }
+  | { ok: true; v: 2; action: 'config-persisted' }
   | (ConnectResponseBody & { action: 'connect' })
   | (ConnectResponseBody & { action: 'connect-confirmed' })
   | {

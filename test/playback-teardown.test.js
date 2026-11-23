@@ -45,7 +45,7 @@ async function startPanel(service, transport = service.transport()) {
     api: new PanelApi(transport),
     view,
     openMicrophone: async () => microphone.handle,
-    storage: { get: async () => null, set: async () => {} },
+    storage: { get: async () => undefined, set: async () => {} },
     openSession: async () => {},
     createCaptureContext: () => capture.context,
     createPlayer: () => player,

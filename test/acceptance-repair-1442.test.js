@@ -80,7 +80,7 @@ function startController(service, { panelId, directory, sessionId, openSession }
     api,
     view,
     openMicrophone: async () => microphone.handle,
-    storage: { get: async () => null, set: async () => {} },
+    storage: { get: async () => undefined, set: async () => {} },
     openSession,
     createCaptureContext: () => capture.context,
     createPlaybackContext: () => playback.context,

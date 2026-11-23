@@ -51,7 +51,7 @@ function startPanel(service, options = {}) {
     panelId = 'panel-a',
     directory = '/workspace/code/demo',
     captureRate = 48_000,
-    storage = { get: async () => null, set: async () => {} },
+    storage = { get: async () => undefined, set: async () => {} },
     openMicrophone,
     bearer,
   } = options;
@@ -932,7 +932,7 @@ describe('the failure matrix (§8.1, §8.2, §4.5)', () => {
     await panel.session.saveConfig({ provider: 'openai-realtime', model: 'x', voice: null });
     await settle();
 
-    const answer = panel.responses.filter((entry) => entry.path === '/control').at(-1);
+    const answer = panel.responses.filter((entry) => entry.path === '/control' && entry.body?.action === 'config').at(-1);
     assert.equal(answer.status, 200, 'the Save is accepted; it is a seed, not a live change');
     assert.equal(answer.body.appliedToLive, false, 'no live call took the change');
     assert.equal(panel.view.notices.at(-1).text, 'Settings saved.');

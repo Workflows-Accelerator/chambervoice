@@ -168,7 +168,7 @@ async function bootPanel(t, { panelId, session = SESSION, roster = [] }) {
     api: new PanelApi(wire.transport),
     view,
     openMicrophone: async () => makeMicHandle().handle,
-    storage: { get: async () => null, set: async () => {} },
+    storage: { get: async () => undefined, set: async () => {} },
     openSession: async (id) => {
       opens.push(id);
     },
@@ -212,7 +212,7 @@ const ATTACH_CAPABILITIES = {
   scopeConfirmation: 'scope-confirmation.v1',
   toolSettlement: 'tool-settlement.v1',
   positionRepair: 'position-repair.v2',
-  safeSpeechStop: 'safe-speech-stop.v6',
+  safeSpeechStop: 'safe-speech-stop.v7',
 };
 
 describe('the service repairs a position and nothing else', () => {
@@ -1109,7 +1109,7 @@ describe('unavailable or incompatible repair evidence fails closed', () => {
       api: new PanelApi(transport),
       view,
       openMicrophone: async () => makeMicHandle().handle,
-      storage: { get: async () => null, set: async () => {} },
+      storage: { get: async () => undefined, set: async () => {} },
       openSession: async () => {},
       createCaptureContext: () => makeCapture(48_000).context,
       createPlaybackContext: () => makePlayback().context,

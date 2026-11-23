@@ -174,6 +174,7 @@ export interface SessionDeps {
 /** The storage keys the panel owns. Key values live under `key:<provider>`. */
 export const STORAGE_KEYS = {
   config: 'chambervoice.config',
+  pendingSave: 'chambervoice.pending-save',
   keyPrefix: 'key:',
 } as const;
 
@@ -210,6 +211,11 @@ interface StopIntent {
 
 const COMPOSED_UNAVAILABLE = 'Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.';
 const SETUP_NOT_SAVED = 'Settings were not saved. Open Settings and save them again before calling.';
+
+const KEY_NOT_SAVED = 'Settings were not saved. Re-enter the provider key in Settings and save again.';
+function sameSetup(a: PanelConfig | null | undefined, b: PanelConfig): boolean {
+  return a?.provider === b.provider && a.model === b.model && a.voice === b.voice;
+}
 
 let panelSequence = 0;
 
@@ -458,6 +464,7 @@ export class CallSession {
   private connectionTrouble = false;
 
   private setupSaveIncomplete = false;
+  private servicePending?: 'key' | 'config';
   private lastDialProvider?: PanelConfig['provider'];
   private retryAttempt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -613,6 +620,7 @@ export class CallSession {
       this.applyAttach(attached);
       await this.runSetupExclusive(async () => {
         try {
+          if (await this.pendingSaveWarning()) return;
           const stored = await this.deps.storage.get(STORAGE_KEYS.config);
           await this.restoreStoredSetup(attached.keys, stored);
         } catch { /* Connect rechecks durable setup before opening the device. */ }
@@ -1112,12 +1120,7 @@ export class CallSession {
     const provider = stored.provider;
     if (!(PROVIDER_IDS as readonly string[]).includes(provider)) return 'ok';
 
-    const current = this.config;
-    const differs =
-      !current ||
-      current.provider !== provider ||
-      current.model !== stored.model ||
-      (current.voice ?? null) !== stored.voice;
+    const differs = !sameSetup(this.config, stored);
 
     let apiKey: string | undefined;
     if (keys && keys[provider as keyof KeyPresence] === false) {
@@ -1311,11 +1314,17 @@ export class CallSession {
    * means nothing was stored or the service still has no key. Both keep the
    * device closed, but only one is an absent key.
    */
-  private async restoreServiceSetup(stored: unknown, intended: PanelConfig['provider']): Promise<'restored' | 'missing' | 'failed'> {
+  private async restoreServiceSetup(stored: unknown, intended: PanelConfig): Promise<'restored' | 'missing' | 'failed'> {
     if (await this.restoreStoredSetup(this.keys ?? undefined, stored) === 'failed' || this.stopped) return 'failed';
     const status = await this.readStatus();
-    if (this.stopped || status?.config.provider !== intended || this.config?.provider !== intended) return 'failed';
-    return status.keys[intended] ? 'restored' : 'missing';
+    if (this.stopped || !status || !sameSetup(status.config, intended) || !sameSetup(this.config, intended)) return 'failed';
+    return status.keys[intended.provider] ? 'restored' : 'missing';
+  }
+
+  private async pendingSaveWarning(): Promise<string | null> {
+    const marker = await this.deps.storage.get(STORAGE_KEYS.pendingSave);
+    if (marker === 'key' || this.servicePending === 'key') return KEY_NOT_SAVED;
+    return this.servicePending || (marker !== undefined && marker !== false) ? SETUP_NOT_SAVED : null;
   }
 
   private refuseSetup(sentence: string): void {
@@ -1345,7 +1354,8 @@ export class CallSession {
 
     // Capture the visible selection before async preflight. A saved choice is
     // authoritative; without one a later status poll must not retarget Call.
-    const visibleProvider = this.config?.provider;
+    const visible = this.config;
+    this.lastDialProvider = retryProvider ?? visible?.provider;
     // The service could not prove it enforces a scope. That is not a missing
     // provider or key: no action here can repair the service bundle, so Call
     // stays blocked and the sentence names the service, not setup.
@@ -1396,9 +1406,11 @@ export class CallSession {
     // survives; the durable copy is pushed first, and only service presence
     // authorises the microphone. Without this the panel asked for the device
     // and the service then answered `MISSING_KEY`.
-    if (this.setupSaveIncomplete) return this.refuseSetup(SETUP_NOT_SAVED);
+
     let stored: unknown;
     try {
+      const warning = await this.pendingSaveWarning();
+      if (warning || this.setupSaveIncomplete) return this.refuseSetup(warning ?? SETUP_NOT_SAVED);
       stored = await this.deps.storage.get(STORAGE_KEYS.config);
     } catch {
       return this.refuseSetup(PANEL_COPY.restoreFailed);
@@ -1410,12 +1422,13 @@ export class CallSession {
     }
     // A missing preference allows the visible setup. An unreadable or invalid
     // one does not, even if the service already holds another provider's key.
-    if (stored != null && !isStoredConfig(stored)) return this.refuseSetup(PANEL_COPY.restoreFailed);
-    const intended = stored?.provider ?? visibleProvider;
-    if (!intended || !(PROVIDER_IDS as readonly string[]).includes(intended) ||
+    if (stored !== undefined && !isStoredConfig(stored)) return this.refuseSetup(PANEL_COPY.restoreFailed);
+    const selected = stored ?? visible;
+    const intended = selected?.provider;
+    if (!selected || !intended || !(PROVIDER_IDS as readonly string[]).includes(intended) ||
         (retryProvider !== undefined && intended !== retryProvider)) return this.refuseSetup(PANEL_COPY.restoreFailed);
-    if (this.config?.provider !== intended || !this.hasServiceKey()) {
-      const restored = await this.restoreServiceSetup(stored, intended);
+    if (!sameSetup(this.config, selected) || !this.hasServiceKey()) {
+      const restored = await this.restoreServiceSetup(stored, selected);
       if (this.stopped) return;
       if (restored !== 'restored') return this.refuseSetup(restored === 'failed' ? PANEL_COPY.restoreFailed :
         providerErrorCopy('MISSING_KEY', intended).headline);
@@ -1457,6 +1470,9 @@ export class CallSession {
         action: 'connect-confirmed',
         payload: {
           provider: intended,
+          // Only a durable choice pins model/voice. With no preference the
+          // service's next-call seed (not the last call's snapshot) owns them.
+          ...(stored ? { model: stored.model, voice: stored.voice } : {}),
           directory: this.directory,
           scope: this.currentScope(),
           scopeConfirmation: SCOPE_CONFIRMATION_CAPABILITY,
@@ -2548,22 +2564,35 @@ export class CallSession {
     this.clearRetry();
     this.setupSaveIncomplete = true;
     try {
-      const payload = apiKey && apiKey.length > 0 ? { ...next, apiKey } : next;
+      // Do not inspect the persisted key to confirm a write. Its host write
+      // acknowledgement, and only that acknowledgement, can settle this Save.
+      if (await this.pendingSaveWarning() === KEY_NOT_SAVED && !apiKey) {
+        this.refuseSetup(KEY_NOT_SAVED);
+        return false;
+      }
+      const payload = { ...next, ...(apiKey ? { apiKey } : {}), persist: true as const };
       const reply = await this.api.control({ v: 2, action: 'config', payload });
+      if (!reply.receipt) { this.refuseSetup(SETUP_NOT_SAVED); return false; }
+      this.servicePending = apiKey ? 'key' : 'config';
       this.serviceAnswered();
       this.config = reply.config;
       this.view.setConfig(reply.config);
       this.setupEpoch += 1;
       try {
+        await this.deps.storage.set(STORAGE_KEYS.pendingSave, this.servicePending);
         await this.deps.storage.set(STORAGE_KEYS.config, reply.config as unknown as Record<string, unknown>);
         if (apiKey && apiKey.length > 0) {
           // One provider's key, under one provider's id. The next provider
           // reads a different entry, so a paste can never cross vendors.
           await this.deps.storage.set(keyStorageKey(reply.config.provider), apiKey);
         }
+        await this.deps.storage.set(STORAGE_KEYS.pendingSave, false);
+        await this.api.control({ v: 2, action: 'config-persisted', payload: { receipt: reply.receipt } });
+        this.servicePending = undefined;
       } catch {
-        this.notify(SETUP_NOT_SAVED, 'warn');
-        this.setStatusLine(SETUP_NOT_SAVED);
+        const warning = apiKey ? KEY_NOT_SAVED : SETUP_NOT_SAVED;
+        this.notify(warning, 'warn');
+        this.setStatusLine(warning);
         return false;
       }
       this.setupSaveIncomplete = false;
@@ -2579,7 +2608,7 @@ export class CallSession {
       if (
         !this.connected &&
         (this.statusSentence === PANEL_COPY.restoreFailed || this.statusSentence === COMPOSED_UNAVAILABLE ||
-          this.statusSentence === SETUP_NOT_SAVED) &&
+          this.statusSentence === SETUP_NOT_SAVED || this.statusSentence === KEY_NOT_SAVED) &&
         this.hasServiceKey()
       ) {
         this.setStatusLine(PANEL_COPY.idle);
@@ -2669,6 +2698,7 @@ export class CallSession {
    */
   private async proveServiceSupport(): Promise<boolean> {
     const health = await this.api.health();
+    this.servicePending = health?.pendingSave;
     this.serviceAnswered();
     // A JSON body of `null` parses but is not an object; the typed client
     // cannot see that, so read it as an absent proof instead of throwing.

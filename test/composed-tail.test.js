@@ -94,7 +94,7 @@ function fakeEngines(state) {
 }
 
 async function bootComposed(confirmed = false) {
-  const proof = confirmed ? { positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v6' } : {};
+  const proof = confirmed ? { positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v7' } : {};
   const state = { stt: null, llm: null, tts: null };
   const engines = fakeEngines(state);
   // Adapter-only contract. Inject the internal composed adapter behind a

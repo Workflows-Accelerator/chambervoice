@@ -527,6 +527,9 @@ export class ChamberVoiceServiceServer {
   };
   /** Every non-empty secret value, for the tool-output guard (§5.3, S1). */
   private secretValues: string[] = [];
+  // Settings and their durable namespace are instance-wide, unlike calls.
+  // A frame disappearing cannot turn an unacknowledged Save into a restore.
+  private pendingSave: { receipt: string; needsKey: boolean } | null = null;
 
   /** Every call, keyed by the id the adapter knows. */
   private readonly calls = new Map<string, CallContext>();
@@ -946,6 +949,7 @@ export class ChamberVoiceServiceServer {
       version: this.config.version,
       phase,
       provider: this.panelConfig.provider,
+      ...(this.pendingSave ? { pendingSave: this.pendingSave.needsKey ? 'key' as const : 'config' as const } : {}),
       uptimeMs: Math.max(0, this.now() - this.startedAt),
       // The panel's read-only proof before attach. A service without these
       // literals is too old to enforce the scope the panel would state or to
@@ -1425,6 +1429,14 @@ export class ChamberVoiceServiceServer {
       case 'config':
         await this.handleConfig(res, payload, caller);
         return;
+      case 'config-persisted':
+        if (!this.pendingSave || payload.receipt !== this.pendingSave.receipt) {
+          this.fail(res, 409, 'CONFIG_FIELD_REFUSED', 'This Save is no longer current. Save Settings again.');
+          return;
+        }
+        this.pendingSave = null;
+        this.sendJson(res, 200, { ok: true, v: 2, action });
+        return;
       case 'connect':
         await this.handleConnect(res, payload, caller, 'connect');
         return;
@@ -1890,7 +1902,7 @@ export class ChamberVoiceServiceServer {
     caller: string | null,
   ): Promise<void> {
     for (const key of Object.keys(payload)) {
-      if (key !== 'provider' && key !== 'model' && key !== 'voice' && key !== 'apiKey') {
+      if (key !== 'provider' && key !== 'model' && key !== 'voice' && key !== 'apiKey' && !(key === 'persist' && payload.persist === true)) {
         this.fail(res, 400, 'CONFIG_FIELD_REFUSED', `\`${key}\` is not a setting ChamberVoice accepts here.`, { field: key });
         return;
       }
@@ -1917,6 +1929,12 @@ export class ChamberVoiceServiceServer {
       this.fail(res, 400, 'CONFIG_FIELD_REFUSED', '`voice` must be a short name or null.', { field: 'voice' });
       return;
     }
+
+    if (this.pendingSave && (payload.persist !== true || (this.pendingSave.needsKey && !apiKey))) {
+      this.fail(res, 409, 'CONFIG_FIELD_REFUSED', 'Settings were not saved. Re-enter the key and save again.');
+      return;
+    }
+    if (payload.persist === true) this.pendingSave = { receipt: randomUUID(), needsKey: !!apiKey };
 
     // A Save never rewrites a running call. The provider, model and voice of a
     // live call are its snapshot: changing them under an open adapter sends one
@@ -1949,7 +1967,8 @@ export class ChamberVoiceServiceServer {
       }
     }
 
-    const response: ControlResponse = { ok: true, v: 2, action: 'config', config: next, appliedToLive: false };
+    const response: ControlResponse = { ok: true, v: 2, action: 'config', config: next, appliedToLive: false,
+      ...(this.pendingSave ? { receipt: this.pendingSave.receipt } : {}) };
     this.sendJson(res, 200, response);
   }
 
@@ -1990,6 +2009,11 @@ export class ChamberVoiceServiceServer {
     }
     if (payload.provider !== undefined && payload.provider !== this.panelConfig.provider) {
       this.fail(res, 400, 'CONFIG_FIELD_REFUSED', 'The selected provider differs from the configured provider. Save it again.', { field: 'provider' });
+      return;
+    }
+    if (this.pendingSave || (payload.model !== undefined && payload.model !== this.panelConfig.model) ||
+        (payload.voice !== undefined && payload.voice !== this.panelConfig.voice)) {
+      this.fail(res, 400, 'CONFIG_FIELD_REFUSED', 'Settings changed or were not saved. Check Settings before calling.');
       return;
     }
     const directory = payload.directory;
