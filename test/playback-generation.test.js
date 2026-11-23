@@ -175,7 +175,7 @@ function scriptedApi({ call = callState(), interruptGeneration = () => 2 } = {})
         scopeConfirmation: 'scope-confirmation.v1',
         toolSettlement: 'tool-settlement.v1',
         positionRepair: 'position-repair.v2',
-        safeSpeechStop: 'safe-speech-stop.v4',
+        safeSpeechStop: 'safe-speech-stop.v5',
       };
     },
     async control(request) {
@@ -2310,6 +2310,43 @@ describe('operator Stop retry isolation', () => {
     }
   }
 
+  test('confirmed OpenAI registry call: Stop A only; mic and successor reach their endpoints', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { loadSource } = await import('./helpers/load.js');
+    const { createProvider } = await loadSource('service/providers/registry.ts');
+    const socket = new EventEmitter(), frames = [];
+    const model = 'gpt-realtime';
+    const send = record => socket.emit('message', JSON.stringify(record));
+    socket.readyState = 1;
+    socket.send = wire => frames.push(JSON.parse(wire));
+    socket.close = () => { socket.readyState = 3; socket.emit('close', 1000, 'finished'); };
+    const service = await bootService({ config: { provider: 'openai-realtime', model, voice: null },
+      createProvider: (id, config, deps) => createProvider(id, config, { ...deps, createSocket() {
+        setImmediate(() => { socket.emit('open'); send({ type: 'session.created', session: { model } });
+          send({ type: 'session.updated', session: {} }); });
+        return socket;
+      } }) });
+    const panel = makeSession(new PanelApi(service.transport()), null);
+    const created = id => send({ type: 'response.created', response: { id } });
+    const audio = (id, samples) => send({ type: 'response.output_audio.delta', response_id: id,
+      item_id: `item-${id}`, delta: pcm(samples) });
+    try {
+      await panel.session.start(null); await panel.session.connect();
+      assert.equal(service.server.call.provider, 'openai-realtime');
+      created('A'); audio('A', 64);
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 1));
+      panel.session.bargeIn('operator');
+      assert.ok(await waitFor(() => frames.some(f => f.type === 'response.cancel')));
+      created('B'); audio('B', 120); audio('B', 88);
+      panel.capture.frame(new Float32Array(9600).fill(0.01));
+      assert.ok(await waitFor(() => panel.playback.state.sources.length === 3 && frames.some(f => f.type === 'input_audio_buffer.append')));
+      assert.deepEqual(frames.filter(f => f.type === 'response.cancel').map(f => f.response_id), ['A']);
+      assert.equal(frames.filter(f => f.type === 'input_audio_buffer.append').length, 1);
+      assert.deepEqual(panel.playback.state.buffers.map(b => b.length), [64, 120, 88]);
+      assert.deepEqual(panel.playback.state.sources.map(s => s.stopped), [true, false, false]);
+    } finally { panel.session.dispose(); await service.server.stop(); }
+  });
+
   for (const [finished, mode] of [[true, 'none'], [true, 'retry'], [false, 'none'], [false, 'immediate'], [false, 'retry']]) {
     test(`${finished ? 'finished' : 'active'} reply, real Gemini with ${mode} Stop`, async () => {
       const { WebSocketServer } = await import('ws');
@@ -2478,7 +2515,7 @@ describe('operator Stop retry isolation', () => {
     } finally { panel.session.dispose(); await service.server.stop(); }
   });
 
-  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2', 'safe-speech-stop.v3']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
+  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2', 'safe-speech-stop.v3', 'safe-speech-stop.v4']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
     const provider = fakeProvider();
     const service = await bootService({ provider });
     const wire = service.transport();

@@ -63,7 +63,7 @@ import { ServiceConfig } from './config.js';
 import { Host } from './host.js';
 import { getLogger, type ChamberVoiceLogger } from './logger.js';
 import {
-  PROVIDER_IDS,
+  LISTED_PROVIDER_IDS,
   capabilitiesFor,
   createProvider,
   isListedProviderId,
@@ -1982,6 +1982,16 @@ export class ChamberVoiceServiceServer {
       this.fail(res, 400, refusal.code, refusal.message, { field: refusal.field });
       return;
     }
+    // Config is the dial seed. Never interpret an unavailable requested id as
+    // permission to use that seed, or discard a previous context on refusal.
+    if (!isListedProviderId(this.panelConfig.provider) || payload.provider === 'composed') {
+      this.fail(res, 400, 'CONFIG_FIELD_REFUSED', 'Composed is unavailable in this release.', { field: 'provider' });
+      return;
+    }
+    if (payload.provider !== undefined && payload.provider !== this.panelConfig.provider) {
+      this.fail(res, 400, 'CONFIG_FIELD_REFUSED', 'The selected provider differs from the configured provider. Save it again.', { field: 'provider' });
+      return;
+    }
     const directory = payload.directory;
     if (directory !== undefined && directory !== null && typeof directory !== 'string') {
       this.fail(res, 400, 'BAD_REQUEST', '`directory` must be a string or null.', { field: 'directory' });
@@ -3300,9 +3310,9 @@ export class ChamberVoiceServiceServer {
     this.keys = {
       'gemini-live': this.panelKeys['gemini-live'] !== null,
       'openai-realtime': this.panelKeys['openai-realtime'] !== null,
-      composed: this.panelKeys.composed !== null,
+      composed: false,
     };
-    this.secretValues = PROVIDER_IDS
+    this.secretValues = LISTED_PROVIDER_IDS
       .map((id) => this.panelKeys[id] ?? '')
       .filter((value) => value.length >= 8);
   }

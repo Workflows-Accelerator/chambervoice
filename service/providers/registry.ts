@@ -6,9 +6,6 @@
  * barge-in is native, whether a backchannel ends a turn), and builds the
  * adapter with `createProvider`.
  *
- * The adapters are wave B (`gemini.ts`, `openai.ts`, `composed/**`). Until
- * they land, each id resolves to a stub that reports the real capability
- * matrix and throws `NOT_IMPLEMENTED` from `connect()`.
  */
 import {
   CallProviderError,
@@ -21,15 +18,13 @@ import {
 } from './types.js';
 import { createGeminiProvider } from './gemini.js';
 import { createOpenAIRealtimeProvider } from './openai.js';
-import { createComposedProvider } from './composed/index.js';
 
-/** Every provider id the service can build, listed or not. */
+/** Every known provider id, including deferred adapters. */
 export const PROVIDER_IDS = ['gemini-live', 'openai-realtime', 'composed'] as const;
 
 /**
  * The ids the panel offers, and the only ids a `config` control may name.
- * `composed` (the Fish Audio stack) stays buildable but unlisted until an owner
- * decision says otherwise: it needs two vendor secrets and a base URL, which
+ * `composed` (the Fish Audio stack) is deferred in 2.1.0: it needs two vendor secrets and a base URL, which
  * the one-key setup sheet cannot carry. The Grok path is unlisted for the same
  * reason.
  */
@@ -38,7 +33,7 @@ export const LISTED_PROVIDER_IDS = ['gemini-live', 'openai-realtime'] as const;
 /** The fallback before a panel has pushed its own config. */
 export const DEFAULT_PROVIDER_ID: ProviderId = 'gemini-live';
 
-/** True for any id the service can build, listed or not. */
+/** True for any known id, including deferred adapters. */
 export function isProviderId(value: unknown): value is ProviderId {
   return typeof value === 'string' && (PROVIDER_IDS as readonly string[]).includes(value);
 }
@@ -118,16 +113,6 @@ export function capabilitiesFor(id: ProviderId): CallCapabilities {
 /**
  * Builds the adapter for `id`.
  *
- * Wave C wires the three factories here (§9 G10). The stub stays as the
- * `default` arm only: `ProviderId` is a closed union, so it is unreachable
- * from typed code, and a value that somehow arrives from untyped input gets
- * `NOT_IMPLEMENTED` instead of `undefined`.
- *
- * Import cycle note: `composed` and `openai` import `capabilitiesFor` from
- * this module. Both call it inside their factories, never at module scope, so
- * by the time a provider is built every binding is initialised. This module's
- * own top-level `PROVIDER_CAPABILITIES` is a plain object literal with no
- * dependency on the adapter modules, so a cycle cannot leave it `undefined`.
  */
 export function createProvider(id: ProviderId, config: CallConfig, deps: ProviderDeps = {}): CallProvider {
   if (config.provider !== id) {
@@ -143,7 +128,7 @@ export function createProvider(id: ProviderId, config: CallConfig, deps: Provide
     case 'openai-realtime':
       return createOpenAIRealtimeProvider(config, deps);
     case 'composed':
-      return createComposedProvider(config, deps);
+      throw new CallProviderError('Composed is unavailable in this release.', { code: 'NOT_IMPLEMENTED', provider: id });
     default:
       return createStubProvider(id as ProviderId);
   }

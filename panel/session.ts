@@ -607,7 +607,10 @@ export class CallSession {
       this.serviceAnswered();
       this.applyAttach(attached);
       await this.runSetupExclusive(async () => {
-        await this.restoreStoredSetup(attached.keys);
+        try {
+          const stored = await this.deps.storage.get(STORAGE_KEYS.config);
+          await this.restoreStoredSetup(attached.keys, stored);
+        } catch { /* Connect rechecks durable setup before opening the device. */ }
         if (this.stopped) return;
         await this.refreshStatus();
       });
@@ -1099,13 +1102,7 @@ export class CallSession {
    * Returns `failed` only when something was attempted and did not land; an
    * absent or already-current stored setup is `ok` and says nothing.
    */
-  private async restoreStoredSetup(keys: KeyPresence | undefined): Promise<'ok' | 'failed'> {
-    let stored: unknown;
-    try {
-      stored = await this.deps.storage.get(STORAGE_KEYS.config);
-    } catch {
-      return 'failed';
-    }
+  private async restoreStoredSetup(keys: KeyPresence | undefined, stored: unknown): Promise<'ok' | 'failed'> {
     if (!isStoredConfig(stored)) return 'ok';
     const provider = stored.provider;
     if (!(PROVIDER_IDS as readonly string[]).includes(provider)) return 'ok';
@@ -1309,8 +1306,8 @@ export class CallSession {
    * means nothing was stored or the service still has no key. Both keep the
    * device closed, but only one is an absent key.
    */
-  private async restoreServiceSetup(): Promise<'restored' | 'missing' | 'failed'> {
-    const push = await this.restoreStoredSetup(this.keys ?? undefined);
+  private async restoreServiceSetup(stored: unknown): Promise<'restored' | 'missing' | 'failed'> {
+    const push = await this.restoreStoredSetup(this.keys ?? undefined, stored);
     if (this.stopped) return 'failed';
     await this.refreshStatus();
     if (this.stopped) return 'failed';
@@ -1387,8 +1384,26 @@ export class CallSession {
     // survives; the durable copy is pushed first, and only service presence
     // authorises the microphone. Without this the panel asked for the device
     // and the service then answered `MISSING_KEY`.
+    let stored: unknown;
+    try {
+      stored = await this.deps.storage.get(STORAGE_KEYS.config);
+    } catch {
+      this.view.showProviderPicker();
+      this.notify(PANEL_COPY.restoreFailed, 'warn');
+      this.setStatusLine(PANEL_COPY.restoreFailed);
+      return;
+    }
+    if (this.stopped) return;
+    if (this.config?.provider === 'composed' ||
+        (typeof stored === 'object' && stored !== null && 'provider' in stored && stored.provider === 'composed')) {
+      const sentence = 'Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.';
+      this.view.showProviderPicker();
+      this.notify(sentence, 'warn');
+      this.setStatusLine(sentence);
+      return;
+    }
     if (!this.hasServiceKey()) {
-      const restored = await this.restoreServiceSetup();
+      const restored = await this.restoreServiceSetup(stored);
       if (restored !== 'restored') {
         if (this.stopped) return;
         const sentence =
@@ -1437,6 +1452,7 @@ export class CallSession {
         v: 2,
         action: 'connect-confirmed',
         payload: {
+          provider: this.config?.provider,
           directory: this.directory,
           scope: this.currentScope(),
           scopeConfirmation: SCOPE_CONFIRMATION_CAPABILITY,

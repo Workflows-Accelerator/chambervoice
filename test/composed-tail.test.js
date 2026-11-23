@@ -94,18 +94,18 @@ function fakeEngines(state) {
 }
 
 async function bootComposed(confirmed = false) {
-  const proof = confirmed ? { positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v4' } : {};
+  const proof = confirmed ? { positionRepair: 'position-repair.v2', safeSpeechStop: 'safe-speech-stop.v5' } : {};
   const state = { stt: null, llm: null, tts: null };
   const engines = fakeEngines(state);
-  // The panel has no route to `composed` (it needs two vendor secrets and a
-  // base URL), so this test boots the unlisted provider directly instead of
-  // pretending the setup sheet could configure it.
+  // Adapter-only contract. Inject the internal composed adapter behind a
+  // listed test transport; the production registry cannot construct it.
   const service = await bootService({
-    config: null,
+    config: { provider: 'gemini-live', model: 'test-model', voice: null },
     createProvider: (providerId, config, deps) =>
       createComposedProvider(
         {
           ...config,
+          provider: 'composed',
           asr: { provider: 'fish', model: 'fish-asr', apiKey: 'fish-test-key' },
           tts: { provider: 'fish', model: 'fish-tts', apiKey: 'fish-test-key' },
           llm: { baseUrl: 'https://api.example.test/v1', model: config.model, apiKey: 'chat-test-key' },
@@ -113,9 +113,6 @@ async function bootComposed(confirmed = false) {
         { ...deps, ...engines },
       ),
   });
-  service.server.panelConfig = { provider: 'composed', model: 'gpt-4o-mini', voice: null };
-  service.server.panelKeys.composed = 'composed-harness-key';
-  service.server.refreshKeyState();
   await service.request({
     method: 'POST',
     path: '/control',

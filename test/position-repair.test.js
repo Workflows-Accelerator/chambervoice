@@ -212,7 +212,7 @@ const ATTACH_CAPABILITIES = {
   scopeConfirmation: 'scope-confirmation.v1',
   toolSettlement: 'tool-settlement.v1',
   positionRepair: 'position-repair.v2',
-  safeSpeechStop: 'safe-speech-stop.v4',
+  safeSpeechStop: 'safe-speech-stop.v5',
 };
 
 describe('the service repairs a position and nothing else', () => {

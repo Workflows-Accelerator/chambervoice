@@ -190,7 +190,8 @@ export type PositionRepairCapability = typeof POSITION_REPAIR_CAPABILITY;
  * explicit Stop names its call and reply on every attempt. Without a reply
  * identity it stops only local playback. Revision 1 retried unnamed controls;
  * revision 2 allowed unbounded retries and dispatched against idle adapters;
- * revision 3 could split new input or leave a stopped playback estimate active.
+ * revision 3 could split new input or leave a stopped playback estimate active;
+ * revision 4 peers could silently dial a fallback for a deferred selection.
  *
  * An older panel resolves its VAD edge into an untargeted `user-speech`
  * control, and an older service resolves that control from whatever turn is
@@ -200,7 +201,7 @@ export type PositionRepairCapability = typeof POSITION_REPAIR_CAPABILITY;
  * and advertised on `/health`; each half refuses the other with
  * `PANEL_UPDATE_REQUIRED` rather than fall back to the unsafe call.
  */
-export const SAFE_SPEECH_STOP_CAPABILITY = 'safe-speech-stop.v4' as const;
+export const SAFE_SPEECH_STOP_CAPABILITY = 'safe-speech-stop.v5' as const;
 
 export type SafeSpeechStopCapability = typeof SAFE_SPEECH_STOP_CAPABILITY;
 
@@ -604,6 +605,8 @@ export interface AttachPayload {
 }
 
 export interface ConnectPayload {
+  /** Refuse rather than dial a different saved selection. */
+  provider?: ProviderId;
   directory: string | null;
   scope: CallScope;
   scopeConfirmation: ScopeConfirmationCapability;
