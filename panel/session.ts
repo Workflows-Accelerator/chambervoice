@@ -208,6 +208,9 @@ interface StopIntent {
   readonly generation: number;
 }
 
+const COMPOSED_UNAVAILABLE = 'Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.';
+const SETUP_NOT_SAVED = 'Settings were not saved. Open Settings and save them again before calling.';
+
 let panelSequence = 0;
 
 /**
@@ -454,6 +457,8 @@ export class CallSession {
    */
   private connectionTrouble = false;
 
+  private setupSaveIncomplete = false;
+  private lastDialProvider?: PanelConfig['provider'];
   private retryAttempt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -1120,7 +1125,7 @@ export class CallSession {
         const raw = await this.deps.storage.get(keyStorageKey(provider));
         if (typeof raw === 'string' && raw.trim().length > 0) apiKey = raw.trim();
       } catch {
-        // No readable key; the user can paste one in Settings.
+        return 'failed';
       }
     }
     if (!differs && apiKey === undefined) return 'ok';
@@ -1306,13 +1311,17 @@ export class CallSession {
    * means nothing was stored or the service still has no key. Both keep the
    * device closed, but only one is an absent key.
    */
-  private async restoreServiceSetup(stored: unknown): Promise<'restored' | 'missing' | 'failed'> {
-    const push = await this.restoreStoredSetup(this.keys ?? undefined, stored);
-    if (this.stopped) return 'failed';
-    await this.refreshStatus();
-    if (this.stopped) return 'failed';
-    if (this.hasServiceKey()) return 'restored';
-    return push === 'failed' ? 'failed' : 'missing';
+  private async restoreServiceSetup(stored: unknown, intended: PanelConfig['provider']): Promise<'restored' | 'missing' | 'failed'> {
+    if (await this.restoreStoredSetup(this.keys ?? undefined, stored) === 'failed' || this.stopped) return 'failed';
+    const status = await this.readStatus();
+    if (this.stopped || status?.config.provider !== intended || this.config?.provider !== intended) return 'failed';
+    return status.keys[intended] ? 'restored' : 'missing';
+  }
+
+  private refuseSetup(sentence: string): void {
+    this.view.showProviderPicker();
+    this.notify(sentence, 'warn');
+    this.setStatusLine(sentence);
   }
 
   /**
@@ -1326,14 +1335,17 @@ export class CallSession {
    * waits for the call. Once the service has the call, `CONFIG_LOCKED` is the
    * service's own refusal, not a race here.
    */
-  async connect(): Promise<void> {
+  async connect(retryProvider?: PanelConfig['provider']): Promise<void> {
     if (this.stopped || this.connecting || this.connected) return;
-    await this.runSetupExclusive(() => this.connectNow());
+    await this.runSetupExclusive(() => this.connectNow(retryProvider));
   }
 
-  private async connectNow(): Promise<void> {
+  private async connectNow(retryProvider?: PanelConfig['provider']): Promise<void> {
     if (this.stopped || this.connecting || this.connected) return;
 
+    // Capture the visible selection before async preflight. A saved choice is
+    // authoritative; without one a later status poll must not retarget Call.
+    const visibleProvider = this.config?.provider;
     // The service could not prove it enforces a scope. That is not a missing
     // provider or key: no action here can repair the service bundle, so Call
     // stays blocked and the sentence names the service, not setup.
@@ -1384,39 +1396,31 @@ export class CallSession {
     // survives; the durable copy is pushed first, and only service presence
     // authorises the microphone. Without this the panel asked for the device
     // and the service then answered `MISSING_KEY`.
+    if (this.setupSaveIncomplete) return this.refuseSetup(SETUP_NOT_SAVED);
     let stored: unknown;
     try {
       stored = await this.deps.storage.get(STORAGE_KEYS.config);
     } catch {
-      this.view.showProviderPicker();
-      this.notify(PANEL_COPY.restoreFailed, 'warn');
-      this.setStatusLine(PANEL_COPY.restoreFailed);
-      return;
+      return this.refuseSetup(PANEL_COPY.restoreFailed);
     }
     if (this.stopped) return;
     if (this.config?.provider === 'composed' ||
         (typeof stored === 'object' && stored !== null && 'provider' in stored && stored.provider === 'composed')) {
-      const sentence = 'Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.';
-      this.view.showProviderPicker();
-      this.notify(sentence, 'warn');
-      this.setStatusLine(sentence);
-      return;
+      return this.refuseSetup(COMPOSED_UNAVAILABLE);
     }
-    if (!this.hasServiceKey()) {
-      const restored = await this.restoreServiceSetup(stored);
-      if (restored !== 'restored') {
-        if (this.stopped) return;
-        const sentence =
-          restored === 'failed'
-            ? PANEL_COPY.restoreFailed
-            : providerErrorCopy('MISSING_KEY', this.config?.provider ?? null).headline;
-        this.view.showProviderPicker();
-        this.notify(sentence, 'warn');
-        this.setStatusLine(sentence);
-        return;
-      }
+    // A missing preference allows the visible setup. An unreadable or invalid
+    // one does not, even if the service already holds another provider's key.
+    if (stored != null && !isStoredConfig(stored)) return this.refuseSetup(PANEL_COPY.restoreFailed);
+    const intended = stored?.provider ?? visibleProvider;
+    if (!intended || !(PROVIDER_IDS as readonly string[]).includes(intended) ||
+        (retryProvider !== undefined && intended !== retryProvider)) return this.refuseSetup(PANEL_COPY.restoreFailed);
+    if (this.config?.provider !== intended || !this.hasServiceKey()) {
+      const restored = await this.restoreServiceSetup(stored, intended);
+      if (this.stopped) return;
+      if (restored !== 'restored') return this.refuseSetup(restored === 'failed' ? PANEL_COPY.restoreFailed :
+        providerErrorCopy('MISSING_KEY', intended).headline);
     }
-
+    this.lastDialProvider = intended;
     this.connecting = true;
     this.micUnavailable = false;
     // A new call starts with no inherited trouble and no sentence from the
@@ -1452,7 +1456,7 @@ export class CallSession {
         v: 2,
         action: 'connect-confirmed',
         payload: {
-          provider: this.config?.provider,
+          provider: intended,
           directory: this.directory,
           scope: this.currentScope(),
           scopeConfirmation: SCOPE_CONFIRMATION_CAPABILITY,
@@ -1644,7 +1648,8 @@ export class CallSession {
     this.view.setActivity(copy.sentence);
     // §R2: a retryable rejection hands the view a real callback, so its Retry is
     // not a button that does nothing.
-    this.view.showMicError(copy.sentence, copy.retry, copy.retry ? () => void this.connect() : null);
+    const provider = this.lastDialProvider;
+    this.view.showMicError(copy.sentence, copy.retry, copy.retry ? () => void this.connect(provider) : null);
     this.view.setConnect(PANEL_COPY.call, copy.retry, false, false);
     void this.releaseMicrophone(false);
   }
@@ -2540,6 +2545,8 @@ export class CallSession {
       this.announceUnsupportedService();
       return false;
     }
+    this.clearRetry();
+    this.setupSaveIncomplete = true;
     try {
       const payload = apiKey && apiKey.length > 0 ? { ...next, apiKey } : next;
       const reply = await this.api.control({ v: 2, action: 'config', payload });
@@ -2555,8 +2562,11 @@ export class CallSession {
           await this.deps.storage.set(keyStorageKey(reply.config.provider), apiKey);
         }
       } catch {
-        // The service holds the live config and key; storage only prefills.
+        this.notify(SETUP_NOT_SAVED, 'warn');
+        this.setStatusLine(SETUP_NOT_SAVED);
+        return false;
       }
+      this.setupSaveIncomplete = false;
       if (!this.capabilities || reply.config.provider !== this.call?.provider) {
         // Re-attach the capability matrix to the newly chosen provider.
         await this.refreshStatus();
@@ -2568,7 +2578,8 @@ export class CallSession {
       // keeping the sentence is the honest state until the next Connect.
       if (
         !this.connected &&
-        this.statusSentence === PANEL_COPY.restoreFailed &&
+        (this.statusSentence === PANEL_COPY.restoreFailed || this.statusSentence === COMPOSED_UNAVAILABLE ||
+          this.statusSentence === SETUP_NOT_SAVED) &&
         this.hasServiceKey()
       ) {
         this.setStatusLine(PANEL_COPY.idle);
@@ -2834,10 +2845,11 @@ export class CallSession {
    */
   private connectRetryHandler(): (() => void) | null {
     if (this.connected || this.connecting || this.stopped) return null;
-    return () => void this.retryLastAction();
+    const provider = this.lastDialProvider ?? this.config?.provider;
+    return () => void this.retryLastAction(provider);
   }
 
-  private async retryLastAction(): Promise<void> {
+  private async retryLastAction(provider?: PanelConfig['provider']): Promise<void> {
     if (this.connected || this.connecting || this.stopped) return;
     const delays = this.deps.retryDelaysMs ?? [2_000, 4_000, 8_000];
     if (this.retryAttempt >= delays.length) {
@@ -2849,7 +2861,7 @@ export class CallSession {
     this.view.setConnect(`Retrying in ${Math.round(delay / 1000)}s…`, false, false, false);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      void this.connect();
+      void this.connect(provider);
     }, delay);
   }
 
@@ -2887,12 +2899,13 @@ export class CallSession {
     // §R2 M2: `disconnect()` ends by painting "Disconnected". Rendering the
     // microphone sentence first let that tail overwrite the only line that
     // explains what happened, so the sentence is painted after it settles.
+    const provider = this.lastDialProvider;
     void this.disconnect().finally(() => {
       this.micUnavailable = true;
       this.view.showMicError(
         copy.sentence,
         copy.retry,
-        copy.retry ? () => void this.connect() : null,
+        copy.retry ? () => void this.connect(provider) : null,
       );
       this.view.setPhase('error', 'Microphone unavailable');
       this.setStatusLine(copy.sentence);

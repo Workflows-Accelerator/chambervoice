@@ -175,7 +175,7 @@ function scriptedApi({ call = callState(), interruptGeneration = () => 2 } = {})
         scopeConfirmation: 'scope-confirmation.v1',
         toolSettlement: 'tool-settlement.v1',
         positionRepair: 'position-repair.v2',
-        safeSpeechStop: 'safe-speech-stop.v5',
+        safeSpeechStop: 'safe-speech-stop.v6',
       };
     },
     async control(request) {
@@ -2515,7 +2515,7 @@ describe('operator Stop retry isolation', () => {
     } finally { panel.session.dispose(); await service.server.stop(); }
   });
 
-  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2', 'safe-speech-stop.v3', 'safe-speech-stop.v4']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
+  for (const older of ['safe-speech-stop.v1', 'safe-speech-stop.v2', 'safe-speech-stop.v3', 'safe-speech-stop.v4', 'safe-speech-stop.v5']) test(`${older} and current Stop peers refuse each other before microphone or dial`, async () => {
     const provider = fakeProvider();
     const service = await bootService({ provider });
     const wire = service.transport();

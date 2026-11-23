@@ -2994,7 +2994,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
   var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
   var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v5";
+  var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v6";
   var SCOPE_MODES = ["session", "project", "workspace"];
   function defaultSessionScope(directory = null) {
     return { mode: "session", sessionId: null, directory };
@@ -4418,6 +4418,8 @@ ${GUEST_UI_LOOK_CSS}`;
   var POLL_BACKOFF_MS = 250;
   var STATUS_INTERVAL_MS = 15e3;
   var INTERRUPT_RETRY_MS = 500;
+  var COMPOSED_UNAVAILABLE = "Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.";
+  var SETUP_NOT_SAVED = "Settings were not saved. Open Settings and save them again before calling.";
   var panelSequence = 0;
   function defaultPanelId() {
     panelSequence += 1;
@@ -4625,6 +4627,8 @@ ${GUEST_UI_LOOK_CSS}`;
      * recovery branch that the panel is still showing "Connection lost".
      */
     connectionTrouble = false;
+    setupSaveIncomplete = false;
+    lastDialProvider;
     retryAttempt = 0;
     retryTimer = null;
     /**
@@ -5098,6 +5102,7 @@ ${GUEST_UI_LOOK_CSS}`;
           const raw = await this.deps.storage.get(keyStorageKey(provider));
           if (typeof raw === "string" && raw.trim().length > 0) apiKey = raw.trim();
         } catch {
+          return "failed";
         }
       }
       if (!differs && apiKey === void 0) return "ok";
@@ -5213,13 +5218,16 @@ ${GUEST_UI_LOOK_CSS}`;
      * means nothing was stored or the service still has no key. Both keep the
      * device closed, but only one is an absent key.
      */
-    async restoreServiceSetup(stored) {
-      const push = await this.restoreStoredSetup(this.keys ?? void 0, stored);
-      if (this.stopped) return "failed";
-      await this.refreshStatus();
-      if (this.stopped) return "failed";
-      if (this.hasServiceKey()) return "restored";
-      return push === "failed" ? "failed" : "missing";
+    async restoreServiceSetup(stored, intended) {
+      if (await this.restoreStoredSetup(this.keys ?? void 0, stored) === "failed" || this.stopped) return "failed";
+      const status = await this.readStatus();
+      if (this.stopped || status?.config.provider !== intended || this.config?.provider !== intended) return "failed";
+      return status.keys[intended] ? "restored" : "missing";
+    }
+    refuseSetup(sentence) {
+      this.view.showProviderPicker();
+      this.notify(sentence, "warn");
+      this.setStatusLine(sentence);
     }
     /**
      * §13 R5, and the order is not negotiable: the microphone is opened at the
@@ -5232,12 +5240,13 @@ ${GUEST_UI_LOOK_CSS}`;
      * waits for the call. Once the service has the call, `CONFIG_LOCKED` is the
      * service's own refusal, not a race here.
      */
-    async connect() {
+    async connect(retryProvider) {
       if (this.stopped || this.connecting || this.connected) return;
-      await this.runSetupExclusive(() => this.connectNow());
+      await this.runSetupExclusive(() => this.connectNow(retryProvider));
     }
-    async connectNow() {
+    async connectNow(retryProvider) {
       if (this.stopped || this.connecting || this.connected) return;
+      const visibleProvider = this.config?.provider;
       if (this.serviceUnsupported) {
         this.announceUnsupportedService();
         return;
@@ -5263,34 +5272,26 @@ ${GUEST_UI_LOOK_CSS}`;
         this.setStatusLine(PANEL_COPY.chooseProvider);
         return;
       }
+      if (this.setupSaveIncomplete) return this.refuseSetup(SETUP_NOT_SAVED);
       let stored;
       try {
         stored = await this.deps.storage.get(STORAGE_KEYS.config);
       } catch {
-        this.view.showProviderPicker();
-        this.notify(PANEL_COPY.restoreFailed, "warn");
-        this.setStatusLine(PANEL_COPY.restoreFailed);
-        return;
+        return this.refuseSetup(PANEL_COPY.restoreFailed);
       }
       if (this.stopped) return;
       if (this.config?.provider === "composed" || typeof stored === "object" && stored !== null && "provider" in stored && stored.provider === "composed") {
-        const sentence = "Composed is unavailable in this release. Choose and save Gemini or OpenAI in Settings.";
-        this.view.showProviderPicker();
-        this.notify(sentence, "warn");
-        this.setStatusLine(sentence);
-        return;
+        return this.refuseSetup(COMPOSED_UNAVAILABLE);
       }
-      if (!this.hasServiceKey()) {
-        const restored = await this.restoreServiceSetup(stored);
-        if (restored !== "restored") {
-          if (this.stopped) return;
-          const sentence = restored === "failed" ? PANEL_COPY.restoreFailed : providerErrorCopy("MISSING_KEY", this.config?.provider ?? null).headline;
-          this.view.showProviderPicker();
-          this.notify(sentence, "warn");
-          this.setStatusLine(sentence);
-          return;
-        }
+      if (stored != null && !isStoredConfig(stored)) return this.refuseSetup(PANEL_COPY.restoreFailed);
+      const intended = stored?.provider ?? visibleProvider;
+      if (!intended || !PROVIDER_IDS.includes(intended) || retryProvider !== void 0 && intended !== retryProvider) return this.refuseSetup(PANEL_COPY.restoreFailed);
+      if (this.config?.provider !== intended || !this.hasServiceKey()) {
+        const restored = await this.restoreServiceSetup(stored, intended);
+        if (this.stopped) return;
+        if (restored !== "restored") return this.refuseSetup(restored === "failed" ? PANEL_COPY.restoreFailed : providerErrorCopy("MISSING_KEY", intended).headline);
       }
+      this.lastDialProvider = intended;
       this.connecting = true;
       this.micUnavailable = false;
       this.closing = false;
@@ -5316,7 +5317,7 @@ ${GUEST_UI_LOOK_CSS}`;
           v: 2,
           action: "connect-confirmed",
           payload: {
-            provider: this.config?.provider,
+            provider: intended,
             directory: this.directory,
             scope: this.currentScope(),
             scopeConfirmation: SCOPE_CONFIRMATION_CAPABILITY,
@@ -5458,7 +5459,8 @@ ${GUEST_UI_LOOK_CSS}`;
       this.view.setPhase("error", "Microphone unavailable");
       this.setStatusLine(copy.sentence);
       this.view.setActivity(copy.sentence);
-      this.view.showMicError(copy.sentence, copy.retry, copy.retry ? () => void this.connect() : null);
+      const provider = this.lastDialProvider;
+      this.view.showMicError(copy.sentence, copy.retry, copy.retry ? () => void this.connect(provider) : null);
       this.view.setConnect(PANEL_COPY.call, copy.retry, false, false);
       void this.releaseMicrophone(false);
     }
@@ -6082,6 +6084,8 @@ ${GUEST_UI_LOOK_CSS}`;
         this.announceUnsupportedService();
         return false;
       }
+      this.clearRetry();
+      this.setupSaveIncomplete = true;
       try {
         const payload = apiKey && apiKey.length > 0 ? { ...next, apiKey } : next;
         const reply = await this.api.control({ v: 2, action: "config", payload });
@@ -6095,11 +6099,15 @@ ${GUEST_UI_LOOK_CSS}`;
             await this.deps.storage.set(keyStorageKey(reply.config.provider), apiKey);
           }
         } catch {
+          this.notify(SETUP_NOT_SAVED, "warn");
+          this.setStatusLine(SETUP_NOT_SAVED);
+          return false;
         }
+        this.setupSaveIncomplete = false;
         if (!this.capabilities || reply.config.provider !== this.call?.provider) {
           await this.refreshStatus();
         }
-        if (!this.connected && this.statusSentence === PANEL_COPY.restoreFailed && this.hasServiceKey()) {
+        if (!this.connected && (this.statusSentence === PANEL_COPY.restoreFailed || this.statusSentence === COMPOSED_UNAVAILABLE || this.statusSentence === SETUP_NOT_SAVED) && this.hasServiceKey()) {
           this.setStatusLine(PANEL_COPY.idle);
         }
         this.notify(
@@ -6308,9 +6316,10 @@ ${GUEST_UI_LOOK_CSS}`;
      */
     connectRetryHandler() {
       if (this.connected || this.connecting || this.stopped) return null;
-      return () => void this.retryLastAction();
+      const provider = this.lastDialProvider ?? this.config?.provider;
+      return () => void this.retryLastAction(provider);
     }
-    async retryLastAction() {
+    async retryLastAction(provider) {
       if (this.connected || this.connecting || this.stopped) return;
       const delays = this.deps.retryDelaysMs ?? [2e3, 4e3, 8e3];
       if (this.retryAttempt >= delays.length) {
@@ -6322,7 +6331,7 @@ ${GUEST_UI_LOOK_CSS}`;
       this.view.setConnect(`Retrying in ${Math.round(delay / 1e3)}s\u2026`, false, false, false);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
-        void this.connect();
+        void this.connect(provider);
       }, delay);
     }
     clearRetry() {
@@ -6351,12 +6360,13 @@ ${GUEST_UI_LOOK_CSS}`;
     }
     onMicrophoneEnded(reason) {
       const copy = micErrorCopy(reason === "revoked" ? "DENIED" : "NOT_FOUND");
+      const provider = this.lastDialProvider;
       void this.disconnect().finally(() => {
         this.micUnavailable = true;
         this.view.showMicError(
           copy.sentence,
           copy.retry,
-          copy.retry ? () => void this.connect() : null
+          copy.retry ? () => void this.connect(provider) : null
         );
         this.view.setPhase("error", "Microphone unavailable");
         this.setStatusLine(copy.sentence);

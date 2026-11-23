@@ -40,7 +40,7 @@ const PROJECT_B = '/workspace/code/beta';
 const CAPABILITY = 'scope-confirmation.v1';
 const POSITION_REPAIR_V1 = 'position-repair.v1';
 const POSITION_REPAIR_V2 = 'position-repair.v2';
-const SAFE_SPEECH_STOP = 'safe-speech-stop.v5';
+const SAFE_SPEECH_STOP = 'safe-speech-stop.v6';
 
 // Exact old panel bytes, including both variants of the v1 repair contract.
 const V1_PANELS = {

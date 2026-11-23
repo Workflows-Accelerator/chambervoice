@@ -360,7 +360,7 @@ var PROVIDER_LABELS = {
 var SCOPE_CONFIRMATION_CAPABILITY = "scope-confirmation.v1";
 var TOOL_SETTLEMENT_CAPABILITY = "tool-settlement.v1";
 var POSITION_REPAIR_CAPABILITY = "position-repair.v2";
-var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v5";
+var SAFE_SPEECH_STOP_CAPABILITY = "safe-speech-stop.v6";
 function defaultSessionScope(directory = null) {
   return { mode: "session", sessionId: null, directory };
 }
