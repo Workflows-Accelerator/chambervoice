@@ -7,7 +7,7 @@
     "build:panel": "esbuild panel/main.ts --bundle --format=iife --target=chrome100 --outfile=panel/main.js",
     "build:live": "esbuild live/main.ts --bundle --format=esm --target=safari15 --outfile=live/main.js",
     "build:worklet": "esbuild live/worklet.ts --bundle --format=esm --target=safari15 --outfile=live/worklet.js",
-    "build:service": "esbuild service/main.ts --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=service/main.js",
+    "build:service": "esbuild service/main.ts --bundle --platform=node --format=esm --target=node20 --external:bufferutil --external:utf-8-validate \"--banner:js=import { createRequire as __chambervoiceCreateRequire } from 'node:module'; const require = __chambervoiceCreateRequire(import.meta.url);\" --outfile=service/main.js",
     "build": "npm run build:panel && npm run build:live && npm run build:worklet && npm run build:service",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
